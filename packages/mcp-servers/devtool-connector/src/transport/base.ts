@@ -11,10 +11,18 @@ export async function connectWithPeertalk<TInput = unknown, TOutput = unknown>(
   options: TransportConnectOptions,
   takeoverHDT = true,
 ): Promise<Connection<TOutput, TInput>> {
+  const conn = await connectRaw(options);
   if (takeoverHDT) {
     await takeoverDebugRouterLock();
+    if (options.signal?.aborted) {
+      try {
+        await conn[Symbol.asyncDispose]();
+      } catch {
+        // Ignore cleanup failure after signal abort.
+      }
+      throw options.signal.reason;
+    }
   }
-  const conn = await connectRaw(options);
   let rawWriter: WritableStreamDefaultWriter<Uint8Array> | undefined = conn.writable.getWriter();
   let writing = false;
   let terminationPromise: Promise<void> | undefined;
