@@ -9,12 +9,13 @@ import { type CommandResult, fail, ok } from "./result.ts";
 export async function listSessionsAction(
   connector: Pick<Connector, "sendListSessionMessage">,
   params: CommandParams<"list-sessions">,
+  signal?: AbortSignal,
 ): Promise<CommandResult<CommandData<"list-sessions">>> {
   const clientId = params.clientId;
   if (!clientId) {
     return fail("list-sessions", "clientId is required after target resolution.", { reason: "bad-params" });
   }
 
-  const sessions = await connector.sendListSessionMessage(clientId);
+  const sessions = await connector.sendListSessionMessage(clientId, signal);
   return ok("list-sessions", { clientId, sessions });
 }

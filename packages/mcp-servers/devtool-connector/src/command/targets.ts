@@ -40,6 +40,7 @@ export async function resolveTarget(
   params: CommandObject,
   connector: Connector,
   requirement: TargetRequirement,
+  signal?: AbortSignal,
 ): Promise<ResolvedTarget> {
   if (requirement === "none") return { ok: true, params };
 
@@ -51,7 +52,9 @@ export async function resolveTarget(
     };
   }
   if (!clientId) {
+    signal?.throwIfAborted();
     const clients = await connector.listClients();
+    signal?.throwIfAborted();
     const firstClient = clients[0];
     if (!firstClient) {
       return {
@@ -80,7 +83,9 @@ export async function resolveTarget(
     };
   }
   if (sessionId === undefined) {
-    const sessions = await connector.sendListSessionMessage(clientId);
+    signal?.throwIfAborted();
+    const sessions = await connector.sendListSessionMessage(clientId, signal);
+    signal?.throwIfAborted();
     if (sessions.length === 0) {
       return {
         ok: false,

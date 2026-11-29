@@ -483,12 +483,14 @@ export class Connector<TPlatform extends string = Platform> {
 
   async sendListSessionMessage(
     clientId: string,
+    signal?: AbortSignal,
   ): Promise<Session[]> {
-    return await this.#sendListSessionMessage(clientId);
+    return await this.#sendListSessionMessage(clientId, signal);
   }
 
   async #sendListSessionMessage(
     clientId: string,
+    signal?: AbortSignal,
   ): Promise<Session[]> {
     const id = nextRequestId();
     const { data: { data: sessions } } = await this.#sendMessage<ListSessionRequest, ListSessionResponse>(
@@ -507,6 +509,7 @@ export class Connector<TPlatform extends string = Platform> {
           new FilterTransformStream(createCorrelatedFilter(isListSessionResponse, id)),
         ],
       },
+      signal,
     );
 
     return sessions.map(session => ({
