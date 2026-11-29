@@ -49,6 +49,8 @@ async function resolveBackendNodeId(
       sessionId,
       "DOM.pushNodesByBackendIdsToFrontend",
       { backendNodeIds: [backendNodeId] },
+      false,
+      signal,
     );
     signal?.throwIfAborted();
     const nodeId = result.nodeIds?.[0];
@@ -90,6 +92,8 @@ export async function validateRef(
     sessionId,
     "DOM.getNodeForLocation",
     { x: ref.center.x, y: ref.center.y },
+    false,
+    signal,
   );
   signal?.throwIfAborted();
   if (
@@ -173,6 +177,8 @@ async function selectEditableText(
       expression: selectEditableTextExpression(nodeId, selectionEnd),
       returnByValue: true,
     },
+    false,
+    signal,
   );
   signal.throwIfAborted();
   if (result.exceptionDetails !== undefined || result.result?.value !== true) {
@@ -199,12 +205,15 @@ async function sendTouch(
   clientId: string,
   sessionId: number,
   event: TouchEvent,
+  signal?: AbortSignal,
 ): Promise<void> {
   await connector.sendCDPMessage<unknown, Record<string, unknown>>(
     clientId,
     sessionId,
     "Input.emulateTouchFromMouseEvent",
     { ...event },
+    false,
+    signal,
   );
 }
 
@@ -218,17 +227,25 @@ async function withPressedTouch(
   operation: () => Promise<void>,
 ): Promise<void> {
   signal.throwIfAborted();
+  let pressed = false;
   let failed = false;
   let failure: unknown;
   try {
-    await sendTouch(connector, clientId, sessionId, {
-      type: "mousePressed",
-      x: pressPoint.x,
-      y: pressPoint.y,
-      timestamp: Date.now(),
-      button: "left",
-      clickCount: 1,
-    });
+    await sendTouch(
+      connector,
+      clientId,
+      sessionId,
+      {
+        type: "mousePressed",
+        x: pressPoint.x,
+        y: pressPoint.y,
+        timestamp: Date.now(),
+        button: "left",
+        clickCount: 1,
+      },
+      signal,
+    );
+    pressed = true;
     signal.throwIfAborted();
     await operation();
   } catch (error) {
@@ -236,19 +253,27 @@ async function withPressedTouch(
     failure = error;
   }
 
-  try {
-    await sendTouch(connector, clientId, sessionId, {
-      type: "mouseReleased",
-      x: releasePoint.x,
-      y: releasePoint.y,
-      timestamp: Date.now(),
-      button: "left",
-      clickCount: 1,
-    });
-  } catch (error) {
-    if (!failed) {
-      failed = true;
-      failure = error;
+  if (pressed) {
+    try {
+      await sendTouch(
+        connector,
+        clientId,
+        sessionId,
+        {
+          type: "mouseReleased",
+          x: releasePoint.x,
+          y: releasePoint.y,
+          timestamp: Date.now(),
+          button: "left",
+          clickCount: 1,
+        },
+        signal.aborted ? AbortSignal.timeout(2_000) : signal,
+      );
+    } catch (error) {
+      if (!failed) {
+        failed = true;
+        failure = error;
+      }
     }
   }
 
@@ -293,14 +318,20 @@ export async function touchSwipe(
     for (let i = 1; i <= steps; i++) {
       signal.throwIfAborted();
       const progress = i / steps;
-      await sendTouch(connector, clientId, sessionId, {
-        type: "mouseMoved",
-        x: Math.round(from.x + (to.x - from.x) * progress),
-        y: Math.round(from.y + (to.y - from.y) * progress),
-        timestamp: Date.now(),
-        button: "left",
-        clickCount: 1,
-      });
+      await sendTouch(
+        connector,
+        clientId,
+        sessionId,
+        {
+          type: "mouseMoved",
+          x: Math.round(from.x + (to.x - from.x) * progress),
+          y: Math.round(from.y + (to.y - from.y) * progress),
+          timestamp: Date.now(),
+          button: "left",
+          clickCount: 1,
+        },
+        signal,
+      );
       await delay(16, undefined, { signal });
     }
   });
@@ -321,6 +352,8 @@ export async function setValue(
     sessionId,
     "DOM.focus",
     { nodeId },
+    false,
+    signal,
   );
   signal.throwIfAborted();
   if (currentValue !== undefined && currentValue.length > 0) {
@@ -331,6 +364,8 @@ export async function setValue(
     sessionId,
     "Input.insertText",
     { text: value },
+    false,
+    signal,
   );
   signal.throwIfAborted();
 }

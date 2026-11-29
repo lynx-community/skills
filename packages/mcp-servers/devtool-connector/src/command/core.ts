@@ -167,9 +167,15 @@ async function runBeforeDeadline<T>(
   const timeoutPromise = delay(remaining, WAIT_DEADLINE, { signal: timerSignal });
   try {
     return await Promise.race([operationPromise, timeoutPromise]);
+  } catch (error) {
+    if (operationController.signal.aborted && !signal.aborted) {
+      return WAIT_DEADLINE;
+    }
+    throw error;
   } finally {
     operationController.abort(new Error("Wait deadline elapsed."));
     timerController.abort();
+    void operationPromise.catch(() => {});
     await timeoutPromise.catch(() => {});
   }
 }
@@ -229,7 +235,11 @@ export class ActionCore {
   constructor(loadDebugMetadata: DebugMetadataLoader = fetchDebugMetadata) {
     this.#loadDebugMetadata = loadDebugMetadata;
     this.#register("list-clients", "none", (_params, ctx) => listClientsAction(ctx.connector));
-    this.#register("list-sessions", "client", (params, ctx) => listSessionsAction(ctx.connector, params));
+    this.#register(
+      "list-sessions",
+      "client",
+      (params, ctx, signal) => listSessionsAction(ctx.connector, params, signal),
+    );
     this.#register("open", "client", (params, ctx, signal) => openAction(ctx.connector, params, signal));
     this.#register("snapshot", "session", (params, ctx, signal) => this.#snapshot(params, ctx, signal));
     this.#register("screenshot", "session", (params, ctx, signal) => this.#screenshot(params, ctx, signal));
@@ -306,7 +316,7 @@ export class ActionCore {
     const actionSignal = signal ?? new AbortController().signal;
     try {
       actionSignal.throwIfAborted();
-      const target = await resolveTarget(action, params, ctx.connector, registration.target);
+      const target = await resolveTarget(action, params, ctx.connector, registration.target, actionSignal);
       if (!target.ok) return target.result;
       if (
         ["tap", "long-press", "fill", "clear", "scroll"].includes(action)
@@ -355,7 +365,7 @@ export class ActionCore {
 
     try {
       signal.throwIfAborted();
-      const target = await resolveTarget(action, params, ctx.connector, registration.target);
+      const target = await resolveTarget(action, params, ctx.connector, registration.target, signal);
       if (!target.ok) {
         yield target.result;
         return;
@@ -1022,7 +1032,7 @@ export class ActionCore {
       const result = await ctx.connector.sendCDPMessage<
         { rawTextValues?: Array<{ text: string }> },
         { nodeId: number }
-      >(clientId, sessionId, "DOM.innerText", { nodeId: resolved.ref.nodeId });
+      >(clientId, sessionId, "DOM.innerText", { nodeId: resolved.ref.nodeId }, false, signal);
       signal.throwIfAborted();
       const liveText = (result.rawTextValues ?? []).map(value => value.text).join(" ").trim();
       if (liveText) text = liveText;
@@ -1051,7 +1061,7 @@ export class ActionCore {
     const result = await ctx.connector.sendCDPMessage<
       { computedStyle?: Array<{ name: string; value: string }> },
       { nodeId: number }
-    >(clientId, sessionId, "CSS.getComputedStyleForNode", { nodeId: resolved.ref.nodeId });
+    >(clientId, sessionId, "CSS.getComputedStyleForNode", { nodeId: resolved.ref.nodeId }, false, signal);
     signal.throwIfAborted();
     const style: Record<string, string> = {};
     for (const { name, value } of result.computedStyle ?? []) {

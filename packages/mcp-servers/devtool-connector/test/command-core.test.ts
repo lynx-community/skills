@@ -753,6 +753,29 @@ describe("ActionCore", () => {
     assert.equal(calls.some(call => call.method === "Input.insertText"), false);
   });
 
+  test("tap does not dispatch a phantom mouseReleased when mousePressed fails", async () => {
+    const touchTypes: string[] = [];
+    const base = fakeConnector();
+    const connector = {
+      ...base,
+      async sendCDPMessage(clientId: string, sessionId: number, method: string, params?: unknown) {
+        if (method === "Input.emulateTouchFromMouseEvent") {
+          const eventType = (params as { type: string }).type;
+          touchTypes.push(eventType);
+          if (eventType === "mousePressed") throw new Error("touch injection failed");
+        }
+        return await base.sendCDPMessage(clientId, sessionId, method, params as never);
+      },
+    } as unknown as Connector;
+    const core = new ActionCore();
+    const target = { clientId: "device:8901", sessionId: 3 };
+    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+
+    const tap = await core.execute("tap", { ...target, ref: "@e3" }, { connector });
+    assert.equal(tap.ok, false);
+    assert.deepEqual(touchTypes, ["mousePressed"]);
+  });
+
   test("visible-only snapshots reparent visible descendants whose ancestors were filtered out", async () => {
     const root: DomNode = {
       nodeId: 1,
