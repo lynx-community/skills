@@ -8,25 +8,24 @@ import { createDebug } from "obug";
 
 const debug = createDebug("devtool-mcp-server:takeover");
 
-const DEBUG_ROUTER_DIR = path.join(os.homedir(), ".DebugRouterConnector");
-const DEBUG_ROUTER_LOCK_DIR = path.join(DEBUG_ROUTER_DIR, "lockfile");
-const DEBUG_ROUTER_LATEST_FILE = path.join(DEBUG_ROUTER_DIR, "LatestDriverProcess");
-
 export async function takeoverDebugRouterLock(): Promise<void> {
+  const debugRouterDir = path.join(os.homedir(), ".DebugRouterConnector");
+  const debugRouterLockDir = path.join(debugRouterDir, "lockfile");
+  const debugRouterLatestFile = path.join(debugRouterDir, "LatestDriverProcess");
   try {
-    await fs.mkdir(DEBUG_ROUTER_DIR, { recursive: true });
+    await fs.mkdir(debugRouterDir, { recursive: true });
 
-    await fs.rm(DEBUG_ROUTER_LOCK_DIR, { recursive: true, force: true });
+    await fs.rm(debugRouterLockDir, { recursive: true, force: true });
 
-    await fs.mkdir(DEBUG_ROUTER_LOCK_DIR, { recursive: true });
+    await fs.mkdir(debugRouterLockDir, { recursive: true });
 
-    await fs.writeFile(DEBUG_ROUTER_LATEST_FILE, `${process.pid}`, "utf-8");
+    await fs.writeFile(debugRouterLatestFile, `${process.pid}`, "utf-8");
     debug(`wrote PID=${process.pid}`);
   } catch (err) {
     debug("skipped due to filesystem error %O", err);
   } finally {
     try {
-      await fs.rm(DEBUG_ROUTER_LOCK_DIR, { recursive: true, force: true });
+      await fs.rm(debugRouterLockDir, { recursive: true, force: true });
     } catch (_cleanupError) {
       debug("failed to remove lock directory %O", _cleanupError);
     }

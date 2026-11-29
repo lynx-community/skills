@@ -2,6 +2,9 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { ReadableStream, WritableStream } from "node:stream/web";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -97,6 +100,41 @@ test("idle Peertalk writable.abort releases the writer without disposing the raw
   assert.equal(disposeCount, 0);
   await connection[Symbol.asyncDispose]();
   assert.equal(disposeCount, 1);
+});
+
+test("connectWithPeertalk does not overwrite LatestDriverProcess when connectRaw fails", async (t) => {
+  const tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "lynx-takeover-test-"));
+  const previousHome = process.env["HOME"];
+  const previousUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = tempHome;
+  process.env["USERPROFILE"] = tempHome;
+  t.after(async () => {
+    if (previousHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = previousHome;
+    if (previousUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = previousUserProfile;
+    await fs.rm(tempHome, { recursive: true, force: true });
+  });
+
+  const latestDir = path.join(tempHome, ".DebugRouterConnector");
+  const latestFile = path.join(latestDir, "LatestDriverProcess");
+  await fs.mkdir(latestDir, { recursive: true });
+  await fs.writeFile(latestFile, "999999", "utf-8");
+
+  const connectFailure = new Error("connect ECONNREFUSED 127.0.0.1:8909");
+  await assert.rejects(
+    connectWithPeertalk(() => Promise.reject(connectFailure), { deviceId: "localhost", port: 8909 }, true),
+    error => error === connectFailure,
+  );
+  assert.equal(await fs.readFile(latestFile, "utf-8"), "999999");
+
+  const connection = await connectWithPeertalk(
+    () => Promise.resolve(rawConnection({}, () => {})),
+    { deviceId: "localhost", port: 8901 },
+    true,
+  );
+  await connection[Symbol.asyncDispose]();
+  assert.equal(await fs.readFile(latestFile, "utf-8"), `${process.pid}`);
 });
 
 function connectRaw(raw: Connection<Uint8Array, Uint8Array>) {
