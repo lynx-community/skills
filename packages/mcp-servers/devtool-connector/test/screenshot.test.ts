@@ -478,3 +478,61 @@ test("screenshot timeout interrupts a pending acknowledgement with its phase", {
   assert.equal(transport.events.includes("stop"), true);
   assert.equal(transport.events.filter(event => event === "dispose").length, 2);
 });
+
+test(
+  "screenshot re-requests startScreencast once past the 1s static-frame throttle window",
+  { timeout: 4_000 },
+  async () => {
+    let startCount = 0;
+    let outputController!: ReadableStreamDefaultController<unknown>;
+    const inputClosed = deferred<void>();
+    const methods: string[] = [];
+    const connector = {
+      async sendCDPStream(_clientId: string, _sessionId: number, input: ReadableStream<unknown>) {
+        void (async () => {
+          try {
+            for await (const message of input) {
+              const method = (message as { method: string }).method;
+              methods.push(method);
+              if (method === "Page.startScreencast") {
+                startCount += 1;
+                if (startCount === 2) {
+                  outputController.enqueue({ method: "Page.screencastFrame", params: { data: "woken-static-frame" } });
+                }
+              } else if (method === "Page.screencastFrameAck") {
+                outputController.enqueue({ id: (message as { id: number }).id, result: {} });
+              }
+            }
+          } finally {
+            inputClosed.resolve();
+          }
+        })();
+        const output = new ReadableStream<unknown>({
+          start(controller) {
+            outputController = controller;
+          },
+        }) as ReadableStream<unknown> & AsyncDisposable & { inputClosed: Promise<void> };
+        Object.assign(output, {
+          inputClosed: inputClosed.promise,
+          async [Symbol.asyncDispose]() {
+            await inputClosed.promise;
+          },
+        });
+        return output;
+      },
+      async sendCDPMessage(_clientId: string, _sessionId: number, method: string) {
+        methods.push(method);
+        return {};
+      },
+    } as unknown as Connector;
+
+    const captured = await captureScreenshotFrame(connector, "device:8901", 5, { timeoutMs: 2_500 });
+    assert.equal(captured.data, "woken-static-frame");
+    assert.deepEqual(methods, [
+      "Page.startScreencast",
+      "Page.startScreencast",
+      "Page.screencastFrameAck",
+      "Page.stopScreencast",
+    ]);
+  },
+);
