@@ -83,6 +83,9 @@ export class ScreenshotTimeoutError extends Error {
   }
 }
 
+const STATIC_FRAME_WAKEUP_MS = 1_200;
+const STOP_SCREENCAST_CLEANUP_TIMEOUT_MS = 2_000;
+
 /** Capture one JPEG screencast frame, including its logical coordinate metadata. */
 export async function captureScreenshotFrame(
   connector: Connector,
@@ -105,6 +108,7 @@ export async function captureScreenshotFrame(
   let frame = deferred<boolean>();
   let ack = deferred<number | undefined>();
   const acknowledgements = new Map<number, CapturedScreenshot | undefined>();
+  let anyFrameReceived = false;
   let usableFrameReceived = false;
   let result: CapturedScreenshot | undefined;
   let screencastStarted = false;
@@ -112,6 +116,15 @@ export async function captureScreenshotFrame(
   let primaryError: unknown;
   let cleanupFailed = false;
   let cleanupError: unknown;
+  const startScreencastMessage = {
+    method: "Page.startScreencast",
+    params: {
+      format: "jpeg",
+      quality: options.quality ?? 80,
+      mode: options.fullscreen === true ? "fullscreen" : "lynxview",
+    },
+  };
+  let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
   const aborted = new Promise<never>((_resolve, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
@@ -123,15 +136,22 @@ export async function captureScreenshotFrame(
       new ReadableStream({
         async start(controller) {
           try {
-            controller.enqueue({
-              method: "Page.startScreencast",
-              params: {
-                format: "jpeg",
-                quality: options.quality ?? 80,
-                mode: options.fullscreen === true ? "fullscreen" : "lynxview",
-              },
-            });
+            controller.enqueue(startScreencastMessage);
             screencastStarted = true;
+            if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
+              // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
+              // initial startScreencast on a static page if <1s elapsed since the
+              // previous capture. Re-request once on the open stream past 1s.
+              wakeupTimer = setTimeout(() => {
+                if (anyFrameReceived || signal.aborted) return;
+                try {
+                  controller.enqueue(startScreencastMessage);
+                } catch {
+                  // Stream already closed.
+                }
+              }, STATIC_FRAME_WAKEUP_MS);
+              wakeupTimer.unref();
+            }
             while (true) {
               const usable = await Promise.race([frame.promise, aborted]);
               const id = nextRequestId();
@@ -142,6 +162,7 @@ export async function captureScreenshotFrame(
               ack = deferred<number | undefined>();
             }
           } finally {
+            if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
             controller.close();
             ack.resolve(undefined);
           }
@@ -154,6 +175,11 @@ export async function captureScreenshotFrame(
       for await (const message of stream) {
         const { method, params } = message;
         if (method === "Page.screencastFrame") {
+          anyFrameReceived = true;
+          if (wakeupTimer !== undefined) {
+            clearTimeout(wakeupTimer);
+            wakeupTimer = undefined;
+          }
           if (usableFrameReceived) continue;
           const { data, metadata } = params as { data?: unknown; metadata?: unknown };
           const usable = typeof data === "string" && data.length > 0;
@@ -211,7 +237,14 @@ export async function captureScreenshotFrame(
 
   try {
     if (screencastStarted) {
-      await connector.sendCDPMessage(clientId, sessionId, "Page.stopScreencast");
+      await connector.sendCDPMessage(
+        clientId,
+        sessionId,
+        "Page.stopScreencast",
+        undefined,
+        false,
+        AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
+      );
     }
   } catch (error) {
     cleanupFailed = true;
