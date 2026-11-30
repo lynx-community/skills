@@ -108,7 +108,7 @@ importers:
         specifier: 0.0.6
         version: 0.0.6
       '@microsoft/api-extractor':
-        specifier: ^7.60.1
+        specifier: ^7.60.2
         version: 7.60.2(@types/node@24.19.4)
       '@rslib/core':
         specifier: catalog:rstack
@@ -560,7 +560,7 @@ importers:
   packages/skills/reactlynx-best-practices:
     devDependencies:
       '@microsoft/api-extractor':
-        specifier: ^7.60.1
+        specifier: ^7.60.2
         version: 7.60.2(@types/node@24.19.4)
       '@rslib/core':
         specifier: catalog:rstack

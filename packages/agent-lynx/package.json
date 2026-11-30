@@ -52,7 +52,7 @@
     "@lynx-js/skill-lynx-tasm-codec": "workspace:*",
     "@lynx-js/skill-lynx-trace-analysis": "0.0.12",
     "@lynx-js/skill-lynx-trace-record": "0.0.6",
-    "@microsoft/api-extractor": "^7.60.1",
+    "@microsoft/api-extractor": "^7.60.2",
     "@rslib/core": "catalog:rstack",
     "@types/node": "^24.19.4",
     "commander": "^14.0.3",
