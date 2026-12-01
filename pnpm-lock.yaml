@@ -345,7 +345,7 @@ importers:
         specifier: ^2.1.0
         version: 2.1.0(supports-color@8.1.1)
       mdast-util-to-markdown:
-        specifier: ^2.2.4
+        specifier: ^2.2.5
         version: 2.2.5
       obug:
         specifier: ^3.0.0
