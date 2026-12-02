@@ -14,7 +14,6 @@
   "scripts": {
     "prepare": "node scripts/prepare.js"
   },
-  "dependencies": {},
   "devDependencies": {
     "nanotar": "^0.3.0"
   },

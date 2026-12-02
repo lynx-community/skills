@@ -13,7 +13,6 @@
     "examples.md"
   ],
   "scripts": {},
-  "devDependencies": {},
   "engines": {
     "node": ">=18"
   }
