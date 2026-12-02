@@ -28,7 +28,15 @@ jobs:
           cache: "pnpm"
 
       - name: Install Dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: Check Workspace Dependencies
+        run: |
+          pnpm dedupe --check
+          # Keep the existing Commander 13 and 14 ranges alongside Commander 15.
+          pnpm dlx sherif@latest --ignore-dependency 'commander@^13.1.0' --ignore-dependency 'commander@^14.0.3'
+          pnpm peers check --lockfile-only
+          pnpm audit --audit-level high
 
       - name: Code Style Check
         run: |

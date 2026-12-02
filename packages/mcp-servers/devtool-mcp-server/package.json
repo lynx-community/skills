@@ -50,7 +50,7 @@
     "core-js": "^3.51.0",
     "rsbuild-plugin-publint": "^1.0.0",
     "typescript": "^7.0.2",
-    "zod": "^4.6.7"
+    "zod": "4.6.7"
   },
   "peerDependencies": { "@modelcontextprotocol/sdk": "*", "zod": "^4.6.5" },
   "peerDependenciesMeta": { "@modelcontextprotocol/sdk": { "optional": true } },

@@ -22,7 +22,7 @@
     "@types/node": "^24.19.4",
     "commander": "^13.1.0",
     "typescript": "^7.0.2",
-    "zod": "^4.6.7"
+    "zod": "4.6.7"
   },
   "engines": {
     "node": ">=18.17"
