@@ -139,11 +139,17 @@ export async function captureScreenshotFrame(
             controller.enqueue(startScreencastMessage);
             screencastStarted = true;
             if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
-              // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
-              // initial startScreencast on a static page if <1s elapsed since the
-              // previous capture. Re-request once on the open stream past 1s.
-              wakeupTimer = setTimeout(() => {
-                if (anyFrameReceived || signal.aborted) return;
+              // Native Lynx FrameCapturer throttles snapshots to 1s and drops
+              // startScreencast on a static page if <1s elapsed since the previous
+              // capture or while a previous screencast stop is still settling.
+              wakeupTimer = setInterval(() => {
+                if (anyFrameReceived || signal.aborted) {
+                  if (wakeupTimer !== undefined) {
+                    clearInterval(wakeupTimer);
+                    wakeupTimer = undefined;
+                  }
+                  return;
+                }
                 try {
                   controller.enqueue(startScreencastMessage);
                 } catch {
@@ -162,7 +168,7 @@ export async function captureScreenshotFrame(
               ack = deferred<number | undefined>();
             }
           } finally {
-            if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
+            if (wakeupTimer !== undefined) clearInterval(wakeupTimer);
             controller.close();
             ack.resolve(undefined);
           }
@@ -177,7 +183,7 @@ export async function captureScreenshotFrame(
         if (method === "Page.screencastFrame") {
           anyFrameReceived = true;
           if (wakeupTimer !== undefined) {
-            clearTimeout(wakeupTimer);
+            clearInterval(wakeupTimer);
             wakeupTimer = undefined;
           }
           if (usableFrameReceived) continue;

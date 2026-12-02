@@ -550,10 +550,10 @@ export class ReactLynxController {
           return envelope.type === "root-order" ? "stop" : "continue";
         },
       });
-      if (value !== undefined || attempt > 0 || !result.envelopeTypes.has("root-order")) {
+      if (value !== undefined || attempt >= 2 || !result.envelopeTypes.has("root-order")) {
         return { value, result };
       }
-      await delay(75, undefined, { signal });
+      await delay(100 * (attempt + 1), undefined, { signal });
     }
   }
 
