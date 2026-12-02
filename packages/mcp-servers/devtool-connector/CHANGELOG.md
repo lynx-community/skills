@@ -1,5 +1,18 @@
 # @lynx-js/devtool-connector
 
+## 0.20.1
+
+### Patch Changes
+
+- Updated dependency `@types/node` to `^24.19.4`.
+- Updated dependency `obug` to `^3.0.0`.
+- Updated dependency `ws` to `^8.23.1`.
+- Decompress zlib-compressed CDP responses for DOM and UITree methods and enable compression by default.
+- Defer DebugRouter driver-lock acquisition until raw Peertalk socket connection succeeds and resolve the home directory dynamically.
+- Disable ADB sync Brotli compression when deploying the Android app icon helper JAR and skip uploads when a matching file is already present.
+- Propagate AbortSignal through session listing, target resolution, and ref actions, and avoid sending mouseReleased when mousePressed fails.
+- Re-request Page.startScreencast once on an open screenshot stream when a static page hits the 1s native frame throttle window, and bound stopScreencast cleanup.
+
 ## 0.20.0
 
 ### Minor Changes
