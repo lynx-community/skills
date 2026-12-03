@@ -202,6 +202,7 @@ testWithClient(
 
         let sourceElement: (typeof candidates)[number] | undefined;
         let componentData: CommandData<'reactlynx-link'> | undefined;
+        let elementData: CommandData<'reactlynx-link'> | undefined;
         const mappingFailures: string[] = [];
         for (const candidate of candidates) {
           const result = await actionCore.execute(
@@ -214,17 +215,40 @@ testWithClient(
             mappingFailures.push(`${candidate.ref}:${result.error.reason}`);
             continue;
           }
+          const candidateComponent = result.data as CommandData<
+            'reactlynx-link'
+          >;
+          const toElement = await actionCore.execute(
+            'reactlynx-link',
+            {
+              ...commandTarget,
+              ref: candidateComponent.component.ref!,
+              showShells: true,
+            },
+            { connector },
+            AbortSignal.any([t.signal, AbortSignal.timeout(3_000)]),
+          );
+          if (!toElement.ok) {
+            mappingFailures.push(
+              `${candidate.ref}->${
+                candidateComponent.component.ref
+                  ?? candidateComponent.component.id
+              }:${toElement.error.reason}`,
+            );
+            continue;
+          }
           sourceElement = candidate;
-          componentData = result.data as CommandData<'reactlynx-link'>;
+          componentData = candidateComponent;
+          elementData = toElement.data as CommandData<'reactlynx-link'>;
           break;
         }
         t.assert.ok(
-          sourceElement && componentData,
-          `none of ${candidates.length} visible DOM candidates mapped to ReactLynx (${
+          sourceElement && componentData && elementData,
+          `none of ${candidates.length} visible DOM candidates round-tripped through ReactLynx (${
             mappingFailures.join(', ')
           })`,
         );
-        if (!sourceElement || !componentData) return;
+        if (!sourceElement || !componentData || !elementData) return;
 
         t.assert.equal(componentData.direction, 'element-to-component');
         t.assert.equal(componentData.relation, 'nearest-component');
@@ -232,20 +256,6 @@ testWithClient(
         t.assert.match(componentData.component.ref ?? '', /^@c\d+$/u);
         t.assert.ok(componentData.component.name.length > 0);
         t.assert.equal(componentData.cache.status, 'reused');
-
-        const toElement = await actionCore.execute(
-          'reactlynx-link',
-          {
-            ...commandTarget,
-            ref: componentData.component.ref!,
-            showShells: true,
-          },
-          { connector },
-          t.signal,
-        );
-        t.assert.equal(toElement.ok, true, toElement.error?.message);
-        if (!toElement.ok) return;
-        const elementData = toElement.data as CommandData<'reactlynx-link'>;
         t.assert.equal(elementData.direction, 'component-to-element');
         t.assert.equal(elementData.relation, 'first-host-element');
         t.assert.equal(elementData.component.id, componentData.component.id);
