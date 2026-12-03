@@ -1,5 +1,14 @@
 # @lynx-js/devtool-connector
 
+## 0.20.2
+
+### Patch Changes
+
+- Prevent unhandled request failures after cancellation in DevTool connections and trace or recording downloads.
+- Use Node streams to consume DevTool daemon request bodies without the previous 8 MiB limit.
+- Align `HDTTransport` route recovery timeouts with `debug-router-connector`'s 3s USB reconnect interval.
+- Hit-test overlapping non-scrollable snapshot refs so occluded elements outside scrollers are not reported as visible.
+
 ## 0.20.1
 
 ### Patch Changes

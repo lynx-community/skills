@@ -1,5 +1,11 @@
 # @lynx-js/skills-docs
 
+## 0.6.1
+
+### Patch Changes
+
+- Updated dependency `@rsbuild/plugin-less` to `^2.2.0`.
+
 ## 0.6.0
 
 ### Patch Changes
