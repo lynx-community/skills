@@ -2,6 +2,8 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { setTimeout as sleep } from 'node:timers/promises';
+
 export interface ExpBackoffOptions {
   retries?: number;
   min?: number;
@@ -41,7 +43,7 @@ export async function expBackoff<T>(
         wait = wait * (0.5 + Math.random() * 0.5);
       }
 
-      await new Promise(resolve => setTimeout(resolve, wait));
+      await sleep(wait);
       delay = Math.min(delay * factor, max);
     }
   }
