@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createDebug } from "obug";
 import { DAEMON_CONVERGENCE_TIMEOUT_MS, DaemonManager, DEFAULT_DAEMON_PORT } from "../daemon/manager.ts";
 import type { ClientListEntry, ControlResponse } from "../daemon/protocol.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
 import {
   type App,
@@ -282,7 +283,7 @@ export class DaemonTransport implements Transport {
     });
 
     try {
-      const { readable, writable } = await this.#withAbortSignal(wss.opened, signal);
+      const { readable, writable } = await withAbortSignal(wss.opened, signal);
 
       // Read Initialize message
       const reader = readable.getReader();
@@ -339,28 +340,6 @@ export class DaemonTransport implements Transport {
 
   async #writeMessage(writable: WritableStream, chunk: string, signal?: AbortSignal) {
     await writeOnce(writable, chunk, signal);
-  }
-
-  async #withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (!signal) return promise;
-    signal.throwIfAborted();
-
-    return new Promise<T>((resolve, reject) => {
-      const abortHandler = () => {
-        reject(signal.reason);
-      };
-      signal.addEventListener("abort", abortHandler, { once: true });
-      promise.then(
-        (value) => {
-          signal.removeEventListener("abort", abortHandler);
-          resolve(value);
-        },
-        (error: unknown) => {
-          signal.removeEventListener("abort", abortHandler);
-          reject(error);
-        },
-      );
-    });
   }
 }
 

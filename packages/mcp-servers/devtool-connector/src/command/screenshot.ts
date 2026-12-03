@@ -4,6 +4,7 @@
 import { ReadableStream } from "node:stream/web";
 import type { Connector } from "../index.ts";
 import { nextRequestId } from "../request-id.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -125,9 +126,6 @@ export async function captureScreenshotFrame(
     },
   };
   let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-  });
 
   try {
     await using stream = await connector.sendCDPStream(
@@ -153,7 +151,7 @@ export async function captureScreenshotFrame(
               wakeupTimer.unref();
             }
             while (true) {
-              const usable = await Promise.race([frame.promise, aborted]);
+              const usable = await withAbortSignal(frame.promise, signal);
               const id = nextRequestId();
               controller.enqueue({ id, method: "Page.screencastFrameAck" });
               ack.resolve(id);

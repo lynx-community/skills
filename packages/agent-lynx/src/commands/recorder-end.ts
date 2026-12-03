@@ -20,6 +20,7 @@ import {
   type Context,
   isAbortError,
   resolveClient,
+  waitForStreamIO,
 } from './utils.ts';
 
 const IO_READ_CHUNK_SIZE = 1024 * 1024;
@@ -229,7 +230,7 @@ async function readStreamFully(
   const chunks: Buffer[] = [];
   try {
     while (true) {
-      const chunk = await abortable(
+      const chunk = await waitForStreamIO(
         connector.sendCDPMessage<
           { data?: string; base64Encoded?: boolean; eof?: boolean; },
           Record<string, unknown>
@@ -247,34 +248,12 @@ async function readStreamFully(
     }
     return Buffer.concat(chunks);
   } finally {
-    await abortable(
+    await waitForStreamIO(
       connector.sendCDPMessage(clientId, -1, 'IO.close', { handle }),
       AbortSignal.timeout(5_000),
       `IO.close timed out closing recording stream handle ${handle}. Proceeding with local cleanup.`,
     ).catch(() => {});
   }
-}
-
-function abortable<T>(
-  promise: Promise<T>,
-  signal: AbortSignal,
-  message: string,
-): Promise<T> {
-  if (signal.aborted) return Promise.reject(new Error(message));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error(message));
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (v) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(v);
-      },
-      (e) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(e);
-      },
-    );
-  });
 }
 
 async function resolveRecordingBaseOutputPath(

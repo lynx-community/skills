@@ -9,6 +9,7 @@ import type {
   SnapshotAfterResult,
 } from '@lynx-js/devtool-connector/_internal/command';
 import type { Transport } from '@lynx-js/devtool-connector/transport';
+import { addAbortListener } from 'node:events';
 import type { ReadableStream } from 'node:stream/web';
 import { setTimeout as delay } from 'node:timers/promises';
 import { DEFAULT_CLI_PLACEHOLDER } from '../cli-invocation.ts';
@@ -25,6 +26,26 @@ export interface Context {
     getFirstClient: typeof getFirstClient;
     getLatestSession: typeof getLatestSession;
   };
+}
+
+/** Stop waiting for trace or recording I/O when its deadline expires. */
+export async function waitForStreamIO<T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+  timeoutMessage: string,
+): Promise<T> {
+  if (signal.aborted) {
+    void operation.catch(() => {});
+    throw new Error(timeoutMessage);
+  }
+
+  let onAbort!: () => void;
+  const result = new Promise<T>((resolve, reject) => {
+    onAbort = () => reject(new Error(timeoutMessage));
+    void operation.then(resolve, reject);
+  });
+  using _ = addAbortListener(signal, onAbort);
+  return await result;
 }
 
 /** Race an operation against a deadline and always cancel the losing timer. */

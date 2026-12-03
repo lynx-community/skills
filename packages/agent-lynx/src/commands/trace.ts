@@ -17,6 +17,7 @@ import {
   type Context,
   isAbortError,
   resolveClient,
+  waitForStreamIO,
 } from './utils.ts';
 
 const DEBUG_MODE_KEY = 'enable_debug_mode';
@@ -320,28 +321,6 @@ function validateStreamHandle(
   return streamHandle;
 }
 
-function abortable<T>(
-  operation: Promise<T>,
-  signal: AbortSignal,
-  timeoutMessage: string,
-): Promise<T> {
-  if (signal.aborted) return Promise.reject(new Error(timeoutMessage));
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(new Error(timeoutMessage));
-    signal.addEventListener('abort', onAbort, { once: true });
-    operation.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(error);
-      },
-    );
-  });
-}
-
 export async function runTraceReadData(
   connector: TraceConnector,
   clientId: string,
@@ -369,7 +348,7 @@ export async function runTraceReadData(
     temporaryFile = await fs.open(temporaryPath, 'wx');
 
     for (;;) {
-      const chunk = await abortable(
+      const chunk = await waitForStreamIO(
         connector.sendCDPMessage<
           TraceIOReadResult,
           { handle: string; size: number; }
@@ -402,7 +381,7 @@ export async function runTraceReadData(
     published = true;
     return { filePath: outputPath, bytesWritten };
   } finally {
-    await abortable(
+    await waitForStreamIO(
       connector.sendCDPMessage(clientId, -1, 'IO.close', {
         handle: streamHandle,
       }),

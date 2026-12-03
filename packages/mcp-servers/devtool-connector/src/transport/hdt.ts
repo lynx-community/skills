@@ -5,6 +5,7 @@ import type { ReadableStream } from "node:stream/web";
 import { TransformStream, WritableStream } from "node:stream/web";
 import { createDebug } from "obug";
 import { ClientId } from "../client-id.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
 import type { App, Client, Connection, Device, Transport, TransportConnectOptions } from "./transport.ts";
 
@@ -456,23 +457,4 @@ function parseClientTarget(client: Record<string, unknown>, debugRouterId: strin
 
 function isTimeoutAbort(signal?: AbortSignal): boolean {
   return Boolean(signal?.aborted && isRecord(signal.reason) && signal.reason["name"] === "TimeoutError");
-}
-
-async function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return promise;
-  signal.throwIfAborted();
-  return await new Promise<T>((resolve, reject) => {
-    const abortHandler = () => reject(signal.reason);
-    signal.addEventListener("abort", abortHandler, { once: true });
-    promise.then(
-      value => {
-        signal.removeEventListener("abort", abortHandler);
-        resolve(value);
-      },
-      error => {
-        signal.removeEventListener("abort", abortHandler);
-        reject(error);
-      },
-    );
-  });
 }
