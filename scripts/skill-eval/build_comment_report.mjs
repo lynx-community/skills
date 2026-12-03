@@ -3,7 +3,8 @@
 // LICENSE file in the root directory of this source tree.
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
 main().catch((error) => {
   console.error(error instanceof Error ? error.message : String(error));
@@ -11,24 +12,36 @@ main().catch((error) => {
 });
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const { values: args } = parseArgs({
+    args: argv[0] === '--' ? argv.slice(1) : argv,
+    options: {
+      'definition-report': { type: 'string' },
+      'task-report-dir': { type: 'string' },
+      'task-error-file': { type: 'string' },
+      'task-skip-file': { type: 'string' },
+      'trigger-error-file': { type: 'string' },
+      'trigger-skip-file': { type: 'string' },
+      output: { type: 'string' },
+    },
+  });
   const definitionReportPath = resolveRequired(
-    args.definitionReport,
+    args['definition-report'],
     '--definition-report',
   );
   const outputPath = resolveRequired(args.output, '--output');
-  const taskReportDir = resolve(args.taskReportDir ?? dirname(outputPath));
-  const taskErrorFile = args.taskErrorFile
-    ? resolve(args.taskErrorFile)
+  const taskReportDir = resolve(args['task-report-dir'] ?? dirname(outputPath));
+  const taskErrorFile = args['task-error-file']
+    ? resolve(args['task-error-file'])
     : undefined;
-  const taskSkipFile = args.taskSkipFile
-    ? resolve(args.taskSkipFile)
+  const taskSkipFile = args['task-skip-file']
+    ? resolve(args['task-skip-file'])
     : undefined;
-  const triggerErrorFile = args.triggerErrorFile
-    ? resolve(args.triggerErrorFile)
+  const triggerErrorFile = args['trigger-error-file']
+    ? resolve(args['trigger-error-file'])
     : undefined;
-  const triggerSkipFile = args.triggerSkipFile
-    ? resolve(args.triggerSkipFile)
+  const triggerSkipFile = args['trigger-skip-file']
+    ? resolve(args['trigger-skip-file'])
     : undefined;
 
   const definitionReport = await readJson(definitionReportPath);
@@ -63,44 +76,6 @@ async function main() {
   );
 }
 
-function parseArgs(argv) {
-  const args = {};
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === '--') continue;
-    if (arg === '--definition-report') {
-      args.definitionReport = argv[++index];
-      continue;
-    }
-    if (arg === '--task-report-dir') {
-      args.taskReportDir = argv[++index];
-      continue;
-    }
-    if (arg === '--task-error-file') {
-      args.taskErrorFile = argv[++index];
-      continue;
-    }
-    if (arg === '--task-skip-file') {
-      args.taskSkipFile = argv[++index];
-      continue;
-    }
-    if (arg === '--trigger-error-file') {
-      args.triggerErrorFile = argv[++index];
-      continue;
-    }
-    if (arg === '--trigger-skip-file') {
-      args.triggerSkipFile = argv[++index];
-      continue;
-    }
-    if (arg === '--output') {
-      args.output = argv[++index];
-      continue;
-    }
-    throw new Error(`Unknown argument: ${arg}`);
-  }
-  return args;
-}
-
 function resolveRequired(value, name) {
   if (!value) throw new Error(`Missing required argument ${name}.`);
   return resolve(value);
@@ -114,14 +89,15 @@ async function readOnlineReports(root) {
   if (!existsSync(root)) return [];
 
   const reports = [];
-  for (const path of await findJsonFiles(root)) {
+  for (
+    const entry of await readdir(root, { recursive: true, withFileTypes: true })
+  ) {
     if (
-      basename(path) !== 'task-online-report.json'
-      && basename(path) !== 'trigger-online-report.json'
-    ) {
-      continue;
-    }
-    const report = await readJson(path);
+      !entry.isFile()
+      || (entry.name !== 'task-online-report.json'
+        && entry.name !== 'trigger-online-report.json')
+    ) continue;
+    const report = await readJson(join(entry.parentPath, entry.name));
     if (report.kind === 'task_eval' || report.kind === 'trigger_eval') {
       reports.push(report);
     }
@@ -129,13 +105,6 @@ async function readOnlineReports(root) {
   return reports.sort((left, right) =>
     stringValue(left.skill_name).localeCompare(stringValue(right.skill_name))
   );
-}
-
-async function findJsonFiles(root) {
-  const entries = await readdir(root, { recursive: true, withFileTypes: true });
-  return entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
-    .map((entry) => join(entry.parentPath, entry.name));
 }
 
 function stringValue(value) {
