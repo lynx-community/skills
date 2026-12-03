@@ -91,6 +91,22 @@ test("daemon serves unary commands and SSE actions on the WebSocket port", async
   assert.match(waitForClientEvents, /"reason":"timeout"/);
 });
 
+test("daemon reads command bodies larger than 8 MiB", { timeout: 5_000 }, async (t) => {
+  const daemon = new DevtoolDaemon([]);
+  const port = await daemon.start(0);
+  t.after(() => daemon.close());
+
+  const response = await fetch(`http://127.0.0.1:${port}/command/list-clients`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}" + " ".repeat(8 * 1024 * 1024),
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json() as { action: string; error?: { reason?: string } };
+  assert.equal(result.action, "list-clients");
+  assert.equal(result.error?.reason, "no-clients");
+});
+
 test("daemon rejects unknown actions and malformed SSE bodies without crashing", async (t) => {
   const daemon = new DevtoolDaemon([]);
   const port = await daemon.start(0);

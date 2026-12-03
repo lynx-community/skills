@@ -4,6 +4,8 @@
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import { addAbortSignal } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import { createDebug } from "obug";
 import { type WebSocket, WebSocketServer } from "ws";
 import { throwClientDiscoveryFailures } from "../client-discovery-errors.ts";
@@ -623,50 +625,14 @@ export class DevtoolDaemon {
     return this.#commandConnector;
   }
 
-  #readBody(req: http.IncomingMessage, signal?: AbortSignal): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      let settled = false;
-      const maxSize = 8 * 1024 * 1024;
-
-      const cleanup = () => {
-        req.off("data", onData);
-        req.off("end", onEnd);
-        req.off("error", onError);
-        req.off("aborted", onAborted);
-        signal?.removeEventListener("abort", onSignalAbort);
-      };
-      const finish = (callback: () => void) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        callback();
-      };
-      const onData = (chunk: Buffer) => {
-        size += chunk.length;
-        if (size > maxSize) {
-          finish(() => reject(new Error("Request body exceeds 8 MiB.")));
-          req.destroy();
-          return;
-        }
-        chunks.push(chunk);
-      };
-      const onEnd = () => finish(() => resolve(Buffer.concat(chunks).toString("utf8")));
-      const onError = (error: Error) => finish(() => reject(error));
-      const onAborted = () => finish(() => reject(new Error("Request body was aborted.")));
-      const onSignalAbort = () => {
-        finish(() => reject(signal?.reason ?? new Error("Request was aborted.")));
-        if (!req.destroyed) req.destroy();
-      };
-
-      req.on("data", onData);
-      req.once("end", onEnd);
-      req.once("error", onError);
-      req.once("aborted", onAborted);
-      signal?.addEventListener("abort", onSignalAbort, { once: true });
-      if (signal?.aborted) onSignalAbort();
-    });
+  async #readBody(req: http.IncomingMessage, signal?: AbortSignal): Promise<string> {
+    try {
+      const body = await buffer(signal ? addAbortSignal(signal, req) : req);
+      return body.toString("utf8");
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
   }
 
   async #readCommandStreamBody(
