@@ -4,6 +4,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { readFile } from 'node:fs/promises';
+import { text } from 'node:stream/consumers';
 
 import { Command } from 'commander';
 import type { QueryResult, SqlValue } from '../vendor/perfetto/engine.js';
@@ -29,14 +30,6 @@ function extractTraceUrl(input: string): string {
     // Not a URL, treat as local path
   }
   return input;
-}
-
-async function readStdin(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks).toString('utf-8');
 }
 
 async function fetchTrace(url: string): Promise<Uint8Array> {
@@ -95,7 +88,7 @@ program
   )
   .argument('<sql>', 'SQL query to execute, or "-" to read from stdin')
   .action(async (trace: string, sqlArg: string) => {
-    const sql = sqlArg === '-' ? (await readStdin()).trim() : sqlArg;
+    const sql = sqlArg === '-' ? (await text(process.stdin)).trim() : sqlArg;
     if (!sql) {
       process.exitCode = 1;
       throw new Error('empty SQL query');
