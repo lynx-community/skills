@@ -3,6 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 import { setTimeout as delay } from "node:timers/promises";
 import type { Connector } from "../../index.ts";
+import { withAbortSignal } from "../../with-abort-signal.ts";
 import {
   buildReactLynxUpdatePath,
   buildRegexMatcher,
@@ -110,20 +111,6 @@ function parseParameter<T>(operation: () => T): T {
   }
 }
 
-async function waitForTurn(turn: Promise<void>, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    await Promise.race([turn, aborted]);
-  } finally {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
-}
-
 /** Daemon-owned ReactLynx tree cache and Preact DevTools action implementation. */
 export class ReactLynxController {
   #cache = new Map<string, ReactLynxCacheEntry>();
@@ -149,7 +136,7 @@ export class ReactLynxController {
     this.#sessionTails.set(key, tail);
 
     try {
-      await waitForTurn(previous.catch(() => {}), signal);
+      await withAbortSignal(previous.catch(() => {}), signal);
       signal.throwIfAborted();
       return await operation();
     } finally {

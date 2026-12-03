@@ -17,6 +17,7 @@ import { DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
 import { type Device, type Transport, withTransports } from "../transport/transport.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
 import {
   type ClientListEntry,
@@ -1360,26 +1361,4 @@ function createDeviceRegisterTimeoutError(key: string): Error {
   return new Error(
     `Timed out waiting for Register from device connection ${key} after ${DEVICE_DISCOVERY_TIMEOUT_MS}ms`,
   );
-}
-
-async function withAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
-
-  return await new Promise<T>((resolve, reject) => {
-    const abortHandler = () => {
-      reject(signal.reason ?? new Error("The operation was aborted"));
-    };
-
-    signal.addEventListener("abort", abortHandler, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", abortHandler);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", abortHandler);
-        reject(error);
-      },
-    );
-  });
 }

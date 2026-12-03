@@ -510,6 +510,32 @@ describe('runTraceReadData', () => {
     );
   });
 
+  test('reports an expired download deadline even if the pending CDP read fails', async (t) => {
+    const connector = createMockConnector({ ioReadErrorAt: 1 });
+    const tempDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'agent-lynx-trace-timeout-'),
+    );
+    t.after(() => fs.rm(tempDir, { recursive: true, force: true }));
+    const output = path.join(tempDir, 'capture.pftrace');
+    const timeout = AbortSignal.timeout;
+    t.mock.method(
+      AbortSignal,
+      'timeout',
+      (ms: number) => ms === 1 ? AbortSignal.abort() : timeout(ms),
+    );
+
+    await assert.rejects(
+      runTraceReadData(connector, 'test-client', '7', output, 1),
+      /Trace download timed out/,
+    );
+
+    assert.deepEqual(await fs.readdir(tempDir), []);
+    assert.deepEqual(
+      connector.calls.map(call => call.args[1]),
+      ['IO.read', 'IO.close'],
+    );
+  });
+
   test('rejects a malformed stream handle before touching the connector', async () => {
     const connector = createMockConnector();
 
