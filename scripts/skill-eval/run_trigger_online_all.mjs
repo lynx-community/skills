@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { join, resolve } from 'node:path';
 import { discoverSkillSuites, suiteSlug } from './discover_suites.mjs';
 
@@ -112,14 +113,12 @@ function parseList(value) {
   );
 }
 
-function spawnInherited(command, args, cwd) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      env: process.env,
-      stdio: 'inherit',
-    });
-    child.on('error', reject);
-    child.on('close', (code) => resolvePromise(code ?? 1));
+async function spawnInherited(command, args, cwd) {
+  const child = spawn(command, args, {
+    cwd,
+    env: process.env,
+    stdio: 'inherit',
   });
+  const [code] = await once(child, 'close');
+  return code ?? 1;
 }
