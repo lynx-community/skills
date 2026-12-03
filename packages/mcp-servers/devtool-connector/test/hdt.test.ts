@@ -371,7 +371,7 @@ test("HDTTransport isolates the selected sender and follows ClientList updates",
     await using connection = await transport.connect({
       deviceId: `HDT-${address.port}`,
       port,
-      signal: AbortSignal.timeout(2_000),
+      signal: AbortSignal.timeout(6_000),
     });
     const reader = connection.readable.getReader();
     const writer = connection.writable.getWriter();
@@ -908,6 +908,97 @@ test("HDTTransport delivers large CDP event bursts without stalling before reade
 
   assert.equal(receivedChunks, chunkCount);
   assert.equal(sawResult, true);
+});
+
+test("HDTTransport recovers connect and write routing across a 3.1s USB reconnect gap", async (t) => {
+  const server = new WebSocketServer({ port: 0, path: "/mdevices/page/android" });
+  t.after(() => {
+    for (const socket of server.clients) socket.terminate();
+    server.close();
+  });
+
+  const address = server.address();
+  assert(address && typeof address !== "string");
+
+  let activeNumericId: number | undefined;
+  const routedTargets: number[] = [];
+  const broadcast = (message: unknown) => {
+    for (const socket of server.clients) {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    }
+  };
+
+  server.on("connection", (socket) => {
+    socket.send(JSON.stringify({ event: "Initialize", data: 123 }));
+    socket.on("message", (raw) => {
+      const message = JSON.parse(raw.toString()) as { event?: string; to?: number };
+      if (message.event === "Register") {
+        socket.send(JSON.stringify({ event: "RoomJoined", data: { room: "", id: 123 } }));
+      } else if (message.event === "ListClients") {
+        socket.send(JSON.stringify({
+          event: "ClientList",
+          data: activeNumericId === undefined
+            ? []
+            : [{ id: activeNumericId, info: { App: "TestApp", debugRouterId: "router-uuid" } }],
+        }));
+      } else if (message.event === "Customized") {
+        routedTargets.push(message.to ?? -1);
+        socket.send(JSON.stringify({
+          event: "Customized",
+          data: { type: "SessionList", sender: activeNumericId ?? -1, data: [{ session_id: 1 }] },
+        }));
+      }
+    });
+  });
+
+  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  t.after(() => transport.close());
+
+  const reconnectTimer1 = setTimeout(() => {
+    activeNumericId = 7;
+    broadcast({
+      event: "ClientList",
+      data: [{ id: 7, info: { App: "TestApp", debugRouterId: "router-uuid" } }],
+    });
+  }, 3_100);
+  t.after(() => clearTimeout(reconnectTimer1));
+
+  await using conn = await transport.connect({
+    deviceId: `HDT-${address.port}`,
+    port: "router-uuid",
+    signal: AbortSignal.timeout(10_000),
+  });
+
+  const reader = conn.readable.getReader();
+  const writer = conn.writable.getWriter();
+  try {
+    activeNumericId = undefined;
+    broadcast({ event: "ClientList", data: [] });
+    assert.deepEqual((await reader.read()).value, { event: "ClientList", data: [] });
+
+    const reconnectTimer2 = setTimeout(() => {
+      activeNumericId = 12;
+      broadcast({
+        event: "ClientList",
+        data: [{ id: 12, info: { App: "TestApp", debugRouterId: "router-uuid" } }],
+      });
+    }, 3_100);
+    t.after(() => clearTimeout(reconnectTimer2));
+
+    await writer.write({ event: "Customized", data: { type: "ListSession", data: {} } });
+    assert.deepEqual((await reader.read()).value, {
+      event: "ClientList",
+      data: [{ id: 12, info: { App: "TestApp", debugRouterId: "router-uuid" } }],
+    });
+    assert.deepEqual((await reader.read()).value, {
+      event: "Customized",
+      data: { type: "SessionList", sender: "router-uuid", data: [{ session_id: 1 }] },
+    });
+    assert.deepEqual(routedTargets, [12]);
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
+  }
 });
 
 function deferred<T>() {
