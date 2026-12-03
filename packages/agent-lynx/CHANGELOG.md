@@ -1,5 +1,13 @@
 # agent-lynx
 
+## 0.16.2
+
+### Patch Changes
+
+- Prevent unhandled request failures after cancellation in DevTool connections and trace or recording downloads.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.20.2
+
 ## 0.16.1
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.18.2
+
+### Patch Changes
+
+- Pin Zod to 4.6.7 for reproducible builds.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.20.2
+
 ## 0.18.1
 
 ### Patch Changes
