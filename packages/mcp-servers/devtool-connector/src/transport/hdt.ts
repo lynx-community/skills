@@ -9,8 +9,10 @@ import { readOnce, writeOnce } from "./stream-lifecycle.ts";
 import type { App, Client, Connection, Device, Transport, TransportConnectOptions } from "./transport.ts";
 
 const debug = createDebug("devtool-mcp-server:connector:hdt");
-const ROUTE_CONNECT_RECOVERY_TIMEOUT_MS = 2_000;
-const ROUTE_WRITE_RECOVERY_TIMEOUT_MS = 1_000;
+// debug-router-connector enforces usbConnectOpt.retryTime >= 3_000ms before
+// re-polling a dropped USB client socket and broadcasting a refreshed ClientList.
+const ROUTE_CONNECT_RECOVERY_TIMEOUT_MS = 4_000;
+const ROUTE_WRITE_RECOVERY_TIMEOUT_MS = 4_000;
 
 function urlToDeviceId(url: string): string {
   try {
