@@ -286,7 +286,10 @@ function deriveViewport(root: DomNode): Box | undefined {
 /** Build compact refs from a DOM tree without requiring a live device. */
 export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
   const refs: SnapshotRef[] = [];
+  const entryOrder = new Map<string, number>();
+  const exitOrder = new Map<string, number>();
   let counter = 0;
+  let order = 0;
 
   const visit = (
     node: DomNode,
@@ -295,6 +298,7 @@ export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
     needsHitTest: boolean,
   ): void => {
     let childParentRef = parentRef;
+    let currentRefLabel: string | undefined;
     const quad = boxQuad(node);
     const box = quad && quad.length >= 8 ? boxOfQuad(quad) : undefined;
     if (box && isInteractive(node)) {
@@ -318,7 +322,10 @@ export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
         if (parentRef !== undefined) ref.parentRef = parentRef;
         if (node.backendNodeId !== undefined) ref.backendNodeId = node.backendNodeId;
         refs.push(ref);
+        currentRefLabel = ref.ref;
         childParentRef = ref.ref;
+        order += 1;
+        entryOrder.set(ref.ref, order);
       }
     }
 
@@ -332,21 +339,32 @@ export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
     for (const child of visuallyOrderedChildren(node)) {
       visit(child, childParentRef, childClip, childNeedsHitTest);
     }
+    if (currentRefLabel !== undefined) exitOrder.set(currentRefLabel, order);
   };
 
   visit(root, undefined, viewport, false);
 
-  const siblingsByBox = new Map<string, SnapshotRef[]>();
-  for (const ref of refs) {
-    if (!ref.flags.visible) continue;
-    const key = `${ref.parentRef ?? "<root>"}:${ref.box.x}:${ref.box.y}:${ref.box.width}:${ref.box.height}`;
-    const siblings = siblingsByBox.get(key);
-    if (siblings) siblings.push(ref);
-    else siblingsByBox.set(key, [ref]);
-  }
-  for (const siblings of siblingsByBox.values()) {
-    if (siblings.length < 2) continue;
-    for (const ref of siblings) ref[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
+  const isAncestorOrDescendant = (left: SnapshotRef, right: SnapshotRef): boolean => {
+    const leftIn = entryOrder.get(left.ref)!;
+    const leftOut = exitOrder.get(left.ref)!;
+    const rightIn = entryOrder.get(right.ref)!;
+    const rightOut = exitOrder.get(right.ref)!;
+    return (leftIn <= rightIn && rightOut <= leftOut) || (rightIn <= leftIn && leftOut <= rightOut);
+  };
+
+  const visibleRefs = refs.filter(ref => ref.flags.visible);
+  for (let index = 0; index < visibleRefs.length; index += 1) {
+    const left = visibleRefs[index]!;
+    const leftBox = left[SNAPSHOT_REF_VISIBLE_BOX] ?? left.box;
+    for (let otherIndex = index + 1; otherIndex < visibleRefs.length; otherIndex += 1) {
+      const right = visibleRefs[otherIndex]!;
+      if (left[SNAPSHOT_REF_NEEDS_HIT_TEST] && right[SNAPSHOT_REF_NEEDS_HIT_TEST]) continue;
+      if (isAncestorOrDescendant(left, right)) continue;
+      const rightBox = right[SNAPSHOT_REF_VISIBLE_BOX] ?? right.box;
+      if (intersectBoxes(leftBox, rightBox) === null) continue;
+      left[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
+      right[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
+    }
   }
   return refs;
 }

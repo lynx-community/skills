@@ -859,6 +859,91 @@ describe("ActionCore", () => {
     );
   });
 
+  test("uses live hit testing to exclude non-scrollable refs occluded by overlapping siblings or cousins", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 414, 875) },
+      children: [
+        {
+          nodeId: 20,
+          localName: "view",
+          attributes: ["class", "title-bar"],
+          box_model: { content: quad(0, 37, 414, 49) },
+          children: [
+            {
+              nodeId: 21,
+              localName: "view",
+              attributes: ["class", "title-bar__background"],
+              box_model: { content: quad(0, 0, 414, 86) },
+            },
+          ],
+        },
+        {
+          nodeId: 29,
+          localName: "text",
+          attributes: ["class", "refresh-header__tips", "text", "过亿人都在用"],
+          box_model: { content: quad(168, 68, 78, 18) },
+        },
+        {
+          nodeId: 30,
+          localName: "view",
+          box_model: { content: quad(0, 60, 414, 40) },
+          children: [
+            {
+              nodeId: 31,
+              localName: "text",
+              attributes: ["text", "covered descendant"],
+              box_model: { content: quad(20, 68, 80, 18) },
+            },
+          ],
+        },
+      ],
+    };
+    const calls: CdpCall[] = [];
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector: fakeConnector({ calls, roots: [root], hitNodeId: 21 }) },
+    );
+
+    assert.equal(result.ok, true);
+    const refs = (result.data as { refs: Array<{ nodeId: number; flags: { visible: boolean; offscreen: boolean } }> })
+      .refs;
+    assert.deepEqual(
+      refs.map(ref => ({ nodeId: ref.nodeId, visible: ref.flags.visible, offscreen: ref.flags.offscreen })),
+      [
+        { nodeId: 20, visible: true, offscreen: false },
+        { nodeId: 21, visible: true, offscreen: false },
+        { nodeId: 29, visible: false, offscreen: false },
+        { nodeId: 30, visible: false, offscreen: false },
+        { nodeId: 31, visible: false, offscreen: false },
+      ],
+    );
+    assert.ok(calls.some(call => call.method === "DOM.getNodeForLocation"));
+  });
+
+  test("skips live hit testing for non-overlapping siblings outside scrollers", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 200, 200) },
+      children: [
+        { nodeId: 2, localName: "text", attributes: ["text", "Header"], box_model: { content: quad(0, 0, 200, 40) } },
+        { nodeId: 3, localName: "text", attributes: ["text", "Body"], box_model: { content: quad(0, 60, 200, 40) } },
+      ],
+    };
+    const calls: CdpCall[] = [];
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector: fakeConnector({ calls, roots: [root], hitNodeId: 2 }) },
+    );
+
+    assert.equal(result.ok, true);
+    assert.equal(calls.some(call => call.method === "DOM.getNodeForLocation"), false);
+  });
+
   test("serializes snapshot hit tests for one client connection target", async () => {
     const root: DomNode = {
       nodeId: 1,
