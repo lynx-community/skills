@@ -252,10 +252,27 @@ function centerOfBox(box: Box): Point {
   return { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
 }
 
+const MIN_CLIPPED_TEXT_VISIBLE_PX = 4;
+const MIN_CLIPPED_TEXT_VISIBLE_RATIO = 0.25;
+
+function isClippedTextSliver(tag: string, box: Box, visibleBox: Box): boolean {
+  if (tag !== "text") return false;
+  const clippedVertically = visibleBox.height < box.height
+    && (visibleBox.height < MIN_CLIPPED_TEXT_VISIBLE_PX
+      || visibleBox.height / box.height < MIN_CLIPPED_TEXT_VISIBLE_RATIO);
+  const clippedHorizontally = visibleBox.width < box.width
+    && (visibleBox.width < MIN_CLIPPED_TEXT_VISIBLE_PX
+      || visibleBox.width / box.width < MIN_CLIPPED_TEXT_VISIBLE_RATIO);
+  return clippedVertically || clippedHorizontally;
+}
+
 function computeFlags(node: DomNode, box: Box, clip: VisibilityClip): RefFlags {
   const tag = tagName(node);
   const visibleBox = clip === undefined ? box : applyClip(clip, box);
-  const visible = box.width > 0 && box.height > 0 && visibleBox !== null;
+  const visible = box.width > 0
+    && box.height > 0
+    && visibleBox !== null
+    && !isClippedTextSliver(tag, box, visibleBox);
   return {
     interactive: isInteractive(node),
     visible,

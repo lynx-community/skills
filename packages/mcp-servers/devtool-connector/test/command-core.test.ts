@@ -1415,4 +1415,80 @@ describe("ActionCore", () => {
     assert.equal(noClients.error?.message, "No available clients found.");
     assert.ok(noClients.error?.nextActions.some(action => action.includes("wait-for-client")));
   });
+
+  test("marks scroll-clipped 2-3px text line-height slivers as offscreen while keeping readable partial and unclipped text visible", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 414, 800) },
+      children: [
+        {
+          nodeId: 2,
+          localName: "scroll-view",
+          box_model: { content: quad(0, 86, 414, 700) },
+          children: [
+            {
+              // 2px descender sliver protruding below scroll-view top y=86 (11% of 18px)
+              nodeId: 3,
+              localName: "text",
+              box_model: { content: quad(49, 70, 94, 18) },
+              children: [{ nodeId: 4, nodeType: 3, nodeValue: "Sliver2px" }],
+            },
+            {
+              // 3px descender sliver protruding below scroll-view top y=86 (14% of 21px)
+              nodeId: 5,
+              localName: "text",
+              box_model: { content: quad(49, 68, 94, 21) },
+              children: [{ nodeId: 6, nodeType: 3, nodeValue: "Sliver3px" }],
+            },
+            {
+              // 7px visible below y=86 (37% of 19px): genuinely partially visible
+              nodeId: 7,
+              localName: "text",
+              box_model: { content: quad(49, 74, 94, 19) },
+              children: [{ nodeId: 8, nodeType: 3, nodeValue: "PartialVisible" }],
+            },
+            {
+              // Unclipped tiny 3px text inside viewport stays visible
+              nodeId: 9,
+              localName: "text",
+              box_model: { content: quad(49, 150, 40, 3) },
+              children: [{ nodeId: 10, nodeType: 3, nodeValue: "TinyUnclipped" }],
+            },
+          ],
+        },
+      ],
+    };
+
+    const baseConnector = fakeConnector({ roots: [root] });
+    const connector = {
+      ...baseConnector,
+      async sendCDPMessage(clientId: string, sessionId: number, method: string, params?: unknown) {
+        if (method === "DOM.getNodeForLocation") {
+          const point = params as { x: number; y: number };
+          return { nodeId: point.y >= 120 ? 9 : 7 };
+        }
+        return baseConnector.sendCDPMessage(clientId, sessionId, method, params);
+      },
+    } as unknown as Connector;
+    const core = new ActionCore();
+    const result = await core.execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector },
+    );
+    assert.equal(result.ok, true);
+    const refs =
+      (result.data as { refs: Array<{ text: string; flags: { visible: boolean; offscreen: boolean } }> }).refs;
+    const byText = new Map(refs.map(ref => [ref.text, ref.flags]));
+
+    assert.equal(byText.get("Sliver2px")?.visible, false);
+    assert.equal(byText.get("Sliver2px")?.offscreen, true);
+    assert.equal(byText.get("Sliver3px")?.visible, false);
+    assert.equal(byText.get("Sliver3px")?.offscreen, true);
+    assert.equal(byText.get("PartialVisible")?.visible, true);
+    assert.equal(byText.get("PartialVisible")?.offscreen, false);
+    assert.equal(byText.get("TinyUnclipped")?.visible, true);
+    assert.equal(byText.get("TinyUnclipped")?.offscreen, false);
+  });
 });
