@@ -193,41 +193,71 @@ testWithClient("Connector", async (t, connector, client, target) => {
     await t.test("Page.takeScreenshot", async (t: TestContext) => {
       const session = await getTestingSession(connector, clientId);
       const sessionId = session.session_id;
+      const signal = AbortSignal.any([t.signal, AbortSignal.timeout(30_000)]);
+      const startScreencastMessage = {
+        method: "Page.startScreencast",
+        params: {
+          format: "jpeg",
+          quality: 80,
+          mode: "lynxview",
+        },
+      };
 
       const { promise, resolve } = Promise.withResolvers<{
         data: string;
         metadata: Record<string, number>;
       }>();
+      let frameReceived = false;
+      let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
 
       await using stream = await connector.sendCDPStream(
         clientId,
         sessionId,
         new ReadableStream({
           async start(controller) {
-            controller.enqueue({
-              method: "Page.startScreencast",
-              params: {
-                format: "jpeg",
-                quality: 80,
-                mode: "lynxview",
-              },
-            });
+            controller.enqueue(startScreencastMessage);
+            // Native Lynx FrameCapturer throttles snapshots to 1s and can drop
+            // an initial startScreencast on a static page; re-request once past 1s.
+            wakeupTimer = setTimeout(() => {
+              if (frameReceived || signal.aborted) return;
+              try {
+                controller.enqueue(startScreencastMessage);
+              } catch {
+                // Stream already closed.
+              }
+            }, 1_200);
+            wakeupTimer.unref();
 
-            await promise;
-
-            controller.enqueue({
-              method: "Page.stopScreencast",
-            });
-            controller.close();
+            try {
+              await promise;
+              controller.enqueue({
+                method: "Page.stopScreencast",
+              });
+            } finally {
+              if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
+              controller.close();
+            }
           },
         }),
-        { signal: t.signal },
+        { signal },
       );
 
-      for await (const { method, params } of stream) {
-        if (method === "Page.screencastFrame") {
-          resolve(params as never);
-          break;
+      try {
+        for await (const { method, params } of stream) {
+          if (method === "Page.screencastFrame") {
+            frameReceived = true;
+            if (wakeupTimer !== undefined) {
+              clearTimeout(wakeupTimer);
+              wakeupTimer = undefined;
+            }
+            resolve(params as never);
+            break;
+          }
+        }
+      } finally {
+        if (wakeupTimer !== undefined) {
+          clearTimeout(wakeupTimer);
+          wakeupTimer = undefined;
         }
       }
 

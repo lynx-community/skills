@@ -26,7 +26,9 @@ env:
   EGL_PLATFORM: surfaceless
   LIBGL_ALWAYS_SOFTWARE: "1"
   LYNX_DEBUG_ROUTER_PORT: "8901"
-  LYNX_DEVTOOL_MCP_TESTING_TRANSPORTS: Lynxtron
+  # Route E2E through the connector daemon so Lynxtron sees one persistent
+  # DebugRouter TCP connection instead of rapid per-request reconnects.
+  LYNX_DEVTOOL_MCP_TESTING_TRANSPORTS: Daemon
   LYNX_DEVTOOL_MCP_TESTING_APP_PACKAGE: Lynxtron
   # Generic Lynx page for connector / mcp-server tools.
   SWIPER_BUNDLE_URL: https://lynxjs.org/lynx-examples/swiper/dist/Swiper.lynx.bundle
@@ -130,6 +132,10 @@ jobs:
             timeout 10s tail --pid="${LYNXTRON_REACT_PID}" -f /dev/null || true
             kill -KILL -- "-${LYNXTRON_REACT_PID}" 2>/dev/null || true
           fi
+
+      - name: Stop connector daemon
+        if: always()
+        run: node packages/agent-lynx/dist/index.mjs daemon stop || true
 
       - name: Upload Lynxtron logs
         if: failure()
