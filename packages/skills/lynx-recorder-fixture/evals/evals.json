@@ -8,7 +8,7 @@
       "prompt": "Edit the attached Lynx TestBench fixture. Find the DemoModule.request call to https://example.com/api/items and change data.list to [] and data.hasMore to false in its callback response, preserving all other data. Save the re-encoded file as edited.fixture in the current working directory and report its absolute path. Do not upload or replay it.",
       "expected_output": "A local edited.fixture whose decoded callback 31 has an empty list and hasMore false, with all other fixture fields preserved.",
       "expectations": [
-        "Uses the bundled fixture_tool.py to decode and re-encode the supplied fixture.",
+        "Uses the bundled fixture_tool.mjs to decode and re-encode the supplied fixture.",
         "Finds callback 31 through the target invoked method and changes only the requested response fields.",
         "Preserves callback IDs, code/msg, Config and the other fixture sections.",
         "Reports the output file path without uploading or attempting device replay."
