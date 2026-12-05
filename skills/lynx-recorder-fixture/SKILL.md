@@ -9,20 +9,20 @@ Recorder output and TestBench fixtures are Lynx engine recording and replay file
 
 ## Inspect and edit
 
-The tool requires Python 3 and uses only the standard library. `decode`, `summary`, and `roundtrip` accept a local file or HTTP(S) URL; `encode` accepts a local decoded JSON file.
+The tool runs on Node.js (`>=18`) using only built-in modules. `decode`, `summary`, and `roundtrip` accept a local file or HTTP(S) URL; `encode` accepts a local decoded JSON file.
 
 ```bash
 SKILL_DIR="<directory containing this SKILL.md>"
 SOURCE="./recording.json"
 
 # Start with a summary to identify the sections to inspect.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" summary "$SOURCE"
+node "$SKILL_DIR/scripts/fixture_tool.mjs" summary "$SOURCE"
 
 # Decode when you need to inspect or edit the contents.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" decode "$SOURCE" -o decoded.json
+node "$SKILL_DIR/scripts/fixture_tool.mjs" decode "$SOURCE" -o decoded.json
 
 # After editing decoded.json as requested, write a new encoded file.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" encode decoded.json -o edited.fixture
+node "$SKILL_DIR/scripts/fixture_tool.mjs" encode decoded.json -o edited.fixture
 ```
 
 For analysis requests, report your findings. After editing, report the generated file's absolute path and summarize the changes. `roundtrip SOURCE --workdir DIR` reads and decodes the fixture into `decoded.json` in an existing directory; it does not automatically edit, re-encode, or upload it.
@@ -48,16 +48,21 @@ Find the target call in `Invoked Method Data` by `Module Name`, `Method Name`, a
 
 For example, if the target call has callback ID `"31"` and its response contains `data.list` and `data.hasMore`:
 
-```python
-import json
-from pathlib import Path
+Recordings may contain bare `NaN`/`Infinity` tokens or >53-bit 64-bit integers in payload fields (such as `returnValue`, `Params`, or `templateData`, e.g., unstringified 64-bit IDs) that native `JSON.parse`/`JSON.stringify` reject, turn into `null`, or round. Import `parseFixtureJson` and `stringifyFixtureJson` from `fixture_tool.mjs` (integers outside safe JS number range become `BigInt`; run with `SKILL_DIR="$SKILL_DIR" node edit.mjs`):
 
-path = Path('decoded.json')
-fx = json.loads(path.read_text(encoding='utf-8'))
-response = fx['Callback']['31']['Params']['returnValue']
-response['data']['list'] = []
-response['data']['hasMore'] = False
-path.write_text(json.dumps(fx, ensure_ascii=False, indent=2), encoding='utf-8')
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const { parseFixtureJson, stringifyFixtureJson } = await import(
+  pathToFileURL(path.resolve(process.env.SKILL_DIR ?? '.', 'scripts/fixture_tool.mjs')).href
+);
+const fx = parseFixtureJson(readFileSync('decoded.json', 'utf8'));
+const response = fx.Callback['31'].Params.returnValue;
+response.data.list = [];
+response.data.hasMore = false;
+writeFileSync('decoded.json', stringifyFixtureJson(fx, 2));
 ```
 
 Preserve the response's field names, types, and callback associations. Synchronous return values belong to the call entry's own `Params.returnValue`, separate from asynchronous `Callback` results.

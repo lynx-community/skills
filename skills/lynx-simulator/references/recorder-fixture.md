@@ -10,7 +10,7 @@ Load its published tools and references before reading the recording:
 agent-lynx skills get lynx-recorder-fixture
 ```
 
-Use that skill's `fixture_tool.py` decoder and its Action List and native-call
+Use that skill's `fixture_tool.mjs` decoder and its Action List and native-call
 references. Keep the original fixture unchanged and work in a separate output
 directory. Derive the case from the decoded recording:
 

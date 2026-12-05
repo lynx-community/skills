@@ -7,7 +7,7 @@ An edited file can be delivered directly. When rendering validation is needed, u
 Make the encoded fixture available at a device-accessible HTTP(S) URL. Use an existing file service, or start a temporary server in a directory containing only the fixture for this task:
 
 ```bash
-python3 -m http.server 8000 --directory /absolute/path/to/fixture-directory
+npx --yes http-server /absolute/path/to/fixture-directory -p 8000
 ```
 
 For a physical device, use the computer's reachable LAN IP. The computer's `localhost` is not a device-accessible address. Use this temporary server only if the host permits plain HTTP; otherwise use an HTTPS file service. Stop the temporary server after validation.
@@ -26,7 +26,7 @@ When multiple clients are connected, explicitly select the Lynx Explorer client 
 
 ```bash
 FIXTURE_URL="https://example.com/fixtures/edited.fixture"
-REPLAY_URL=$(python3 -c 'import sys; from urllib.parse import quote; print("sslocal://arkview?url=" + quote(sys.argv[1], safe=""))' "$FIXTURE_URL")
+REPLAY_URL=$(node -p '"sslocal://arkview?url=" + encodeURIComponent(process.argv[1])' "$FIXTURE_URL")
 agent-lynx open "$REPLAY_URL" --client <clientId>
 ```
 
