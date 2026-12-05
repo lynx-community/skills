@@ -21,10 +21,14 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
 
+import {
+  parseFixtureJson,
+  stringifyFixtureJson,
+} from '../scripts/fixture_tool.mjs';
+
 const execute = promisify(execFile);
-const python = process.platform === 'win32' ? 'python' : 'python3';
 const script = fileURLToPath(
-  new URL('../scripts/fixture_tool.py', import.meta.url),
+  new URL('../scripts/fixture_tool.mjs', import.meta.url),
 );
 const fixture = `{
   "Action List": [{"Function Name": "setGlobalProps", "RecordMillisecond": 9007199254740993, "Params": {"global_props": {"theme": "dark"}}}],
@@ -36,7 +40,7 @@ const fixture = `{
 }`;
 
 function run(...args) {
-  return execute(python, [script, ...args], {
+  return execute(process.execPath, [script, ...args], {
     timeout: 10_000,
     env: { ...process.env, NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' },
   });
@@ -48,7 +52,7 @@ async function directory(t) {
   return root;
 }
 
-test('encode and decode preserve fixture data, Unicode and large integers', async t => {
+test('encode and decode preserve fixture data, Unicode and large integers', async (t) => {
   const root = await directory(t);
   const source = path.join(root, 'source.json');
   const encoded = path.join(root, 'encoded.fixture');
@@ -66,9 +70,24 @@ test('encode and decode preserve fixture data, Unicode and large integers', asyn
   await run('encode', source, '-o', encoded);
   const { stdout } = await run('decode', encoded);
   assert.match(stdout, /NaN,\s+Infinity,\s+-Infinity/u);
+
+  const parsed = parseFixtureJson(
+    '{"Callback": {"31": {"Params": {"returnValue": {"itemId": 9007199254740993}}}}, "values": [NaN, Infinity, -Infinity, -0]}',
+  );
+  assert.equal(
+    parsed.Callback['31'].Params.returnValue.itemId,
+    9007199254740993n,
+  );
+  assert.ok(Number.isNaN(parsed.values[0]));
+  parsed.edited = true;
+  await writeFile(decoded, stringifyFixtureJson(parsed, 2));
+  await run('encode', decoded, '-o', encoded);
+  const roundtripped = (await run('decode', encoded)).stdout;
+  assert.match(roundtripped, /"itemId": 9007199254740993/u);
+  assert.match(roundtripped, /NaN,\s+Infinity,\s+-Infinity,\s+-0/u);
 });
 
-test('summary reads both a local fixture and a task-local HTTP URL', async t => {
+test('summary reads both a local fixture and a task-local HTTP URL', async (t) => {
   const root = await directory(t);
   const encoded = deflateSync(fixture).toString('base64');
   const file = path.join(root, 'recording.fixture');
@@ -76,10 +95,11 @@ test('summary reads both a local fixture and a task-local HTTP URL', async t => 
   const server = http.createServer((_request, response) =>
     response.end(encoded)
   );
-  t.after(() =>
-    new Promise((resolve, reject) => {
-      server.close(error => error ? reject(error) : resolve());
-    })
+  t.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
   );
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -93,7 +113,7 @@ test('summary reads both a local fixture and a task-local HTTP URL', async t => 
   assert.match(local.stdout, /Screen: 1080 x 1920/u);
 });
 
-test('roundtrip writes editable JSON for each supported zlib compression level', async t => {
+test('roundtrip writes editable JSON for each supported zlib compression level', async (t) => {
   const root = await directory(t);
   const workdir = path.join(root, 'work');
   await mkdir(workdir);
@@ -106,7 +126,7 @@ test('roundtrip writes editable JSON for each supported zlib compression level',
   }
 });
 
-test('invalid encoded input fails without creating an output file', async t => {
+test('invalid encoded input fails without creating an output file', async (t) => {
   const root = await directory(t);
   const file = path.join(root, 'invalid.fixture');
   const output = path.join(root, 'decoded.json');
@@ -122,4 +142,8 @@ test('the public tool exposes local editing commands and rejects upload', async 
   }
   assert.doesNotMatch(stdout, /upload/u);
   await assert.rejects(run('upload', 'recording.fixture'), { code: 2 });
+  await assert.rejects(
+    run('decode', 'recording.fixture', '-o', 'a.json', '--output=b.json'),
+    { code: 2 },
+  );
 });

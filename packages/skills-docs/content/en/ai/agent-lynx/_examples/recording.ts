@@ -187,20 +187,20 @@ Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-
       outputLang: 'markdown',
       output: `## Inspect and edit
 
-The tool requires Python 3 and uses only the standard library. \`decode\`, \`summary\`, and \`roundtrip\` accept a local file or HTTP(S) URL; \`encode\` accepts a local decoded JSON file.
+The tool runs on Node.js (\`>=18\`) using only built-in modules. \`decode\`, \`summary\`, and \`roundtrip\` accept a local file or HTTP(S) URL; \`encode\` accepts a local decoded JSON file.
 
 \`\`\`bash
 SKILL_DIR="<directory containing this SKILL.md>"
 SOURCE="./recording.json"
 
 # Start with a summary to identify the sections to inspect.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" summary "$SOURCE"
+node "$SKILL_DIR/scripts/fixture_tool.mjs" summary "$SOURCE"
 
 # Decode when you need to inspect or edit the contents.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" decode "$SOURCE" -o decoded.json
+node "$SKILL_DIR/scripts/fixture_tool.mjs" decode "$SOURCE" -o decoded.json
 
 # After editing decoded.json as requested, write a new encoded file.
-python3 "$SKILL_DIR/scripts/fixture_tool.py" encode decoded.json -o edited.fixture
+node "$SKILL_DIR/scripts/fixture_tool.mjs" encode decoded.json -o edited.fixture
 \`\`\`
 
 …
@@ -211,19 +211,19 @@ Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-
     {
       type: 'tool',
       id: 'recorder-fixture-summary',
-      name: 'python3 · fixture_tool.py summary',
+      name: 'node · fixture_tool.mjs summary',
       description:
         'FIXTURE_SKILL_DIR is the directory returned above. Use the actual savedFiles filename; the tool also handles encoded TestBench files.',
       command:
-        'python3 "$FIXTURE_SKILL_DIR/scripts/fixture_tool.py" summary ./settings-recording-session3.json',
+        'node "$FIXTURE_SKILL_DIR/scripts/fixture_tool.mjs" summary ./settings-recording-session3.json',
       outputLang: 'text',
       output: `=== TestBench Fixture Summary ===
 
-Top-level keys: ['Action List', 'Invoked Method Data', 'Callback', 'Component List', 'Debug Info', 'SharedData', 'Scripts', 'Config']
+Top-level keys: ["Action List","Invoked Method Data","Callback","Component List","Debug Info","SharedData","Scripts","Config"]
 
 Config:
-  Screen: 1280.0 x 2707.0
-  JSB Settings: {'strict': True}
+  Screen: 1280 x 2707
+  JSB Settings: {"strict":true}
 
 Action List: 13 entries
   SendTouchEvent: 3
@@ -239,7 +239,7 @@ Invoked Method Data: 0 entries
 
 Callback: 0 entries
 
-Component List: ['scroll-view', 'view', 'text', 'raw-text']`,
+Component List: ["scroll-view","view","text","raw-text"]`,
       result: '13 runtime actions',
     },
   ],

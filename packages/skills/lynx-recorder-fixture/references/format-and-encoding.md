@@ -13,16 +13,22 @@ Replay (`ParserTestBenchRecordData` in `testbench_utils_embedder.cc`) reverses t
 
 The compression level and content affect the base64 prefix, which may start with `eJx`, `eAF`, or `eNp`. Do not infer validity from the prefix alone; decode the file and check the fixture structure.
 
-The `decode`/`encode` commands in `fixture_tool.py` handle both directions, so normal editing does not require manual encoding. If you need to implement decoding yourself:
+The `decode`/`encode` commands in `fixture_tool.mjs` handle both directions while preserving >53-bit 64-bit integers in payload fields (such as `returnValue`, `Params`, or `templateData`) and `NaN`/`Infinity` tokens, so normal editing does not require manual encoding. If you need programmatic decoding and encoding in Node.js, reuse `parseFixtureJson` and `stringifyFixtureJson` instead of native `JSON.parse`/`JSON.stringify` (which fail on bare `NaN`/`Infinity`, serialize them as `null`, and round integers above `2^53 - 1`):
 
-```python
-import base64, zlib, json
-data = open('fixture.json', 'rb').read()
-fixture = json.loads(zlib.decompress(base64.b64decode(data)))
-# ...edit the fixture...
-out = base64.b64encode(zlib.compress(
-    json.dumps(fixture, ensure_ascii=False, separators=(',', ':')).encode()))
-open('encoded.fixture', 'wb').write(out)
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { deflateSync, inflateSync } from 'node:zlib';
+
+const { parseFixtureJson, stringifyFixtureJson } = await import(
+  pathToFileURL(path.resolve(process.env.SKILL_DIR ?? '.', 'scripts/fixture_tool.mjs')).href
+);
+const raw = Buffer.from(readFileSync('fixture.json', 'utf8').replace(/\s+/gu, ''), 'base64');
+const fixture = parseFixtureJson(inflateSync(raw).toString('utf8'));
+// ...edit the fixture (integers outside safe range are BigInt)...
+const out = deflateSync(Buffer.from(stringifyFixtureJson(fixture), 'utf8')).toString('base64');
+writeFileSync('encoded.fixture', out);
 ```
 
 > Compact separators with no extra spaces produce output closer to the original recording. The replay parser ignores whitespace, so indented JSON also works.

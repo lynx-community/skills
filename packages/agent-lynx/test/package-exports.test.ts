@@ -241,7 +241,8 @@ test('the built package starts its bin and exposes the typed connector API', asy
     assert.ok(result.stdout.startsWith(`<skill_content name="${skill}">`));
     assert.match(result.stdout, /Skill directory:/u);
     if (skill === 'lynx-recorder-fixture') {
-      assert.match(result.stdout, /<file>scripts\/fixture_tool\.py<\/file>/u);
+      assert.match(result.stdout, /<file>scripts\/fixture_tool\.mjs<\/file>/u);
+      assert.doesNotMatch(result.stdout, /fixture_tool\.py/u);
       assert.match(result.stdout, /<file>references\/replay\.md<\/file>/u);
     }
     if (skill === 'lynx-tasm-codec') {
