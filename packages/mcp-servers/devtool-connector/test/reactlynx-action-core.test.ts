@@ -859,11 +859,14 @@ test("ReactLynx link walks snapshot parentRef ancestors via root-order-page sent
   );
 });
 
-test("ReactLynx link retries once after async Lepus getUniqueIdListBySnapshotId populates idToUniqueIdList", async () => {
+test("ReactLynx link retries once without re-sending init after async Lepus populates idToUniqueIdList", async () => {
   let highlightCalls = 0;
+  let initCalls = 0;
   const { connector } = createStreamConnector({
     onEnvelope(envelope, emit, close) {
-      if (envelope.type === "refresh") {
+      if (envelope.type === "init") {
+        initCalls += 1;
+      } else if (envelope.type === "refresh") {
         emit(vmEvent("operation_v2", componentTree()));
         emit(vmEvent("root-order", [1]));
         close();
@@ -889,6 +892,40 @@ test("ReactLynx link retries once after async Lepus getUniqueIdListBySnapshotId 
   assert.equal(linkData.direction, "component-to-element");
   assert.equal(linkData.element.ref, "@e2");
   assert.equal(highlightCalls, 2);
+  assert.equal(initCalls, 2, "follow-up lookup must not re-send init and wipe idToUniqueIdList");
+});
+
+test("ReactLynx link awaits an async Lepus highlight arriving shortly after synchronous root-order", async () => {
+  let highlightCalls = 0;
+  const { connector, streamCount } = createStreamConnector({
+    onEnvelope(envelope, emit, close) {
+      if (envelope.type === "refresh") {
+        emit(vmEvent("operation_v2", componentTree()));
+        emit(vmEvent("root-order", [1]));
+        close();
+      } else if (envelope.type === "highlight") {
+        highlightCalls += 1;
+        setTimeout(() => {
+          emit(vmEvent("preact-devtools-highlight", { snapshotId: -50, uniqueId: 104 }));
+        }, 20);
+      } else if (envelope.type === "root-order-page") {
+        emit(vmEvent("root-order", [1]));
+      }
+    },
+  });
+
+  const core = new ActionCore();
+  assert.equal((await core.execute("snapshot", TARGET, { connector })).ok, true);
+  assert.equal((await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector })).ok, true);
+
+  const result = await core.execute("reactlynx-link", { ...TARGET, ref: "@c4", showShells: true }, { connector });
+  assert.equal(result.ok, true, result.error?.message);
+  if (!result.ok) return;
+  const linkData = result.data as CommandData<"reactlynx-link">;
+  assert.equal(linkData.direction, "component-to-element");
+  assert.equal(linkData.element.ref, "@e2");
+  assert.equal(highlightCalls, 1, "trailing highlight within post-root-order grace window resolves on first stream");
+  assert.equal(streamCount(), 2);
 });
 
 test("runReactLynxSession waits past idle while outbound sendVMEvent ACKs are head-of-line blocked, then exits promptly after ACK on non-ReactLynx pages", async () => {
