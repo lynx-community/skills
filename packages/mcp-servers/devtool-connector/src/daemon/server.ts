@@ -853,7 +853,7 @@ export class DevtoolDaemon {
         case "listDevices": {
           const devices: Device[] = [];
           const allResults = await Promise.allSettled(
-            this.#transports.map(t => t.listDevices()),
+            this.#transports.map(t => withDiscoveryTimeout(t.listDevices(), `devices from ${t.id}`)),
           );
           for (const r of allResults) {
             if (r.status === "fulfilled") devices.push(...r.value);
@@ -994,16 +994,33 @@ export class DevtoolDaemon {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
-    // 0.5. Collect clients from transports with listClients().
-    // These are added to the entries list but do NOT short-circuit discovery so
-    // that real device clients (Android, iOS, etc.) are still discovered.
+    // 0.5 & 2. Concurrently collect non-HDT listClients() and listDevices()
+    // with bounded discovery deadlines so one hung local daemon cannot stall
+    // healthy transports past DaemonTransport's control timeout.
     const clientListTransports = this.#transports.filter(
       (t): t is Transport & { listClients(): Promise<{ id: string; info: Record<string, unknown> }[]> } =>
         !(t instanceof HDTTransport) && typeof t.listClients === "function",
     );
-    const clientListResults = await Promise.allSettled(
-      clientListTransports.map(async t => ({ clients: await t.listClients(), id: t.id })),
+    const deviceProbeTransports = this.#transports.filter(
+      transport => typeof transport.listClients !== "function",
     );
+    const [clientListResults, transportResults] = await Promise.all([
+      Promise.allSettled(
+        clientListTransports.map(async t => ({
+          clients: await withDiscoveryTimeout(t.listClients(), `clients from ${t.id}`),
+          id: t.id,
+        })),
+      ),
+      Promise.allSettled(
+        deviceProbeTransports.map(async (transport) => ({
+          transport,
+          devices: await withDiscoveryTimeout(
+            transport.listDevices(),
+            `devices from ${transport.id}`,
+          ),
+        })),
+      ),
+    ]);
     for (const r of clientListResults) {
       if (r.status === "fulfilled") {
         lowerAuthorityFulfilled = true;
@@ -1031,14 +1048,6 @@ export class DevtoolDaemon {
 
     // 2. Probe unconnected ports on all discovered devices
     const allDevices: { transport: Transport; devices: Device[] }[] = [];
-    const transportResults = await Promise.allSettled(
-      this.#transports
-        .filter(transport => typeof transport.listClients !== "function")
-        .map(async (transport) => ({
-          transport,
-          devices: await transport.listDevices(),
-        })),
-    );
     for (const r of transportResults) {
       if (r.status === "fulfilled") {
         lowerAuthorityFulfilled = true;
@@ -1253,15 +1262,20 @@ export class DevtoolDaemon {
       if (conn.deviceId === deviceId && !conn.isDisposed) return conn.transport;
     }
 
-    for (const transport of this.#transports) {
-      try {
-        const devices = await transport.listDevices();
-        if (devices.some(({ id }) => id === deviceId)) return transport;
-      } catch {
-        // skip
-      }
+    try {
+      return await Promise.any(
+        this.#transports.map(async (transport) => {
+          const devices = await withDiscoveryTimeout(
+            transport.listDevices(),
+            `devices from ${transport.id}`,
+          );
+          if (devices.some(({ id }) => id === deviceId)) return transport;
+          throw new Error(`Device ${deviceId} not found in ${transport.id}`);
+        }),
+      );
+    } catch {
+      throw new Error(`Device with id: ${deviceId} not found`);
     }
-    throw new Error(`Device with id: ${deviceId} not found`);
   }
 
   // ---------------------------------------------------------------------------
@@ -1327,4 +1341,23 @@ function createDeviceRegisterTimeoutError(key: string): Error {
   return new Error(
     `Timed out waiting for Register from device connection ${key} after ${DEVICE_DISCOVERY_TIMEOUT_MS}ms`,
   );
+}
+
+function withDiscoveryTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timed out discovering ${label} after ${DEVICE_DISCOVERY_TIMEOUT_MS}ms`));
+    }, DEVICE_DISCOVERY_TIMEOUT_MS);
+    timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
