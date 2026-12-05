@@ -1,5 +1,13 @@
 # @lynx-js/devtool-connector
 
+## 0.20.3
+
+### Patch Changes
+
+- Updated dependency `dprint` to `^0.66.1`.
+- Updated dependency `@rslib/core` to `^1.1.1`.
+- Treat scroll-clipped text slivers (<4px or <25% visible along a clipped axis) as offscreen in snapshot visibility computation to prevent blank line-height descender false positives.
+
 ## 0.20.2
 
 ### Patch Changes
