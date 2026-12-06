@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-recorder-fixture
 
+## 0.2.2
+
+### Patch Changes
+
+- Replace the bundled `lynx-recorder-fixture` Python script (`fixture_tool.py`) with a zero-dependency Node.js ESM CLI (`fixture_tool.mjs`) that preserves >53-bit 64-bit integers in fixture payloads and `NaN`/`Infinity` values without requiring Python 3.
+
 ## 0.2.1
 
 ### Patch Changes

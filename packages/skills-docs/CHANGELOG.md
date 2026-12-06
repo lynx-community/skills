@@ -1,5 +1,13 @@
 # @lynx-js/skills-docs
 
+## 0.6.2
+
+### Patch Changes
+
+- Updated dependency `lucide-react` to `1.87.0`.
+- Updated dependency `@rspress/core` to `2.1.6`.
+- Replace the bundled `lynx-recorder-fixture` Python script (`fixture_tool.py`) with a zero-dependency Node.js ESM CLI (`fixture_tool.mjs`) that preserves >53-bit 64-bit integers in fixture payloads and `NaN`/`Infinity` values without requiring Python 3.
+
 ## 0.6.1
 
 ### Patch Changes
