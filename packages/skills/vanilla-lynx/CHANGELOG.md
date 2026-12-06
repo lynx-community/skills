@@ -1,5 +1,11 @@
 # @lynx-js/skill-vanilla-lynx
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.1`.
+
 ## 0.2.5
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # agent-lynx
 
+## 0.16.3
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.1`.
+- Replace the bundled `lynx-recorder-fixture` Python script (`fixture_tool.py`) with a zero-dependency Node.js ESM CLI (`fixture_tool.mjs`) that preserves >53-bit 64-bit integers in fixture payloads and `NaN`/`Infinity` values without requiring Python 3.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.20.3
+
 ## 0.16.2
 
 ### Patch Changes
