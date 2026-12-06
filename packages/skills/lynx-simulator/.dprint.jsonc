@@ -4,7 +4,7 @@
   "json": { "packageJson.applyConventions": true },
   "includes": ["**/*.{mjs,cjs,json,jsonc}"],
   "plugins": [
-    "npm:@dprint/typescript@0.102.0",
+    "npm:@dprint/typescript@0.103.1",
     "npm:@dprint/json@0.26.0",
   ],
 }
