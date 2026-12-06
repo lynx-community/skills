@@ -185,3 +185,102 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+
+test("Connector serializes concurrent short messages on a single-socket direct transport", async () => {
+  let activeSockets = 0;
+  let maxConcurrentSockets = 0;
+  const firstStarted = deferred<void>();
+  const releaseFirst = deferred<void>();
+  const transport: Transport = {
+    id: "single-socket",
+    close: () => Promise.resolve(),
+    listDevices: () => Promise.resolve([{ id: "device", os: "Android" }]),
+    listAvailableApps: () => Promise.resolve([]),
+    openApp: () => Promise.resolve(),
+    async connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {
+      activeSockets += 1;
+      maxConcurrentSockets = Math.max(maxConcurrentSockets, activeSockets);
+      if (activeSockets > 1) {
+        throw new Error("DebugRouter evicted concurrent socket on same port");
+      }
+      let outputController!: ReadableStreamDefaultController<TOutput>;
+      const readable = new ReadableStream<TOutput>({
+        start(controller) {
+          outputController = controller;
+        },
+      });
+      const writable = new WritableStream<TInput>({
+        async write(chunk) {
+          const msg = chunk as { data?: { data?: { message?: unknown } } };
+          const rawCheck = msg.data?.data?.message;
+          const parsedCheck = (typeof rawCheck === "string" ? JSON.parse(rawCheck) : rawCheck ?? {}) as {
+            params?: { value?: number };
+          };
+          if (parsedCheck.params?.value === 1) {
+            firstStarted.resolve();
+            await releaseFirst.promise;
+          } else {
+            await setImmediate();
+          }
+          const rawMessage = msg.data?.data?.message;
+          const parsed = (typeof rawMessage === "string" ? JSON.parse(rawMessage) : rawMessage ?? {}) as {
+            id?: number;
+            params?: { value?: number };
+          };
+          outputController.enqueue({
+            event: "Customized",
+            data: {
+              type: "CDP",
+              data: {
+                client_id: 8901,
+                session_id: 3,
+                message: JSON.stringify({ id: parsed.id, result: { echoed: parsed.params?.value } }),
+              },
+            },
+          } as TOutput);
+        },
+      });
+      return {
+        readable,
+        writable,
+        async [Symbol.asyncDispose]() {
+          activeSockets -= 1;
+          try {
+            outputController.close();
+          } catch {
+            // Already closed.
+          }
+        },
+      };
+    },
+  };
+
+  const connector = new Connector([transport]);
+  const clientId = ClientId.serialize("single-socket", "device", 8901);
+  const abortedController = new AbortController();
+  const first = connector.sendCDPMessage<{ echoed: number }, { value: number }>(clientId, 3, "Runtime.evaluate", {
+    value: 1,
+  });
+  await firstStarted.promise;
+  const abortedQueued = connector.sendCDPMessage<{ echoed: number }, { value: number }>(
+    clientId,
+    3,
+    "Runtime.evaluate",
+    { value: 2 },
+    false,
+    abortedController.signal,
+  );
+  const abortReason = new Error("caller canceled queued request");
+  abortedController.abort(abortReason);
+  await assert.rejects(abortedQueued, error => error === abortReason);
+
+  // Enqueue a new request after the tail entry aborted while `first` is still holding the socket.
+  const third = connector.sendCDPMessage<{ echoed: number }, { value: number }>(clientId, 3, "Runtime.evaluate", {
+    value: 3,
+  });
+  await setImmediate();
+  releaseFirst.resolve();
+
+  assert.deepEqual(await Promise.all([first, third]), [{ echoed: 1 }, { echoed: 3 }]);
+  assert.equal(maxConcurrentSockets, 1);
+});

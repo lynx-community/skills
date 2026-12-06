@@ -170,10 +170,31 @@ function attachAbortSignalToStream<T>(
   );
 }
 
+async function waitForDirectQueueTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await previous;
+    return;
+  }
+  signal.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void previous.then(() => {
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) {
+        reject(signal.reason);
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
 export class Connector<TPlatform extends string = Platform> {
   #transports: Transport[];
   #hdtTransports: HDTTransport[];
   #daemonTransports: DaemonTransport[];
+  #directMessageQueues = new Map<string, Promise<void>>();
 
   constructor(transports: Transport[]) {
     this.#transports = transports;
@@ -741,6 +762,45 @@ export class Connector<TPlatform extends string = Platform> {
   }
 
   async #sendMessageWithTransport<I, O>(
+    transport: Transport,
+    options: TransportConnectOptions & { transportId: string },
+    input: I,
+    pipeline: Pipeline,
+    request = "request",
+  ): Promise<O> {
+    if (
+      transport instanceof DaemonTransport
+      || transport instanceof HDTTransport
+      || transport.persistent === true
+    ) {
+      return await this.#sendMessageWithTransportOnce(transport, options, input, pipeline, request);
+    }
+
+    // DebugRouter allows only one active TCP socket per client port; concurrent
+    // direct short-lived requests to the same target otherwise evict each other.
+    const queueKey = `${transport.id}:${options.deviceId}:${options.port}`;
+    const previous = this.#directMessageQueues.get(queueKey) ?? Promise.resolve();
+    let releaseTurn!: () => void;
+    const currentTurn = new Promise<void>(resolve => {
+      releaseTurn = resolve;
+    });
+    const tail = previous.then(() => currentTurn);
+    this.#directMessageQueues.set(queueKey, tail);
+
+    try {
+      await waitForDirectQueueTurn(previous, options.signal);
+      return await this.#sendMessageWithTransportOnce(transport, options, input, pipeline, request);
+    } finally {
+      releaseTurn();
+      void tail.then(() => {
+        if (this.#directMessageQueues.get(queueKey) === tail) {
+          this.#directMessageQueues.delete(queueKey);
+        }
+      });
+    }
+  }
+
+  async #sendMessageWithTransportOnce<I, O>(
     transport: Transport,
     options: TransportConnectOptions & { transportId: string },
     input: I,
