@@ -1,8 +1,11 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import type { Connector } from "../index.ts";
+import { ReadableStream } from "node:stream/web";
+import { Connector } from "../index.ts";
+import { nextRequestId } from "../request-id.ts";
 import { decompressCDPResult } from "../streams/cdp.ts";
+import type { CDPRequestMessage } from "../types.ts";
 
 /** A bounding box in CDP logical coordinates. */
 export interface Box {
@@ -403,29 +406,145 @@ function hitTestPoints(box: Box): Point[] {
   );
 }
 
-async function isPaintedRef(
+type HitTestLocation = { nodeId?: number; backendNodeId?: number };
+type CdpRequester = <Output, Params = never>(method: string, params?: Params) => Promise<Output>;
+
+async function withCdpRequester<T>(
   connector: Connector,
   clientId: string,
   sessionId: number,
+  signal: AbortSignal | undefined,
+  run: (request: CdpRequester) => Promise<T>,
+): Promise<T> {
+  const fallback: CdpRequester = (method, params) =>
+    connector.sendCDPMessage(clientId, sessionId, method, params, false, signal);
+  if (
+    !(connector instanceof Connector)
+    || typeof (connector as { sendCDPStream?: unknown }).sendCDPStream !== "function"
+  ) {
+    return await run(fallback);
+  }
+
+  let inputController: ReadableStreamDefaultController<CDPRequestMessage> | undefined;
+  let streamClosed = false;
+  const inputStream = new ReadableStream<CDPRequestMessage>({
+    start(controller) {
+      inputController = controller;
+    },
+    cancel() {
+      streamClosed = true;
+    },
+  });
+
+  let stream: Awaited<ReturnType<Connector["sendCDPStream"]>>;
+  try {
+    stream = await connector.sendCDPStream(
+      clientId,
+      sessionId,
+      inputStream,
+      signal ? { signal } : undefined,
+    );
+  } catch {
+    signal?.throwIfAborted();
+    return await run(fallback);
+  }
+
+  const reader = stream.getReader();
+  const closeStream = async (): Promise<void> => {
+    streamClosed = true;
+    try {
+      inputController?.close();
+    } catch {
+      // Already closed.
+    }
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore reader cancel errors.
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release errors.
+    }
+    try {
+      await stream[Symbol.asyncDispose]();
+    } catch {
+      // Ignore stream dispose errors.
+    }
+  };
+
+  const request: CdpRequester = async <Output, Params = never>(
+    method: string,
+    params?: Params,
+  ): Promise<Output> => {
+    signal?.throwIfAborted();
+    if (streamClosed || !inputController) {
+      return await fallback(method, params);
+    }
+    const id = nextRequestId();
+    try {
+      inputController.enqueue({
+        id,
+        method,
+        ...(params === undefined ? {} : { params: params as Record<string, unknown> }),
+      } as CDPRequestMessage);
+      for (;;) {
+        signal?.throwIfAborted();
+        const { done, value } = await reader.read();
+        if (done) {
+          streamClosed = true;
+          throw new Error(`CDP stream ended before response for ${method}`);
+        }
+        const message = value as unknown as {
+          id?: number;
+          result?: unknown;
+          error?: { message?: string };
+        };
+        if (message.id !== id) continue;
+        if (message.error !== undefined) {
+          throw new Error(`CDP request error: ${message.error.message ?? "unknown"}`, {
+            cause: message,
+          });
+        }
+        if ("result" in message) {
+          return await decompressCDPResult(method, message.result as Output);
+        }
+        throw new Error("No result in CDP response message", { cause: message });
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      streamClosed = true;
+      throw error;
+    }
+  };
+
+  try {
+    return await run(request);
+  } finally {
+    await closeStream();
+  }
+}
+
+async function isPaintedRef(
+  request: CdpRequester,
   ref: SnapshotRef,
+  locationCache: Map<string, HitTestLocation>,
   signal?: AbortSignal,
 ): Promise<boolean | undefined> {
   let unresolvedBackendHit = false;
   for (const point of hitTestPoints(ref[SNAPSHOT_REF_VISIBLE_BOX] ?? ref.box)) {
     signal?.throwIfAborted();
-    let located: { nodeId?: number; backendNodeId?: number };
-    try {
-      located = await connector.sendCDPMessage<{ nodeId?: number; backendNodeId?: number }, Point>(
-        clientId,
-        sessionId,
-        "DOM.getNodeForLocation",
-        point,
-        false,
-        signal,
-      );
-    } catch {
-      signal?.throwIfAborted();
-      return undefined;
+    const key = `${point.x},${point.y}`;
+    let located = locationCache.get(key);
+    if (located === undefined) {
+      try {
+        located = await request<HitTestLocation, Point>("DOM.getNodeForLocation", point);
+        locationCache.set(key, located);
+      } catch {
+        signal?.throwIfAborted();
+        return undefined;
+      }
     }
     if (
       located.backendNodeId !== undefined
@@ -446,22 +565,20 @@ async function isPaintedRef(
 }
 
 async function refinePaintVisibility(
-  connector: Connector,
-  clientId: string,
-  sessionId: number,
+  request: CdpRequester,
   refs: SnapshotRef[],
   signal?: AbortSignal,
 ): Promise<void> {
   const candidates = refs.filter(ref => ref.flags.visible && ref[SNAPSHOT_REF_NEEDS_HIT_TEST] === true);
+  if (candidates.length === 0) return;
+  const locationCache = new Map<string, HitTestLocation>();
   // Retain the existing all-unknown cutoff per group while serializing the requests themselves.
   const batchSize = 8;
   for (let index = 0; index < candidates.length; index += batchSize) {
     const batch = candidates.slice(index, index + batchSize);
     const verdicts: Array<boolean | undefined> = [];
     for (const ref of batch) {
-      // Each short connector request opens its own client-port connection. Keep
-      // hit tests serial so one snapshot cannot evict its own Android requests.
-      verdicts.push(await isPaintedRef(connector, clientId, sessionId, ref, signal));
+      verdicts.push(await isPaintedRef(request, ref, locationCache, signal));
     }
     signal?.throwIfAborted();
     for (let offset = 0; offset < batch.length; offset += 1) {
@@ -493,9 +610,7 @@ function firstStringProperty(
 }
 
 async function enrichEditableValues(
-  connector: Connector,
-  clientId: string,
-  sessionId: number,
+  request: CdpRequester,
   refs: SnapshotRef[],
   signal?: AbortSignal,
 ): Promise<void> {
@@ -507,7 +622,7 @@ async function enrichEditableValues(
   if (editableRefs.length === 0) return;
 
   try {
-    await connector.sendCDPMessage(clientId, sessionId, "UITree.enable", undefined, false, signal);
+    await request("UITree.enable");
   } catch {
     signal?.throwIfAborted();
     return;
@@ -520,14 +635,9 @@ async function enrichEditableValues(
   for (const ref of editableRefs) {
     let info: UiNodeInfo;
     try {
-      info = await connector.sendCDPMessage<UiNodeInfo, { UINodeId: number }>(
-        clientId,
-        sessionId,
-        "UITree.getUIInfoForNode",
-        { UINodeId: ref.nodeId },
-        false,
-        signal,
-      );
+      info = await request<UiNodeInfo, { UINodeId: number }>("UITree.getUIInfoForNode", {
+        UINodeId: ref.nodeId,
+      });
     } catch {
       signal?.throwIfAborted();
       continue;
@@ -572,30 +682,15 @@ export function filterSnapshotRefs(
   });
 }
 
-/** Fetch the DOM-derived structure for one Lynx session without live-node enrichment. */
-export async function buildSnapshotStructure(
-  connector: Connector,
-  clientId: string,
-  sessionId: number,
+async function buildSnapshotStructureWithRequester(
+  request: CdpRequester,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
   signal?.throwIfAborted();
-  await connector.sendCDPMessage<unknown, { useCompression: boolean }>(
-    clientId,
-    sessionId,
-    "DOM.enable",
-    { useCompression: true },
-    false,
-    signal,
-  );
+  await request<unknown, { useCompression: boolean }>("DOM.enable", { useCompression: true });
   signal?.throwIfAborted();
-  const rawResult = await connector.sendCDPMessage<{ root: DomNode | string; compress?: boolean }>(
-    clientId,
-    sessionId,
+  const rawResult = await request<{ root: DomNode | string; compress?: boolean }>(
     "DOM.getDocumentWithBoxModel",
-    undefined,
-    false,
-    signal,
   );
   signal?.throwIfAborted();
   const result = await decompressCDPResult("DOM.getDocumentWithBoxModel", rawResult);
@@ -612,6 +707,32 @@ export async function buildSnapshotStructure(
   return { viewport, refs };
 }
 
+async function enrichSnapshotWithRequester(
+  request: CdpRequester,
+  snapshot: SnapshotResult,
+  signal?: AbortSignal,
+): Promise<SnapshotResult> {
+  await refinePaintVisibility(request, snapshot.refs, signal);
+  await enrichEditableValues(request, snapshot.refs, signal);
+  return snapshot;
+}
+
+/** Fetch the DOM-derived structure for one Lynx session without live-node enrichment. */
+export async function buildSnapshotStructure(
+  connector: Connector,
+  clientId: string,
+  sessionId: number,
+  signal?: AbortSignal,
+): Promise<SnapshotResult> {
+  return await withCdpRequester(
+    connector,
+    clientId,
+    sessionId,
+    signal,
+    request => buildSnapshotStructureWithRequester(request, signal),
+  );
+}
+
 /** Enrich a captured snapshot in place so its structure and live metadata stay from one DOM read. */
 export async function enrichSnapshot(
   connector: Connector,
@@ -620,9 +741,19 @@ export async function enrichSnapshot(
   snapshot: SnapshotResult,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
-  await refinePaintVisibility(connector, clientId, sessionId, snapshot.refs, signal);
-  await enrichEditableValues(connector, clientId, sessionId, snapshot.refs, signal);
-  return snapshot;
+  const hasCandidates = snapshot.refs.some(ref =>
+    ref.flags.visible
+    && (ref[SNAPSHOT_REF_NEEDS_HIT_TEST] === true
+      || (ref.flags.editable && !ref.attributes["type"]?.toLowerCase().includes("password")))
+  );
+  if (!hasCandidates) return snapshot;
+  return await withCdpRequester(
+    connector,
+    clientId,
+    sessionId,
+    signal,
+    request => enrichSnapshotWithRequester(request, snapshot, signal),
+  );
 }
 
 /** Fetch a structured snapshot of interactive elements for one Lynx session. */
@@ -632,6 +763,8 @@ export async function buildSnapshot(
   sessionId: number,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
-  const snapshot = await buildSnapshotStructure(connector, clientId, sessionId, signal);
-  return enrichSnapshot(connector, clientId, sessionId, snapshot, signal);
+  return await withCdpRequester(connector, clientId, sessionId, signal, async request => {
+    const snapshot = await buildSnapshotStructureWithRequester(request, signal);
+    return await enrichSnapshotWithRequester(request, snapshot, signal);
+  });
 }
