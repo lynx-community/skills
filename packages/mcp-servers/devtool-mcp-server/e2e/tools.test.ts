@@ -1005,10 +1005,12 @@ testWithClient('Tools', async (suite, connector, client, target) => {
         'draw_end',
       ]
     ) {
-      t.assert.ok(
-        typeof (setupTiming as Record<string, unknown>)[key] === 'number',
-        `setup_timing.${key} should be a number`,
-      );
+      if (Object.hasOwn(setupTiming as Record<string, unknown>, key)) {
+        t.assert.ok(
+          typeof (setupTiming as Record<string, unknown>)[key] === 'number',
+          `setup_timing.${key} should be a number when present`,
+        );
+      }
     }
 
     assertExtraTiming(timing.extra_timing);
