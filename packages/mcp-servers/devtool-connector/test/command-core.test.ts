@@ -3,14 +3,14 @@
 // LICENSE file in the root directory of this source tree.
 import * as jpeg from "jpeg-js";
 import assert from "node:assert/strict";
-import { ReadableStream } from "node:stream/web";
+import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CommandData } from "../src/command/contract.ts";
 import { ActionCore } from "../src/command/core.ts";
 import { NO_CLIENTS_FOUND_MESSAGE } from "../src/command/list-clients.ts";
 import type { DomNode } from "../src/command/snapshot.ts";
-import type { Connector } from "../src/index.ts";
+import { Connector } from "../src/index.ts";
 import { withTransports } from "../src/transport/transport.ts";
 
 interface CdpCall {
@@ -981,6 +981,166 @@ describe("ActionCore", () => {
 
     assert.equal(result.ok, true, result.error?.message);
     assert.equal(maxActiveHitTests, 1);
+  });
+
+  test("deduplicates DOM.getNodeForLocation calls for overlapping or concentric refs in one snapshot", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 200, 200) },
+      children: [
+        {
+          nodeId: 2,
+          localName: "view",
+          box_model: { content: quad(20, 30, 120, 40) },
+          children: [
+            {
+              nodeId: 3,
+              localName: "view",
+              box_model: { content: quad(20, 30, 120, 40) },
+              children: [
+                {
+                  nodeId: 4,
+                  localName: "text",
+                  attributes: ["text", "Click Me!"],
+                  box_model: { content: quad(20, 30, 120, 40) },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          nodeId: 5,
+          localName: "view",
+          box_model: { content: quad(0, 0, 200, 200) },
+        },
+      ],
+    };
+    const calls: CdpCall[] = [];
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector: fakeConnector({ calls, roots: [root], hitNodeId: 4 }) },
+    );
+
+    assert.equal(result.ok, true, result.error?.message);
+    const hitPoints = calls
+      .filter(call => call.method === "DOM.getNodeForLocation")
+      .map(call => {
+        const point = call.params as { x: number; y: number };
+        return `${point.x},${point.y}`;
+      });
+    assert.equal(
+      hitPoints.filter(point => point === "80,50").length,
+      1,
+      "concentric wrapper views sharing a center point must query DOM.getNodeForLocation once",
+    );
+  });
+
+  test("reuses one CDP stream across DOM read, hit testing, and UITree enrichment for a Connector snapshot", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 200, 200) },
+      children: [
+        {
+          nodeId: 2,
+          localName: "input",
+          attributes: ["placeholder", "Name"],
+          box_model: { content: quad(10, 20, 100, 30) },
+        },
+        {
+          nodeId: 3,
+          localName: "view",
+          box_model: { content: quad(10, 20, 100, 30) },
+        },
+      ],
+    };
+    let connectCount = 0;
+    const methods: string[] = [];
+    const connector = new Connector([
+      {
+        id: "android",
+        async close() {},
+        async listDevices() {
+          return [{ id: "device", os: "Android" as const }];
+        },
+        async listAvailableApps() {
+          return [];
+        },
+        async openApp() {},
+        async connect() {
+          connectCount += 1;
+          let outputController: ReadableStreamDefaultController<unknown> | undefined;
+          const readable = new ReadableStream<unknown>({
+            start(controller) {
+              outputController = controller;
+            },
+          });
+          const writable = new WritableStream<unknown>({
+            write(chunk) {
+              const raw = chunk as {
+                data?: {
+                  data?: {
+                    session_id?: number;
+                    message?: {
+                      id: number;
+                      method: string;
+                    };
+                  };
+                };
+              };
+              const message = raw.data?.data?.message;
+              if (!message) return;
+              methods.push(message.method);
+              let result: unknown = {};
+              if (message.method === "DOM.getDocumentWithBoxModel") {
+                result = { root, compress: false };
+              } else if (message.method === "DOM.getNodeForLocation") {
+                result = { nodeId: 2 };
+              } else if (message.method === "UITree.getUIInfoForNode") {
+                result = { view: { readonlyProps: { mText: "Streamed value" } } };
+              }
+              outputController?.enqueue({
+                event: "Customized",
+                data: {
+                  type: "CDP",
+                  data: {
+                    session_id: raw.data?.data?.session_id ?? 3,
+                    message: JSON.stringify({ id: message.id, result }),
+                  },
+                },
+              });
+            },
+          });
+          return {
+            readable,
+            writable,
+            async [Symbol.asyncDispose]() {
+              try {
+                outputController?.close();
+              } catch {
+                // Already closed.
+              }
+            },
+          };
+        },
+      },
+    ]);
+
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "android:device:8901", sessionId: 3 },
+      { connector },
+    );
+
+    assert.equal(result.ok, true, result.error?.message);
+    assert.equal(connectCount, 1, "snapshot should open a single transport connection via sendCDPStream");
+    assert.ok(methods.includes("DOM.getDocumentWithBoxModel"));
+    assert.ok(methods.includes("DOM.getNodeForLocation"));
+    assert.ok(methods.includes("UITree.getUIInfoForNode"));
+    const input = (result.data as { refs: Array<{ nodeId: number; text: string }> }).refs.find(ref => ref.nodeId === 2);
+    assert.equal(input?.text, "Streamed value");
   });
 
   test("keeps a painted ref visible when hit testing returns only backendNodeId", async () => {
