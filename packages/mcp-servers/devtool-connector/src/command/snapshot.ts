@@ -253,17 +253,28 @@ function centerOfBox(box: Box): Point {
 }
 
 const MIN_CLIPPED_TEXT_VISIBLE_PX = 4;
+const MAX_CLIPPED_TEXT_SLIVER_PX = 10;
 const MIN_CLIPPED_TEXT_VISIBLE_RATIO = 0.25;
+const MIN_CLIPPED_EDITABLE_VISIBLE_PX = 8;
 
 function isClippedTextSliver(tag: string, box: Box, visibleBox: Box): boolean {
-  if (tag !== "text") return false;
-  const clippedVertically = visibleBox.height < box.height
-    && (visibleBox.height < MIN_CLIPPED_TEXT_VISIBLE_PX
-      || visibleBox.height / box.height < MIN_CLIPPED_TEXT_VISIBLE_RATIO);
-  const clippedHorizontally = visibleBox.width < box.width
-    && (visibleBox.width < MIN_CLIPPED_TEXT_VISIBLE_PX
-      || visibleBox.width / box.width < MIN_CLIPPED_TEXT_VISIBLE_RATIO);
-  return clippedVertically || clippedHorizontally;
+  if (tag === "text") {
+    const clippedVertically = visibleBox.height < box.height
+      && (visibleBox.height < MIN_CLIPPED_TEXT_VISIBLE_PX
+        || (visibleBox.height < MAX_CLIPPED_TEXT_SLIVER_PX
+          && visibleBox.height / box.height < MIN_CLIPPED_TEXT_VISIBLE_RATIO));
+    const clippedHorizontally = visibleBox.width < box.width
+      && (visibleBox.width < MIN_CLIPPED_TEXT_VISIBLE_PX
+        || (visibleBox.width < MAX_CLIPPED_TEXT_SLIVER_PX
+          && visibleBox.width / box.width < MIN_CLIPPED_TEXT_VISIBLE_RATIO));
+    return clippedVertically || clippedHorizontally;
+  }
+  if (EDITABLE_TAGS.has(tag)) {
+    const clippedVertically = visibleBox.height < box.height && visibleBox.height < MIN_CLIPPED_EDITABLE_VISIBLE_PX;
+    const clippedHorizontally = visibleBox.width < box.width && visibleBox.width < MIN_CLIPPED_EDITABLE_VISIBLE_PX;
+    return clippedVertically || clippedHorizontally;
+  }
+  return false;
 }
 
 function computeFlags(node: DomNode, box: Box, clip: VisibilityClip): RefFlags {
