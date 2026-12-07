@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ClientId } from "../src/client-id.ts";
 import { HttpCommandClient } from "../src/command/client.ts";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import type { App, Connection, Device, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
