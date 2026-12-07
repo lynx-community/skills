@@ -45,3 +45,4 @@ minimumReleaseAgeExclude:
   - "@rspack/*"
   - "@rslib/*"
   - rsbuild-plugin-dts
+  - tinyexec # transitive dep of @publint/pack; 1.5.1 carries windows #208 fix, minimumReleaseAge exempted until aged out
