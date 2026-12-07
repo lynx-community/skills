@@ -3,6 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 
 import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import {
   ActionCore,
@@ -336,11 +337,40 @@ testWithClient(
           t.skip('tree action did not complete');
           return;
         }
+        const reloadSentinel = `reactlynx-reload-${Date.now()}`;
+        await connector.sendCDPMessage(
+          client.id,
+          session.session_id,
+          'Runtime.evaluate',
+          {
+            expression: `(globalThis.__agentLynxReactLynxReloadSentinel = ${
+              JSON.stringify(reloadSentinel)
+            })`,
+            returnByValue: true,
+          },
+        );
         await connector.sendCDPMessage(
           client.id,
           session.session_id,
           'Page.reload',
         );
+        for (let attempt = 0; attempt < 150; attempt += 1) {
+          t.signal.throwIfAborted();
+          try {
+            const probe = await connector.sendCDPMessage<{
+              result?: { value?: unknown; };
+            }>(client.id, session.session_id, 'Runtime.evaluate', {
+              expression: 'globalThis.__agentLynxReactLynxReloadSentinel',
+              returnByValue: true,
+            });
+            if (probe.result?.value !== reloadSentinel) {
+              break;
+            }
+          } catch {
+            // Transient error while the runtime is tearing down during Page.reload.
+          }
+          await delay(100, undefined, { signal: t.signal });
+        }
         const result = await actionCore.execute(
           'reactlynx-tree',
           commandTarget,
