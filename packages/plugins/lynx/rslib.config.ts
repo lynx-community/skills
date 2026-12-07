@@ -5,6 +5,19 @@
 import { defineConfig } from '@rslib/core';
 
 export default defineConfig({
+  exports: {
+    exclude: ['hooks'],
+    custom: (exports) => {
+      const { './startup-reminder': startupReminder, ...rest } = exports;
+      return {
+        ...rest,
+        ...(startupReminder
+          ? { './_internal/startup-reminder': startupReminder }
+          : {}),
+        './package.json': './package.json',
+      };
+    },
+  },
   source: {
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),

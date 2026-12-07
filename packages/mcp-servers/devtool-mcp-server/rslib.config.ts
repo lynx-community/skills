@@ -7,6 +7,27 @@ import { pluginPublint } from 'rsbuild-plugin-publint';
 
 export default defineConfig({
   plugins: [pluginPublint({ throwOn: 'suggestion' })],
+  exports: {
+    source: true,
+    exclude: ['main'],
+    custom: (exports) => {
+      const {
+        '.': mcp,
+        './schema': schema,
+        './tools': tools,
+        './utils': utils,
+        ...rest
+      } = exports;
+      return {
+        ...rest,
+        ...(mcp ? { './_internal/mcp': mcp } : {}),
+        ...(schema ? { './_internal/schema': schema } : {}),
+        ...(tools ? { './_internal/tools': tools } : {}),
+        ...(utils ? { './_internal/utils': utils } : {}),
+        './package.json': './package.json',
+      };
+    },
+  },
   syntax: 'es2022',
   lib: [
     {
