@@ -72,6 +72,8 @@ function fakeConnector(options: {
   clients?: Array<{ id: string; info: Record<string, unknown> }>;
   sessions?: Array<{ session_id: number; type: string; url: string }>;
   innerTextError?: Error;
+  innerTextValues?: string[];
+  nodeAttributes?: (nodeId: number) => string[] | undefined;
   uiValues?: Record<number, string>;
 } = {}): Connector {
   const calls = options.calls ?? [];
@@ -102,7 +104,10 @@ function fakeConnector(options: {
       }
       if (method === "DOM.innerText") {
         if (options.innerTextError) throw options.innerTextError;
-        return { rawTextValues: [{ text: "Live value" }] };
+        return { rawTextValues: (options.innerTextValues ?? ["Live value"]).map(text => ({ text })) };
+      }
+      if (method === "DOM.getAttributes") {
+        return { attributes: options.nodeAttributes?.((params as { nodeId: number }).nodeId) };
       }
       if (method === "UITree.getUIInfoForNode") {
         const nodeId = (params as { UINodeId: number }).UINodeId;
@@ -708,6 +713,48 @@ describe("ActionCore", () => {
       [{ text: "Replacement" }, { text: "" }],
     );
     assert.equal(calls.some(call => call.method === "DOM.setAttributesAsText"), false);
+  });
+
+  test("get-text reads the live input value after fill instead of the cached placeholder", async () => {
+    const calls: CdpCall[] = [];
+    const root = page();
+    root.children![0]!.attributes = ["placeholder", "Enter Template URL"];
+    const nodeAttributes = new Map<number, string[]>([[2, ["placeholder", "Enter Template URL"]]]);
+    const base = fakeConnector({
+      calls,
+      roots: [root],
+      innerTextValues: [],
+      nodeAttributes: nodeId => nodeAttributes.get(nodeId),
+      uiValues: { 2: "" },
+    });
+    const core = new ActionCore();
+    const context = { connector: base };
+    const target = { clientId: "device:8901", sessionId: 3 };
+
+    assert.equal((await core.execute("snapshot", target, context)).ok, true);
+    const cachedRef = core.getSnapshot(target.clientId, target.sessionId)?.refs[0];
+    assert.equal(cachedRef?.text, "Enter Template URL");
+
+    assert.equal(
+      (await core.execute("fill", { ...target, ref: "@e1", text: "https://example.test" }, context)).ok,
+      true,
+    );
+    assert.equal(cachedRef?.text, "https://example.test");
+
+    // iOS keeps the DOM value attribute stale right after fill; the refreshed
+    // cache must still win over the cached placeholder.
+    nodeAttributes.set(2, ["placeholder", "Enter Template URL", "value", ""]);
+    calls.length = 0;
+    const text = await core.execute("get-text", { ...target, ref: "@e1" }, context);
+    assert.equal((text.data as { text: string }).text, "https://example.test");
+    assert.deepEqual(calls.map(call => call.method), ["DOM.getAttributes"]);
+
+    // A non-empty live value attribute still takes precedence over the cache.
+    nodeAttributes.set(2, ["placeholder", "Enter Template URL", "value", "https://external.example"]);
+    calls.length = 0;
+    const live = await core.execute("get-text", { ...target, ref: "@e1" }, context);
+    assert.equal((live.data as { text: string }).text, "https://external.example");
+    assert.deepEqual(calls.map(call => call.method), ["DOM.getAttributes"]);
   });
 
   test("fill uses the live frontend node when a stable backend node was remapped", async () => {

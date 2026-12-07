@@ -142,6 +142,18 @@ function isUnsupportedCdpMethod(error: unknown): boolean {
   return response.error?.code === -32601;
 }
 
+function readAttribute(attributes: readonly string[] | undefined, name: string): string | undefined {
+  if (!attributes) return undefined;
+  for (let index = 0; index + 1 < attributes.length; index += 2) {
+    if (attributes[index] === name) return attributes[index + 1];
+  }
+  return undefined;
+}
+
+function isPasswordInput(ref: SnapshotRef): boolean {
+  return ref.attributes["type"]?.toLowerCase().includes("password") === true;
+}
+
 function sameSnapshotNode(left: SnapshotRef, right: SnapshotRef): boolean {
   if (left.backendNodeId !== undefined && right.backendNodeId !== undefined) {
     return left.backendNodeId === right.backendNodeId;
@@ -951,6 +963,9 @@ export class ActionCore {
       signal,
       resolved.ref.attributes["value"],
     );
+    if (!isPasswordInput(resolved.ref)) {
+      resolved.ref.text = (value || resolved.ref.attributes["placeholder"] || "").slice(0, 80);
+    }
     return this.#withSnapshotAfter(action, params, ctx, clientId, sessionId, {
       clientId,
       sessionId,
@@ -1028,17 +1043,40 @@ export class ActionCore {
     if ("ok" in resolved) return resolved;
 
     let text = resolved.ref.text;
-    try {
-      const result = await ctx.connector.sendCDPMessage<
-        { rawTextValues?: Array<{ text: string }> },
-        { nodeId: number }
-      >(clientId, sessionId, "DOM.innerText", { nodeId: resolved.ref.nodeId }, false, signal);
-      signal.throwIfAborted();
-      const liveText = (result.rawTextValues ?? []).map(value => value.text).join(" ").trim();
-      if (liveText) text = liveText;
-    } catch (error) {
-      // Older runtimes do not support DOM.innerText; snapshot text is still useful.
-      if (!isUnsupportedCdpMethod(error)) throw error;
+    let liveValue: string | undefined;
+    if (resolved.ref.flags.editable && !isPasswordInput(resolved.ref)) {
+      try {
+        const result = await ctx.connector.sendCDPMessage<
+          { attributes?: string[] },
+          { nodeId: number }
+        >(clientId, sessionId, "DOM.getAttributes", { nodeId: resolved.ref.nodeId }, false, signal);
+        signal.throwIfAborted();
+        liveValue = readAttribute(result.attributes, "value");
+      } catch (error) {
+        // Older runtimes do not support DOM.getAttributes; keep the innerText fallback.
+        if (!isUnsupportedCdpMethod(error)) throw error;
+      }
+    }
+    if (liveValue !== undefined) {
+      // On iOS the DOM value can remain one update behind right after fill or
+      // clear; only a value that differs from the snapshot baseline is a new
+      // live edit. Otherwise keep the snapshot text refreshed by fill/clear.
+      if (liveValue !== resolved.ref.attributes["value"]) {
+        text = liveValue || resolved.ref.attributes["placeholder"] || "";
+      }
+    } else {
+      try {
+        const result = await ctx.connector.sendCDPMessage<
+          { rawTextValues?: Array<{ text: string }> },
+          { nodeId: number }
+        >(clientId, sessionId, "DOM.innerText", { nodeId: resolved.ref.nodeId }, false, signal);
+        signal.throwIfAborted();
+        const liveText = (result.rawTextValues ?? []).map(value => value.text).join(" ").trim();
+        if (liveText) text = liveText;
+      } catch (error) {
+        // Older runtimes do not support DOM.innerText; snapshot text is still useful.
+        if (!isUnsupportedCdpMethod(error)) throw error;
+      }
     }
     return ok("get-text", { clientId, sessionId, ref: resolved.ref.ref, text });
   }
