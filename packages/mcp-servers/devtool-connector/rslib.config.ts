@@ -20,6 +20,21 @@ export default defineConfig({
     },
   },
   dts: true,
+  exports: {
+    source: true,
+    exclude: ["daemon/entry", "main"],
+    custom: (exports, { isPublishConfig }) => {
+      const { "./command": command, ...rest } = exports;
+      return {
+        ...rest,
+        ...(command ? { "./_internal/command": command } : {}),
+        ...(isPublishConfig
+          ? {}
+          : { "./_internal/test-with-client": "./test/testWithClient.ts" }),
+        "./package.json": "./package.json",
+      };
+    },
+  },
   syntax: "es2022",
   output: {
     externals: [

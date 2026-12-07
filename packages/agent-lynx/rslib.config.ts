@@ -30,6 +30,18 @@ const skillCopies = Object.keys(packageJson.devDependencies)
 
 export default defineConfig({
   autoExtension: false,
+  exports: {
+    source: true,
+    custom: (exports) => {
+      const { '.': _bin, './cli': cli, ...rest } = exports;
+      return {
+        ...rest,
+        ...(cli ? { './_internal/cli': cli } : {}),
+        './bin': './dist/index.mjs',
+        './package.json': './package.json',
+      };
+    },
+  },
   source: {
     define: {
       'process.env.NODE_ENV': JSON.stringify('production'),
