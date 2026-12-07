@@ -4,7 +4,7 @@
 
 import { ReadableStream } from "node:stream/web";
 import type { TestContext } from "node:test";
-import { ClientId, type Connector } from "../../src/index.ts";
+import { ClientId } from "../../src/index.ts";
 import { getTestingSession, testWithClient } from "../../test/testWithClient.ts";
 
 testWithClient("Connector", async (t, connector, client, target) => {
