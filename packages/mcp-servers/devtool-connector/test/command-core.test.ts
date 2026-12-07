@@ -1455,6 +1455,20 @@ describe("ActionCore", () => {
               box_model: { content: quad(49, 150, 40, 3) },
               children: [{ nodeId: 10, nodeType: 3, nodeValue: "TinyUnclipped" }],
             },
+            {
+              // 18px visible top line of an 80px multi-line title (22.5% < 25%, but >= 10px readable)
+              nodeId: 11,
+              localName: "text",
+              box_model: { content: quad(49, 768, 200, 80) },
+              children: [{ nodeId: 12, nodeType: 3, nodeValue: "MultiLineTitle" }],
+            },
+            {
+              // 4px top border sliver of an input at bottom edge (placeholder glyphs 0% visible)
+              nodeId: 13,
+              localName: "input",
+              attributes: ["placeholder", "Type here..."],
+              box_model: { content: quad(260, 782, 140, 44) },
+            },
           ],
         },
       ],
@@ -1466,7 +1480,7 @@ describe("ActionCore", () => {
       async sendCDPMessage(clientId: string, sessionId: number, method: string, params?: unknown) {
         if (method === "DOM.getNodeForLocation") {
           const point = params as { x: number; y: number };
-          return { nodeId: point.y >= 120 ? 9 : 7 };
+          return { nodeId: point.y >= 760 ? 11 : point.y >= 120 ? 9 : 7 };
         }
         return baseConnector.sendCDPMessage(clientId, sessionId, method, params);
       },
@@ -1479,7 +1493,8 @@ describe("ActionCore", () => {
     );
     assert.equal(result.ok, true);
     const refs =
-      (result.data as { refs: Array<{ text: string; flags: { visible: boolean; offscreen: boolean } }> }).refs;
+      (result.data as { refs: Array<{ tag: string; text: string; flags: { visible: boolean; offscreen: boolean } }> })
+        .refs;
     const byText = new Map(refs.map(ref => [ref.text, ref.flags]));
 
     assert.equal(byText.get("Sliver2px")?.visible, false);
@@ -1490,5 +1505,10 @@ describe("ActionCore", () => {
     assert.equal(byText.get("PartialVisible")?.offscreen, false);
     assert.equal(byText.get("TinyUnclipped")?.visible, true);
     assert.equal(byText.get("TinyUnclipped")?.offscreen, false);
+    assert.equal(byText.get("MultiLineTitle")?.visible, true);
+    assert.equal(byText.get("MultiLineTitle")?.offscreen, false);
+    const inputRef = refs.find(ref => ref.tag === "input");
+    assert.equal(inputRef?.flags.visible, false);
+    assert.equal(inputRef?.flags.offscreen, true);
   });
 });
