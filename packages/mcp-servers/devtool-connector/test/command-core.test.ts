@@ -983,6 +983,56 @@ describe("ActionCore", () => {
     assert.equal(maxActiveHitTests, 1);
   });
 
+  test("deduplicates DOM.getNodeForLocation calls for overlapping or concentric refs in one snapshot", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 200, 200) },
+      children: [
+        {
+          nodeId: 2,
+          localName: "view",
+          box_model: { content: quad(20, 30, 120, 40) },
+          children: [
+            {
+              nodeId: 3,
+              localName: "view",
+              box_model: { content: quad(20, 30, 120, 40) },
+              children: [
+                {
+                  nodeId: 4,
+                  localName: "text",
+                  attributes: ["text", "Click Me!"],
+                  box_model: { content: quad(20, 30, 120, 40) },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          nodeId: 5,
+          localName: "view",
+          box_model: { content: quad(0, 0, 200, 200) },
+        },
+      ],
+    };
+    const calls: CdpCall[] = [];
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector: fakeConnector({ calls, roots: [root], hitNodeId: 4 }) },
+    );
+
+    assert.equal(result.ok, true, result.error?.message);
+    const hitPoints = calls
+      .filter(call => call.method === "DOM.getNodeForLocation")
+      .map(call => {
+        const point = call.params as { x: number; y: number };
+        return `${point.x},${point.y}`;
+      });
+    assert.equal(hitPoints.filter(point => point === "80,50").length, 1);
+  });
+
   test("keeps a painted ref visible when hit testing returns only backendNodeId", async () => {
     const root: DomNode = {
       nodeId: 1,

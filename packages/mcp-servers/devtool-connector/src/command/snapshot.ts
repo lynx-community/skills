@@ -414,29 +414,36 @@ function hitTestPoints(box: Box): Point[] {
   );
 }
 
+type HitTestLocation = { nodeId?: number; backendNodeId?: number };
+
 async function isPaintedRef(
   connector: Connector,
   clientId: string,
   sessionId: number,
   ref: SnapshotRef,
+  locationCache: Map<string, HitTestLocation>,
   signal?: AbortSignal,
 ): Promise<boolean | undefined> {
   let unresolvedBackendHit = false;
   for (const point of hitTestPoints(ref[SNAPSHOT_REF_VISIBLE_BOX] ?? ref.box)) {
     signal?.throwIfAborted();
-    let located: { nodeId?: number; backendNodeId?: number };
-    try {
-      located = await connector.sendCDPMessage<{ nodeId?: number; backendNodeId?: number }, Point>(
-        clientId,
-        sessionId,
-        "DOM.getNodeForLocation",
-        point,
-        false,
-        signal,
-      );
-    } catch {
-      signal?.throwIfAborted();
-      return undefined;
+    const key = `${point.x},${point.y}`;
+    let located = locationCache.get(key);
+    if (located === undefined) {
+      try {
+        located = await connector.sendCDPMessage<HitTestLocation, Point>(
+          clientId,
+          sessionId,
+          "DOM.getNodeForLocation",
+          point,
+          false,
+          signal,
+        );
+        locationCache.set(key, located);
+      } catch {
+        signal?.throwIfAborted();
+        return undefined;
+      }
     }
     if (
       located.backendNodeId !== undefined
@@ -464,6 +471,7 @@ async function refinePaintVisibility(
   signal?: AbortSignal,
 ): Promise<void> {
   const candidates = refs.filter(ref => ref.flags.visible && ref[SNAPSHOT_REF_NEEDS_HIT_TEST] === true);
+  const locationCache = new Map<string, HitTestLocation>();
   // Retain the existing all-unknown cutoff per group while serializing the requests themselves.
   const batchSize = 8;
   for (let index = 0; index < candidates.length; index += batchSize) {
@@ -472,7 +480,7 @@ async function refinePaintVisibility(
     for (const ref of batch) {
       // Each short connector request opens its own client-port connection. Keep
       // hit tests serial so one snapshot cannot evict its own Android requests.
-      verdicts.push(await isPaintedRef(connector, clientId, sessionId, ref, signal));
+      verdicts.push(await isPaintedRef(connector, clientId, sessionId, ref, locationCache, signal));
     }
     signal?.throwIfAborted();
     for (let offset = 0; offset < batch.length; offset += 1) {
