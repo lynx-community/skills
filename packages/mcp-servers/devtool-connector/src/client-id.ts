@@ -14,6 +14,15 @@ export class ClientId {
     this.port = port;
   }
 
+  static parseTransportId(transportId: string): { baseId: string; spec?: string } {
+    const colonIndex = transportId.indexOf(":");
+    if (colonIndex <= 0) return { baseId: transportId };
+    return {
+      baseId: transportId.slice(0, colonIndex),
+      spec: transportId.slice(colonIndex + 1),
+    };
+  }
+
   static serialize(transportId: string, deviceId: string, target: ClientTarget): string {
     const encodedTransportId = encodeURIComponent(transportId);
     const encodedDeviceId = encodeURIComponent(deviceId);

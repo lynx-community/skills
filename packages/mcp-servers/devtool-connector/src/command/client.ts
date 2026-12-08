@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { DaemonManager, DEFAULT_DAEMON_PORT } from "../daemon/manager.ts";
+import { resolvePublicEnvTransportIds } from "../transport/daemon.ts";
 import type {
   CommandAction,
   CommandClient,
@@ -145,10 +146,35 @@ export function streamCommand<Action extends StreamCommandAction>(
 export class HttpCommandClient implements CommandClient {
   readonly #port: number;
   readonly #ensureDaemon: boolean;
+  readonly #transportIds: readonly string[] | undefined;
 
-  constructor(options: { port?: number; ensureDaemon?: boolean } = {}) {
+  constructor(
+    options: {
+      port?: number | undefined;
+      ensureDaemon?: boolean | undefined;
+      transportIds?: readonly string[] | undefined;
+    } = {},
+  ) {
     this.#port = options.port ?? DEFAULT_DAEMON_PORT;
     this.#ensureDaemon = options.ensureDaemon ?? true;
+    this.#transportIds = options.transportIds;
+  }
+
+  protected resolveEnvTransportIds(): string[] {
+    return resolvePublicEnvTransportIds();
+  }
+
+  #withTransports(rawUrl: string): string {
+    const ids = new Set<string>();
+    for (const list of [this.resolveEnvTransportIds(), this.#transportIds ?? []]) {
+      for (const id of list) {
+        if (id) ids.add(id);
+      }
+    }
+    if (ids.size === 0) return rawUrl;
+    const url = new URL(rawUrl);
+    for (const id of ids) url.searchParams.append("transport", id);
+    return url.href;
   }
 
   execute<Action extends CommandAction>(
@@ -184,7 +210,7 @@ export class HttpCommandClient implements CommandClient {
     let response: Response;
     try {
       if (this.#ensureDaemon) await this.ensureDaemonRunning(port);
-      response = await fetch(`http://127.0.0.1:${port}/command/${encodeURIComponent(action)}`, {
+      response = await fetch(this.#withTransports(`http://127.0.0.1:${port}/command/${encodeURIComponent(action)}`), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),
@@ -216,9 +242,11 @@ export class HttpCommandClient implements CommandClient {
       options.signal?.throwIfAborted();
       if (this.#ensureDaemon) await this.ensureDaemonRunning(port);
       response = await fetch(
-        method === "GET"
-          ? getStreamUrl(port, action, params)
-          : `http://127.0.0.1:${port}/command/${encodeURIComponent(action)}`,
+        this.#withTransports(
+          method === "GET"
+            ? getStreamUrl(port, action, params)
+            : `http://127.0.0.1:${port}/command/${encodeURIComponent(action)}`,
+        ),
         {
           method,
           headers: {

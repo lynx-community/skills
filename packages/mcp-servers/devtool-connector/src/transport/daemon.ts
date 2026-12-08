@@ -9,6 +9,7 @@ import { createDebug } from "obug";
 import { DAEMON_CONVERGENCE_TIMEOUT_MS, DaemonManager, DEFAULT_DAEMON_PORT } from "../daemon/manager.ts";
 import type { ClientListEntry, ControlResponse } from "../daemon/protocol.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
+import { AndroidTransport } from "./android.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
 import {
   type App,
@@ -17,12 +18,25 @@ import {
   type Device,
   type ListAvailableAppsOptions,
   type OpenAppOptions,
+  Platform,
   type Transport,
   type TransportConnectOptions,
   withTransports,
 } from "./transport.ts";
 
 const debug = createDebug("devtool-mcp-server:daemon:transport");
+
+export function resolvePublicEnvTransportIds(): string[] {
+  if (
+    process.env["ADB_SERVER_SOCKET"] === undefined
+    && process.env["ANDROID_ADB_SERVER_ADDRESS"] === undefined
+    && process.env["ANDROID_ADB_SERVER_PORT"] === undefined
+  ) {
+    return [];
+  }
+  const id = new AndroidTransport().id;
+  return id === Platform.Android ? [] : [id];
+}
 
 export interface DaemonConnectOptions extends TransportConnectOptions {
   transportId: string;
@@ -40,8 +54,10 @@ export interface DaemonConnectOptions extends TransportConnectOptions {
 export class DaemonTransport implements Transport {
   readonly id = "daemon";
   #endpoint: number | string;
+  #transportIds: readonly string[] | undefined;
 
-  constructor(endpoint: number | string = DEFAULT_DAEMON_PORT) {
+  constructor(endpoint: number | string = DEFAULT_DAEMON_PORT, transportIds?: readonly string[]) {
+    this.#transportIds = transportIds;
     if (typeof endpoint === "string") {
       const url = new URL(endpoint);
       if (url.protocol !== "ws:" && url.protocol !== "wss:") {
@@ -88,18 +104,14 @@ export class DaemonTransport implements Transport {
   }
 
   async listClients(): Promise<ClientList> {
-    const conn = await this.#createWebSocketConnection();
-    try {
-      const response = await this.#controlRequestOnConn(conn, "listClients");
-      const entries = (response.result ?? []) as ClientListEntry[];
-      debug("received ClientList with %d entries", entries.length);
-      return withTransports(
-        entries.map(({ id, info }) => ({ id, info })),
-        [this.id, ...(response.transports ?? [])],
-      );
-    } finally {
-      await conn[Symbol.asyncDispose]();
-    }
+    await using conn = await this.#createWebSocketConnection();
+    const response = await this.#controlRequestOnConn(conn, "listClients");
+    const entries = (response.result ?? []) as ClientListEntry[];
+    debug("received ClientList with %d entries", entries.length);
+    return withTransports(
+      entries.map(({ id, info }) => ({ id, info })),
+      [this.id, ...(response.transports ?? [])],
+    );
   }
 
   async connect<TInput = unknown, TOutput = unknown>(
@@ -164,12 +176,8 @@ export class DaemonTransport implements Transport {
     params?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<T> {
-    const conn = await this.#createWebSocketConnection(signal);
-    try {
-      return (await this.#controlRequestOnConn(conn, method, params, signal)).result as T;
-    } finally {
-      await conn[Symbol.asyncDispose]();
-    }
+    await using conn = await this.#createWebSocketConnection(signal);
+    return (await this.#controlRequestOnConn(conn, method, params, signal)).result as T;
   }
 
   /**
@@ -258,15 +266,30 @@ export class DaemonTransport implements Transport {
     return DaemonManager.ensureRunning(port);
   }
 
+  protected resolveEnvTransportIds(): string[] {
+    return resolvePublicEnvTransportIds();
+  }
+
   async #createWebSocketConnectionOnce(signal?: AbortSignal): Promise<{
     assignedId: number;
     readable: ReadableStream<string>;
     writable: WritableStream<string>;
     [Symbol.asyncDispose](): Promise<void>;
   }> {
-    const url = typeof this.#endpoint === "string"
+    let url = typeof this.#endpoint === "string"
       ? this.#endpoint
       : await this.ensureDaemonRunning(this.#endpoint);
+    const ids = new Set<string>();
+    for (const list of [this.resolveEnvTransportIds(), this.#transportIds ?? []]) {
+      for (const id of list) {
+        if (id) ids.add(id);
+      }
+    }
+    if (ids.size > 0) {
+      const parsed = new URL(url);
+      for (const id of ids) parsed.searchParams.append("transport", id);
+      url = parsed.href;
+    }
 
     signal?.throwIfAborted();
 

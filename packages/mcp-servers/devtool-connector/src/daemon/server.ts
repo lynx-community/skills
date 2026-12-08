@@ -15,6 +15,7 @@ import { ActionCore } from "../command/core.ts";
 import { decodeCommandQuery } from "../command/query.ts";
 import { type CommandResult, fail, ok } from "../command/result.ts";
 import { Connector } from "../index.ts";
+import { AndroidTransport } from "../transport/android.ts";
 import { DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
@@ -189,6 +190,12 @@ export class DevtoolDaemon {
       wss.handleUpgrade(request, socket, head, (ws) => {
         if (this.#closed) {
           ws.terminate();
+          return;
+        }
+        try {
+          this.#addRequestTransports(new URL(request.url ?? "/", "http://127.0.0.1"));
+        } catch (error) {
+          ws.close(1008, error instanceof Error ? error.message : "Invalid transport");
           return;
         }
         this.#handleConnection(ws);
@@ -381,10 +388,10 @@ export class DevtoolDaemon {
   }
 
   async #handleCommandRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
     let action: string;
     try {
-      action = decodeURIComponent(pathname.slice(DAEMON_COMMAND_PATH_PREFIX.length));
+      action = decodeURIComponent(url.pathname.slice(DAEMON_COMMAND_PATH_PREFIX.length));
     } catch {
       this.#sendJson(res, 400, {
         ok: false,
@@ -441,6 +448,21 @@ export class DevtoolDaemon {
         return;
       }
 
+      try {
+        this.#addRequestTransports(url);
+      } catch (error) {
+        this.#sendJson(res, 200, {
+          ok: false,
+          action,
+          error: {
+            message: error instanceof Error ? error.message : String(error),
+            reason: "bad-params",
+            recoverable: false,
+            nextActions: [],
+          },
+        });
+        return;
+      }
       const result = await this.#executeCommand(action, params, controller.signal);
       if (!controller.signal.aborted && !res.destroyed) this.#sendJson(res, 200, result);
     } finally {
@@ -538,6 +560,7 @@ export class DevtoolDaemon {
     try {
       let params: Record<string, unknown>;
       try {
+        this.#addRequestTransports(url);
         params = req.method === "POST"
           ? await this.#readCommandStreamBody(req, controller.signal)
           : decodeCommandQuery(url.searchParams);
@@ -988,9 +1011,14 @@ export class DevtoolDaemon {
 
     // A failed HDT discovery does not release its physical device connection.
     // Direct probing would disconnect callers still using that connection.
-    if (
-      [...this.#deviceConnections.values()].some(conn => conn.transport instanceof HDTTransport && !conn.isDisposed)
-    ) {
+    let hasActiveHDTConnection = false;
+    for (const conn of this.#deviceConnections.values()) {
+      if (conn.transport instanceof HDTTransport && !conn.isDisposed) {
+        hasActiveHDTConnection = true;
+        break;
+      }
+    }
+    if (hasActiveHDTConnection) {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
@@ -1052,7 +1080,7 @@ export class DevtoolDaemon {
     const MIN_PORT = 8901;
     const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
     const existingKeys = new Set(
-      Array.from(this.#deviceConnections.entries())
+      this.#deviceConnections.entries()
         .filter(([, connection]) => !connection.isDisposed)
         .map(([key]) => key),
     );
@@ -1241,9 +1269,55 @@ export class DevtoolDaemon {
     this.#deviceConnectionCleanupTimers.delete(key);
   }
 
+  getTransport(transportId: string): Transport | undefined {
+    return this.#transports.find(t => t.id === transportId);
+  }
+
+  protected deriveTransport(base: Transport, spec: string): Transport | undefined {
+    if (base instanceof AndroidTransport) {
+      const parsed = AndroidTransport.parseSocketSpec(spec);
+      return this.getTransport(AndroidTransport.formatId(parsed))
+        ?? new (base.constructor as typeof AndroidTransport)(parsed);
+    }
+    return undefined;
+  }
+
+  addTransport(transportId: string): Transport | undefined {
+    const existing = this.getTransport(transportId);
+    if (existing) return existing;
+
+    const { baseId, spec } = ClientId.parseTransportId(transportId);
+    if (!spec) return undefined;
+
+    const base = this.getTransport(baseId);
+    if (!base) return undefined;
+
+    const derived = this.deriveTransport(base, spec);
+    if (!derived) return undefined;
+
+    if (!this.#transports.includes(derived)) {
+      this.#transports.unshift(derived);
+      this.#pendingClientDiscovery = null;
+    }
+    return derived;
+  }
+
+  #addRequestTransports(url: URL): void {
+    const ids = new Set<string>();
+    for (const id of url.searchParams.getAll("transport")) {
+      if (id) ids.add(id);
+    }
+    url.searchParams.delete("transport");
+    for (const id of ids) {
+      if (!this.addTransport(id)) {
+        throw new Error(`Transport with id: ${id} not found`);
+      }
+    }
+  }
+
   async #findTransportWithDeviceId(deviceId: string, transportId?: string): Promise<Transport> {
     if (transportId !== undefined) {
-      const matchedById = this.#transports.find(t => t.id === transportId);
+      const matchedById = this.addTransport(transportId);
       if (matchedById) return matchedById;
       throw new Error(`Transport with id: ${transportId} not found`);
     }

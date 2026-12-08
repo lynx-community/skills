@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { type Adb, type AdbServerClient, AdbSync, escapeArg, LinuxFileType } from "@yume-chan/adb";
-import { AdbServerNodeJsClient } from "@yume-chan/adb-server-node-tcp";
+import { AdbServerNodeJsClient, type AdbServerNodeJsTcpConnector } from "@yume-chan/adb-server-node-tcp";
 import { ReadableStream } from "@yume-chan/stream-extra";
 import type { SocketConnectOpts } from "node:net";
 import { createDebug } from "obug";
@@ -35,9 +35,31 @@ export interface AppIcon {
 }
 
 export class AndroidTransport implements Transport {
-  readonly id: Platform = Platform.Android;
+  readonly id: string;
   protected readonly client: AdbServerClient;
   readonly #appIconHelperDeployments = new Map<string, Promise<void>>();
+
+  static parseSocketSpec(spec: string): SocketConnectOpts {
+    if (spec.startsWith("/") || spec.startsWith("\0")) return { path: spec };
+    const match = /^(?:\[([^\]]+)\]|(.+)):(\d+)$/u.exec(spec);
+    const host = match?.[1] ?? match?.[2];
+    const port = Number(match?.[3]);
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`Invalid transport socket spec: ${spec}`);
+    }
+    return { host, port };
+  }
+
+  static formatId(spec: SocketConnectOpts): string {
+    if ("path" in spec) {
+      return `${Platform.Android}:${spec.path}`;
+    }
+    const host = spec.host ?? "127.0.0.1";
+    const port = spec.port ?? 5037;
+    return host === "127.0.0.1" && port === 5037
+      ? Platform.Android
+      : `${Platform.Android}:${host.includes(":") ? `[${host}]` : host}:${port}`;
+  }
 
   constructor(spec?: SocketConnectOpts) {
     // ADB's server always listens on IPv4 loopback, while `localhost` can
@@ -50,6 +72,7 @@ export class AndroidTransport implements Transport {
       : "path" in spec
       ? new AdbServerNodeJsClient(spec)
       : new AdbServerNodeJsClient({ ...spec, host: spec.host ?? "127.0.0.1" });
+    this.id = AndroidTransport.formatId((this.client.connector as AdbServerNodeJsTcpConnector).spec);
   }
 
   async connect<TInput = unknown, TOutput = unknown>(
