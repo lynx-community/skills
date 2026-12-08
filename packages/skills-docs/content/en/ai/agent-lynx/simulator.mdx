@@ -44,9 +44,10 @@ The agent can prepare different data scenarios for the same bundle, then inspect
 | Initial page data    | `templateData` | Supply Lynx initial data, which ReactLynx pages can read through `useInitData`. The example uses it for the amount and card details.           |
 | Host properties      | `globalProps`  | Supply configuration read through `lynx.__globalProps`.                                                                                        |
 | Native extension data | `nativeData`  | Supply `createContext(nativeData)` when creating each page's native extension contexts.                                                       |
+| Resource loading     | `fetchResource` | Return fixture bytes for a resource URL in this window, or call `next()` to use the native loader.                                             |
 | Bridge call handling | `jsb`          | Return test results based on a bridge method name and its parameters. A function handler can call `next()` to delegate to an existing handler. |
 
-For fixed data, load JSON from a local path, a `file:` URL, or an HTTP(S) URL. For computed or asynchronous data, export a factory from a local `.mjs` or ESM `.js` module. `templateData`, `globalProps`, and `nativeData` can be asynchronous functions; `jsb` can also handle calls asynchronously. Each page evaluates its own environment; relative paths resolve from the CLI's working directory.
+For fixed data, load JSON from a local path, a `file:` URL, or an HTTP(S) URL. For computed or asynchronous data, export a factory from a local `.mjs` or ESM `.js` module. `templateData`, `globalProps`, and `nativeData` can be asynchronous functions; `jsb` and `fetchResource` can also handle calls asynchronously. Each page evaluates its own environment; relative paths resolve from the CLI's working directory.
 
 After opening the page, continue with [inspection and interaction](page-inspection.mdx) or [logs and runtime values](debugging.mdx). The page's code determines its behavior; page-env supplies the inputs it depends on.
 

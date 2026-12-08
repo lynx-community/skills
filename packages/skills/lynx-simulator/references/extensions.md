@@ -62,6 +62,7 @@ All top-level fields are optional:
 | `context`      | Package handlers as `handlerContext.context`                         |
 | `nativeData`   | Each native package's optional `createContext(nativeData)`           |
 | `jsb`          | Per-page bridge rules or a JavaScript handler that can call `next()` |
+| `fetchResource` | Per-window resource handler on [compatible hosts](page-env.md#resource-mocks) |
 
 `context` and `nativeData` are separate from `templateData` and `globalProps`.
 The host does not automatically turn global props into business JSB context.

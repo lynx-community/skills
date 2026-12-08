@@ -226,5 +226,10 @@ async function readEnvironment(source, context) {
     const invoke = result.jsb;
     result.jsb = (name, params, callContext) => invoke(name, params, { ...context, ...callContext, source: context.source });
   }
+  if (typeof result.fetchResource === "function") {
+    const fetchResource = result.fetchResource;
+    result.fetchResource = (request, callContext) =>
+      fetchResource(request, { ...context, ...callContext, source: context.source });
+  }
   return result;
 }
