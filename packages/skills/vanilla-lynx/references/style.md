@@ -12,15 +12,15 @@ Use this reference when writing or reviewing Vanilla Lynx styles, either a `.lyn
 ## Strict Authoring Rules
 
 - Use only syntax supported by Lynx. If support is uncertain, omit it.
-- Put all visible text in `text` nodes. Never place raw text in container nodes.
+- Put all visible text in `text` nodes. Set `color` directly on the `text` node because a parent view may not pass it down.
 - Use simple class selectors only. Do not use pseudo-classes, pseudo-elements, descendant, child, or sibling selectors, or broad tag selectors. Any occurrence of selectors such as `:first-child`, `:last-child`, `:nth-child()`, `:nth-of-type()`, `::before`, or `::after` is invalid output even if the CSS parser accepts it. Use explicit classes for state or item position and real Element PAPI nodes for generated content.
 - Do not rely on browser assumptions: there is no DOM, CSSOM, HTML default semantics, Web block flow, body behavior, or margin collapsing.
 - Do not use `@media`, `@supports`, `@layer`, `@keyframes`, CSS variables, vendor-prefixed properties, or invented properties.
 - Do not use `z-index`.
-- Lynx uses column Linear layout by default, but declare layout explicitly with `display: linear` or `display: flex` whenever layout behavior matters. Inline flow is unavailable.
+- Choose `display: linear` or `display: flex` explicitly. With flex, set `flex-direction: column` for a vertical stack or `flex-direction: row` for a horizontal row. Inline flow is unavailable.
 - Treat the default box model as `border-box`; set `box-sizing` explicitly when exact parity matters.
 - The default `position` is `relative`. Do not use `position: static`.
-- Text does not wrap by default. Use only `white-space: normal` or `white-space: nowrap`.
+- Set `white-space: normal` to allow wrapping or `white-space: nowrap` to keep text on one line.
 - Do not use `text-transform`; output the final text casing directly.
 - For ellipsis, use exactly `white-space: nowrap; overflow: hidden; text-overflow: ellipsis`.
 

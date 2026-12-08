@@ -28,7 +28,7 @@
     "should_trigger": true
   },
   {
-    "query": "给 Vanilla Lynx 使用的纯 TypeScript 工具库，怎么用 rslib 构建成 background-only 的 external .lynx.bundle？",
+    "query": "给 Vanilla Lynx 使用的纯 TypeScript 工具库，怎么用 rslib 构建成 background-only 的外部包？",
     "should_trigger": true
   },
   {

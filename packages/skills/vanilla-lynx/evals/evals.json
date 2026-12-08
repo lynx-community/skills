@@ -51,9 +51,9 @@
       "prompt": "我要给 Vanilla Lynx 页面写样式。请说明 Lynx 在布局、盒模型、文本换行、响应式、选择器和定位方面需要遵守的规则，并说明主线程怎样在运行时把 class 应用到节点上。",
       "expected_output": "Accurate Vanilla Lynx styling guidance covering runtime class application and the requested layout, box-model, text, responsive, selector, and positioning differences. Equivalent explanations and valid responsive techniques are acceptable.",
       "expectations": [
-        "Runtime styling uses Element PAPI class APIs such as `__SetClasses()` or `__AddClass()`; inline styles are reserved primarily for computed values.",
-        "The response accurately covers Lynx layout and box-model behavior, including the default column-oriented layout and the lack of margin collapsing.",
-        "Text guidance accounts for text nodes and explicit wrapping when wrapping is required.",
+        "Runtime styling uses Element PAPI class APIs such as `__SetClasses()` or `__AddClass()` and reserves inline styles primarily for computed values. If classes are cleared, use an empty string.",
+        "The response accurately covers Lynx layout and box-model behavior, including explicit layout direction and the lack of margin collapsing.",
+        "Text guidance covers text nodes and explicit wrapping. If setting text color, apply it to the text node.",
         "The response notes that CSS `@media` is unavailable and gives at least one viable responsive approach, such as a viewport-based root size with `rem`, direct viewport units, or JavaScript-driven classes.",
         "Selector and positioning guidance reflects Lynx limitations, including unreliable structural pseudo selectors or pseudo-elements and platform-specific position or `z-index` rules. Exact wording is not required."
       ],
@@ -77,13 +77,13 @@
     {
       "id": 6,
       "name": "background-external-bundle-build-and-load",
-      "prompt": "我想在 Vanilla Lynx app 中把纯 TypeScript 工具库用 rslib 打成独立的 background-thread .lynx.bundle，再用 lynx.fetchBundle 和 lynx.loadScript 加载。如果调用结果会影响 UI，完整流程应该怎么写？",
+      "prompt": "我想在 Vanilla Lynx app 中把纯 TypeScript 工具库用 rslib 打成独立的 background-thread 外部包，再用 lynx.fetchBundle 和 lynx.loadScript 加载。如果调用结果会影响 UI，完整流程应该怎么写？",
       "expected_output": "A correct background-only external-bundle build and loading flow for plain TypeScript or JavaScript, including the Rslib layer configuration, fetch/load relationship, asynchronous export use, and main-thread UI handoff. Equivalent code organization is acceptable.",
       "expectations": [
         "The external module is plain TypeScript or JavaScript and does not depend on ReactLynx, JSX, or ReactLynx transforms.",
         "The Rslib setup uses `defineExternalBundleRslibConfig` or an equivalent supported configuration, registers `pluginLynx()` (without `pluginReactLynx()`), and targets the background layer via `LAYERS.BACKGROUND` or an equivalent layer setting.",
         "The source entry key and the first `lynx.loadScript` argument refer to the same exported entry. Examples and exact wording are optional.",
-        "Fetching and loading happen on the background thread with an absolute bundle URL that the target device can reach and that returns bundle bytes; placeholder domains are not presented as runnable defaults. Success/error handling is present, and the fetched bundle URL is supplied to `loadScript` as needed.",
+        "Fetching and loading happen on the background thread with a device-reachable absolute URL that serves the emitted bundle file; placeholder domains are not presented as runnable defaults. Success/error handling is present, and the fetched bundle URL is supplied to `loadScript` as needed.",
         "Loaded exports are used after asynchronous loading completes rather than before they are available.",
         "Results that affect UI are sent as serializable data to the main thread, which performs Element PAPI mutation and flushing."
       ],
@@ -158,7 +158,7 @@
         "The answer is one complete `.lynxml` document with the canonical root and closed style, main-script, and root blocks; every referenced lifecycle or node-event handler is declared.",
         "The button listener uses the runtime event name `tap`, not markup binding names such as `bindtap` or `catchtap`, and supplies all four Element PAPI listener arguments.",
         "Listener cleanup reuses the corresponding node, event name, handler, and options.",
-        "Dataset writes use `__SetDataset(element, datasetObject)` or `__AddDataset(element, key, value)` rather than a key/value form of `__SetDataset`.",
+        "Dataset writes use `__SetDataset(element, datasetObject)` or `__AddDataset(element, key, value)` and do not assume omitted keys are removed.",
         "The Image receives `defer-src-invalidation` before its initial `src`, and later logic avoids assigning the same source redundantly.",
         "The passive overlay does not intercept the button. Lynx CSS `pointer-events: none` is the expected current solution; an equivalent hit-testing mechanism supported by the explicitly targeted Lynx version is acceptable. `user-interaction-enabled` is not emitted as a CSS property.",
         "The later image-source mutation stays on the main thread and is followed by `__FlushElementTree()`."
@@ -168,13 +168,13 @@
     {
       "id": 12,
       "name": "lynxml-background-external-bundle-build-and-load",
-      "prompt": "我想给 build-free .lynxml 配一个独立的纯 TypeScript background-thread .lynx.bundle：用 rslib 构建，再从 background script 通过 lynx.fetchBundle 和 lynx.loadScript 加载。如果结果会影响 UI，完整流程应该怎么写？",
+      "prompt": "我想给 build-free .lynxml 配一个独立的纯 TypeScript background-thread 外部包：用 rslib 构建，再从 background script 通过 lynx.fetchBundle 和 lynx.loadScript 加载。如果结果会影响 UI，完整流程应该怎么写？",
       "expected_output": "A correct background-only external-bundle build and loading flow for plain TypeScript or JavaScript, including the Rslib layer configuration, fetch/load relationship, asynchronous export use, and main-thread UI handoff. Equivalent code organization is acceptable.",
       "expectations": [
         "The external module is plain TypeScript or JavaScript and does not depend on ReactLynx, JSX, or ReactLynx transforms.",
         "The Rslib setup uses `defineExternalBundleRslibConfig` or an equivalent supported configuration, registers `pluginLynx()` (without `pluginReactLynx()`), and targets the background layer via `LAYERS.BACKGROUND` or an equivalent layer setting.",
         "The source entry key and the first `lynx.loadScript` argument refer to the same exported entry. Examples and exact wording are optional.",
-        "Fetching and loading happen on the background thread with an absolute bundle URL that the target device can reach and that returns bundle bytes; placeholder domains are not presented as runnable defaults. Success/error handling is present, and the fetched bundle URL is supplied to `loadScript` as needed.",
+        "Fetching and loading happen on the background thread with a device-reachable absolute URL that serves the emitted bundle file; placeholder domains are not presented as runnable defaults. Success/error handling is present, and the fetched bundle URL is supplied to `loadScript` as needed.",
         "Loaded exports are used after asynchronous loading completes rather than before they are available.",
         "Results that affect UI are sent as serializable data to the main thread, which performs Element PAPI mutation and flushing."
       ],
