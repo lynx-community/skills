@@ -44,9 +44,10 @@ export const simulatorEnvUrl = withBase(
 | 初始页面数据 | `templateData` | 传入 Lynx 初始数据，ReactLynx 页面可通过 `useInitData` 读取。示例用它设置金额与卡片信息。 |
 | 宿主属性     | `globalProps`  | 提供页面通过 `lynx.__globalProps` 读取的配置。                                            |
 | 原生扩展数据 | `nativeData`   | 传给原生扩展的 `createContext(nativeData)`，为每个页面创建独立上下文。                   |
+| 资源加载     | `fetchResource` | 为当前窗口的资源 URL 返回测试文件的字节，或调用 `next()` 交给原生加载器。                |
 | 桥接调用处理 | `jsb`          | 根据桥接方法名与参数返回测试结果；函数形式可调用 `next()` 交给已有处理器。                |
 
-固定数据可以写成 JSON，使用本地路径、`file:` URL 或 HTTP(S) URL 加载。需要计算或异步准备数据时，使用本地 `.mjs` 或 ESM `.js` 模块导出工厂函数；`templateData`、`globalProps` 和 `nativeData` 可由异步函数生成，`jsb` 也支持异步处理。每次打开页面都会独立求值，相对路径从执行 CLI 的目录解析。
+固定数据可以写成 JSON，使用本地路径、`file:` URL 或 HTTP(S) URL 加载。需要计算或异步准备数据时，使用本地 `.mjs` 或 ESM `.js` 模块导出工厂函数；`templateData`、`globalProps` 和 `nativeData` 可由异步函数生成，`jsb` 与 `fetchResource` 也支持异步处理。每次打开页面都会独立求值，相对路径从执行 CLI 的目录解析。
 
 打开后，可继续[检查页面与执行交互](page-inspection.mdx)，或读取[日志与运行时值](debugging.mdx)。业务状态仍由页面代码决定，page-env 提供的是它所依赖的输入。
 

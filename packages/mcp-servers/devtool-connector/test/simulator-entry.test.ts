@@ -89,7 +89,24 @@ async function runSimulatorEntry(
         "  return {",
         "    dispose() {},",
         "    async open(request) {",
-        "      appendFileSync(logFile, `${JSON.stringify(request)}\\n`);",
+        "      let resourceChecks;",
+        "      if (typeof request.pageEnvironment?.fetchResource === \"function\") {",
+        "        const next = () => undefined;",
+        "        const callContext = { window: { id: \"win-1\" }, context: { role: \"core\" }, next };",
+        "        const mocked = await request.pageEnvironment.fetchResource(",
+        "          { url: \"https://example.com/cover.png\", scheme: \"https\", resourceType: \"Image\", nativeWindowId: 7 },",
+        "          callContext,",
+        "        );",
+        "        const delegated = await request.pageEnvironment.fetchResource(",
+        "          { url: \"https://example.com/live.png\", scheme: \"https\", resourceType: \"Image\", nativeWindowId: 7 },",
+        "          callContext,",
+        "        );",
+        "        resourceChecks = {",
+        "          mocked: mocked instanceof Uint8Array ? Buffer.from(mocked).toString(\"utf8\") : null,",
+        "          delegated: delegated === undefined ? \"undefined\" : String(delegated),",
+        "        };",
+        "      }",
+        "      appendFileSync(logFile, `${JSON.stringify({ ...request, ...(resourceChecks ? { resourceChecks } : {}) })}\\n`);",
         "      return { id: 1, getInfo: () => ({}), close: async () => {} };",
         "    },",
         "  };",
@@ -189,4 +206,53 @@ test("simulator entry forwards backgroundColor in visible mode while scoping dpr
     size: { width: 390, height: 844 },
     backgroundColor: "#f5f5f5",
   });
+});
+
+test("simulator entry forwards fetchResource from local page-env with source context", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "simulator-page-env-test-"));
+  try {
+    const fixturePath = path.join(dir, "cover.txt");
+    const pageEnvPath = path.join(dir, "page-env.mjs");
+    const seenPath = path.join(dir, "seen.json");
+    await writeFile(fixturePath, "fixture-bytes");
+    await writeFile(
+      pageEnvPath,
+      [
+        "import { readFile, writeFile } from \"node:fs/promises\";",
+        "export default () => ({",
+        "  async fetchResource(request, context) {",
+        "    if (request.url === \"https://example.com/cover.png\") {",
+        `      await writeFile(${
+          JSON.stringify(seenPath)
+        }, JSON.stringify({ source: context.source, windowId: context.window?.id, role: context.context?.role }));`,
+        "      return readFile(new URL(\"./cover.txt\", context.source));",
+        "    }",
+        "    return context.next();",
+        "  },",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const openUrl = new URL("lynx-simulator://open");
+    openUrl.searchParams.set("url", "file:///tmp/page.js");
+    openUrl.searchParams.set("windowless", "true");
+    openUrl.searchParams.set("page-env", pageEnvPath);
+
+    const { opened, stderr, exitCode } = await runSimulatorEntry([openUrl.href]);
+    assert.equal(exitCode, 0, stderr);
+    assert.equal(stderr, "");
+    assert.equal(opened.length, 1);
+    assert.deepEqual(opened[0]?.["resourceChecks"], {
+      mocked: "fixture-bytes",
+      delegated: "undefined",
+    });
+    assert.deepEqual(JSON.parse(await readFile(seenPath, "utf8")), {
+      source: pathToFileURL(pageEnvPath).href,
+      windowId: "win-1",
+      role: "core",
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

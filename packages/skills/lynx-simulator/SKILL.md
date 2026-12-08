@@ -30,6 +30,7 @@ prepares public Core and Lynxtron packages; subsequent runs reuse the cache.
 
 The public host has no default JSB or native-extension packages. Supply page
 mocks through page-env and reusable host capabilities through extension packages.
+To serve image or resource fixtures for a single page, use a [resource mock](references/page-env.md#resource-mocks).
 
 ## Prepare and open
 
@@ -62,9 +63,9 @@ include window decorations, so verify the page viewport when dimensions matter.
 Use `--simulator-dpr <factor>` to set the device pixel ratio for windowless
 rendering. Use a positive finite number, such as `2.625`.
 Use `--simulator-window-background-color '#f5f5f5'` to set the window canvas color
-behind transparent page areas. Default Lynxtron `0.0.31` still ignores it in
+behind transparent page areas. Default Lynxtron `0.0.32` still ignores it in
 windowless mode; set the page root's `background-color` for windowless
-screenshots on `0.0.31`, or select a newer `--lynxtron-version` with windowless
+screenshots on `0.0.32`, or select a newer `--lynxtron-version` with windowless
 background support.
 
 Always pass the returned `--client`. Select the page's session from the

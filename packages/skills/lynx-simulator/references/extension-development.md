@@ -137,7 +137,7 @@ The example names use `@example`; replace them with your team's owned package
 names. Keep `exports`/`main` pointed at shipped JavaScript and include the needed
 files. For TypeScript packages, emit JavaScript and declarations before packing.
 Declare runtime imports as dependencies and native ABI requirements as peers.
-The native example pins the peer to 0.0.31; update it with your verified ABI range.
+Set the example's Lynxtron peer dependency to the host ABI you built and tested.
 
 Run from the package directory:
 
