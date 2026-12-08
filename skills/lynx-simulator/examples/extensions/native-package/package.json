@@ -8,7 +8,7 @@
   "main": "./index.cjs",
   "files": ["index.cjs", "prebuilds/**/*.node"],
   "peerDependencies": {
-    "@lynx-js/lynxtron": "0.0.31"
+    "@lynx-js/lynxtron": "0.0.32"
   },
   "engines": {
     "node": ">=22.18.0"
