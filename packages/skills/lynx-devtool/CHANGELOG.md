@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.3
+
+### Patch Changes
+
+- Use @lynx-js/lynx-simulator-core@0.0.10 and @lynx-js/lynxtron@0.0.32 in public Lynx Simulator, preserve page-env source context in fetchResource, and document per-window resource mocks.
+
 ## 0.16.2
 
 No changes in this release.
