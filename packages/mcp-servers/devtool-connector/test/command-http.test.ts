@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import http from "node:http";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -152,12 +153,15 @@ test("daemon rejects cross-origin and non-JSON command requests", async (t) => {
   assert.equal(crossOriginStream.status, 403);
 });
 
-test("an in-flight chunked command body keeps the shared daemon alive", async (t) => {
+test("an in-flight chunked command body keeps the shared daemon alive", { timeout: 5_000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const idle = Promise.withResolvers<void>();
   let idleCalls = 0;
   const daemon = new DevtoolDaemon([], {
     idleTimeoutMs: 30,
     onIdle: () => {
       idleCalls += 1;
+      idle.resolve();
     },
   });
   const port = await daemon.start(0);
@@ -168,16 +172,20 @@ test("an in-flight chunked command body keeps the shared daemon alive", async (t
     port,
     path: "/command/snapshot",
     method: "POST",
-    headers: { "content-type": "application/json", "transfer-encoding": "chunked" },
+    headers: { "content-type": "application/json", "transfer-encoding": "chunked", expect: "100-continue" },
   });
   request.on("error", () => {});
+  const accepted = once(request, "continue");
   request.write("{");
+  await accepted;
 
-  await delay(80);
+  // Advance past the idle deadline only once the server is reading the unfinished request.
+  t.mock.timers.tick(80);
   assert.equal(idleCalls, 0);
 
+  t.mock.timers.reset();
   request.destroy();
-  await delay(80);
+  await idle.promise;
   assert.equal(idleCalls, 1);
 });
 
