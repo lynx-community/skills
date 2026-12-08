@@ -13,7 +13,7 @@ Index of `agent-lynx` CLI options, environment variables, and per-subcommand ref
 
 - `AGENT_LYNX_FORCE_JSON`: Set to `1` or `true` to enable local `--json` options by default.
 - `AGENT_LYNX_DISABLE_UPDATE_NOTICE`: Set to `1` to suppress best-effort version update notices on stderr.
-- `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, `ANDROID_ADB_SERVER_PORT`: Direct-mode (`--no-daemon`) Android ADB server config (defaults to `127.0.0.1:5037`; `ADB_SERVER_SOCKET` takes precedence). Ignored in daemon mode with a stderr warning.
+- `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, `ANDROID_ADB_SERVER_PORT`: Android ADB server config (defaults to `127.0.0.1:5037`; `ADB_SERVER_SOCKET` takes precedence).
 - `DEBUG`: Comma-separated `obug` namespaces on stderr.
 
 ## Subcommand References
