@@ -22,12 +22,22 @@ const ASSETS = path.join(
   "public/simulator",
 );
 
+export interface LynxSimulatorPrepareContext {
+  staging: string;
+  host: string;
+  jsb: string[];
+  nativeExtensions: string[];
+  signal: AbortSignal;
+}
+
 export interface LynxSimulatorConfig {
   registry: string;
   core: { name: string; version: string };
   lynxtron: { name: string; version: string };
   jsb?: string[];
   nativeExtensions?: (version: string) => string[];
+  prepareEnv?: (context: Omit<LynxSimulatorPrepareContext, "staging" | "signal">) => Record<string, string>;
+  afterPrepare?: (context: LynxSimulatorPrepareContext) => Promise<void>;
 }
 
 type LynxSimulatorInfo = {
@@ -165,11 +175,18 @@ export class LynxSimulatorTransport extends DesktopTransport {
     if (!run || run.info.endedAt) throw new Error("Lynx Simulator is not running.");
     return super.connect({ ...options, deviceId: "localhost" });
   }
-  async #prepare(cache: string, host: string, packages: string[]): Promise<void> {
+  async #prepare(
+    cache: string,
+    host: string,
+    packages: string[],
+    jsb: string[],
+    nativeExtensions: string[],
+  ): Promise<void> {
     if (existsSync(cache)) return;
     await mkdir(path.dirname(cache), { recursive: true });
     const staging = await mkdtemp(`${cache}-install-`);
     try {
+      const extraEnv = this.#config.prepareEnv?.({ host, jsb, nativeExtensions });
       await promisify(execFile)("npm", [
         "install",
         "--prefix",
@@ -178,12 +195,24 @@ export class LynxSimulatorTransport extends DesktopTransport {
         "--no-audit",
         "--no-fund",
         "--save-exact",
+        "--package-lock=true",
         "--ignore-scripts=false",
         ...(host.includes("-") ? ["--legacy-peer-deps"] : []),
         `${this.#config.core.name}@${this.#config.core.version}`,
         `${this.#config.lynxtron.name}@${host}`,
         ...packages,
-      ], { timeout: 480_000, signal: this.#lifetime.signal });
+      ], {
+        timeout: 480_000,
+        signal: this.#lifetime.signal,
+        ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+      });
+      await this.#config.afterPrepare?.({
+        staging,
+        host,
+        jsb,
+        nativeExtensions,
+        signal: this.#lifetime.signal,
+      });
       try {
         await rename(staging, cache);
       } catch (error) {
@@ -226,7 +255,7 @@ export class LynxSimulatorTransport extends DesktopTransport {
     if (!existsSync(hook)) throw new Error(`Lynx Simulator does not support ${process.platform}/${process.arch}.`);
     let prepared = this.#prepared.get(cache);
     if (!prepared) {
-      prepared = this.#prepare(cache, host, packages).catch(error => {
+      prepared = this.#prepare(cache, host, packages, jsb, nativeExtensions).catch(error => {
         this.#prepared.delete(cache);
         throw error;
       });
