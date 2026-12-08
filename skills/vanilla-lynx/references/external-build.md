@@ -1,6 +1,6 @@
 # Build a background-thread external bundle
 
-Use rslib to package plain TypeScript or JavaScript logic into a standalone `.lynx.bundle` for the
+Use rslib to package plain TypeScript or JavaScript logic into a standalone bundle for the
 background thread. External modules must use plain TypeScript or JavaScript and must not use
 ReactLynx, JSX, or ReactLynx transforms.
 
@@ -68,6 +68,8 @@ The `source.entry` key is the first `loadScript` argument; the `utils` entry req
   }
 }
 ```
+
+Serve the generated `dist-external-bundle/utils.lynx.bundle` at the URL used in [the loader](external-runtime.md).
 
 ## Example Usage
 
