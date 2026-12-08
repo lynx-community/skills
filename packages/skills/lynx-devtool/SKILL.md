@@ -34,7 +34,7 @@ Online CLI commands share a local connector daemon (`127.0.0.1:21783`) by defaul
 
 - Snapshot/ref commands (`snapshot`, `tap`, `long-press`, `fill`, `clear`, `scroll`, `get`, `wait`, `screenshot`) `reactlynx`, and `simulator` require daemon mode.
 - `--no-daemon` bypasses the daemon for a single direct invocation. Stop the daemon (`agent-lynx daemon stop`) first when direct mode could compete for the same target.
-- `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` configure only `--no-daemon`; daemon mode ignores them with a stderr warning.
+- `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` configure the Android ADB server endpoint in both daemon and `--no-daemon` modes.
 
 For local bundles and page-env authoring, load `lynx-simulator` with
 `agent-lynx skills get lynx-simulator`.

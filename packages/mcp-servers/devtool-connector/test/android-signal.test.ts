@@ -420,17 +420,18 @@ test("Android direct discovery and request disposal succeed over AdbServerNodeJs
 
   try {
     const transport = new AndroidTransport({ host: "127.0.0.1", port: address.port });
+    const expectedClientId = `${encodeURIComponent(transport.id)}:test-device:8901`;
     const connector = new Connector([transport]);
     const clients = await connector.listClients();
     assert.deepEqual(clients, [
       {
-        id: "android:test-device:8901",
+        id: expectedClientId,
         info: { App: "com.lynx.uiapp", AppProcessName: "com.lynx.uiapp" },
         port: 8901,
       },
     ]);
 
-    const sessions = await connector.sendListSessionMessage("android:test-device:8901");
+    const sessions = await connector.sendListSessionMessage(expectedClientId);
     assert.deepEqual(sessions, [
       { session_id: 1, url: "https://example.com/template.js", type: undefined },
     ]);
