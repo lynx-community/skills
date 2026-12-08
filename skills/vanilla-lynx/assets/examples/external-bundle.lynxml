@@ -40,15 +40,15 @@
 
 <script thread="main">
 const engine = lynx.getEngine();
+const mainNative = lynx.getNative();
 const backgroundThread = lynx.getJSContext();
 const page = __CreatePage("0", 0);
 const pageId = __GetElementUniqueID(page);
 const tapOptions = {};
-const loadBundleEventName = "LoadExampleBundle";
-const bundleResultEventName = "ExampleBundleResult";
-const backgroundDestroyEventName = "BackgroundDestroy";
+const mainLoadBundleEventName = "LoadExampleBundle";
+const mainBundleResultEventName = "ExampleBundleResult";
 const renderPageEventName = "__RenderPage";
-const destroyLifetimeEventName = "__DestroyLifetime";
+const mainDestroyEventName = "__DestroyLifetime";
 
 // Public demo bundle built with entry key "index" exporting { example, add, minus }.
 const bundleUrl =
@@ -82,7 +82,7 @@ function loadBundle() {
   loading = true;
   setStatus("Loading example.template.js…");
   backgroundThread.dispatchEvent({
-    type: loadBundleEventName,
+    type: mainLoadBundleEventName,
     data: { url: bundleUrl },
   });
 }
@@ -119,38 +119,35 @@ function renderPage() {
   __AppendElement(page, button);
 }
 
-function cleanup() {
-  backgroundThread.dispatchEvent({
-    type: backgroundDestroyEventName,
-    data: {},
-  });
-  backgroundThread.removeEventListener(bundleResultEventName, onBundleResult);
+function cleanupMainThread() {
+  backgroundThread.removeEventListener(mainBundleResultEventName, onBundleResult);
   if (button) {
     __RemoveEventListener(button, "tap", loadBundle, tapOptions);
   }
   engine.removeEventListener(renderPageEventName, renderPage);
-  engine.removeEventListener(destroyLifetimeEventName, cleanup);
+  mainNative.removeEventListener(mainDestroyEventName, cleanupMainThread);
   statusText = undefined;
   button = undefined;
 }
 
-backgroundThread.addEventListener(bundleResultEventName, onBundleResult);
+backgroundThread.addEventListener(mainBundleResultEventName, onBundleResult);
 engine.addEventListener(renderPageEventName, renderPage);
-engine.addEventListener(destroyLifetimeEventName, cleanup);
+mainNative.addEventListener(mainDestroyEventName, cleanupMainThread);
 </script>
 
 <script thread="background">
 const mainThread = lynx.getCoreContext();
-const loadBundleEventName = "LoadExampleBundle";
-const bundleResultEventName = "ExampleBundleResult";
-const backgroundDestroyEventName = "BackgroundDestroy";
+const backgroundNative = lynx.getNative();
+const backgroundLoadBundleEventName = "LoadExampleBundle";
+const backgroundBundleResultEventName = "ExampleBundleResult";
+const backgroundDestroyEventName = "__DestroyLifetime";
 
 let destroyed = false;
 
 function reportResult(message) {
   if (destroyed) return;
   mainThread.dispatchEvent({
-    type: bundleResultEventName,
+    type: backgroundBundleResultEventName,
     data: { message },
   });
 }
@@ -193,13 +190,19 @@ function onLoadBundle(event) {
   });
 }
 
-function cleanup() {
+function cleanupBackgroundThread() {
   destroyed = true;
-  mainThread.removeEventListener(loadBundleEventName, onLoadBundle);
-  mainThread.removeEventListener(backgroundDestroyEventName, cleanup);
+  mainThread.removeEventListener(backgroundLoadBundleEventName, onLoadBundle);
+  backgroundNative.removeEventListener(
+    backgroundDestroyEventName,
+    cleanupBackgroundThread,
+  );
 }
 
-mainThread.addEventListener(loadBundleEventName, onLoadBundle);
-mainThread.addEventListener(backgroundDestroyEventName, cleanup);
+mainThread.addEventListener(backgroundLoadBundleEventName, onLoadBundle);
+backgroundNative.addEventListener(
+  backgroundDestroyEventName,
+  cleanupBackgroundThread,
+);
 </script>
 </lynx>

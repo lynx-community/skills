@@ -40,6 +40,7 @@
 </style>
 <script thread="main">
 const engine = lynx.getEngine();
+const native = lynx.getNative();
 const page = __CreatePage("0", 0);
 const pageId = __GetElementUniqueID(page);
 const tapOptions = {};
@@ -101,12 +102,12 @@ function cleanup() {
     __RemoveEventListener(button, "tap", increment, tapOptions);
   }
   engine.removeEventListener(renderPageEventName, renderPage);
-  engine.removeEventListener(destroyLifetimeEventName, cleanup);
+  native.removeEventListener(destroyLifetimeEventName, cleanup);
   countText = undefined;
   button = undefined;
 }
 
 engine.addEventListener(renderPageEventName, renderPage);
-engine.addEventListener(destroyLifetimeEventName, cleanup);
+native.addEventListener(destroyLifetimeEventName, cleanup);
 </script>
 </lynx>
