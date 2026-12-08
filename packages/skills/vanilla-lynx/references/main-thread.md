@@ -64,10 +64,10 @@ __ReplaceElements(parent, [nextChild], __GetChildren(parent));
 | API                                                                                                                                         | Contract & Use                                                                                                                     |
 | ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `__SetID(node: ElementRef, id: string \| null)` / `__GetID(node: ElementRef)`                                                               | Set (`string` or `null`) or read a stable element id.                                                                              |
-| `__SetClasses(node: ElementRef, classes: string \| undefined)` / `__AddClass(node: ElementRef, className: string)` / `__GetClasses(node)`   | Replace all classes (`undefined` clears), append one class, or read applied class names (`string[]`).                              |
+| `__SetClasses(node: ElementRef, classes: string)` / `__AddClass(node: ElementRef, className: string)` / `__GetClasses(node)`                | Replace classes (use `""` to clear), append one class, or read class names (`string[]`).                                           |
 | `__SetInlineStyles(node: ElementRef, styles: unknown)` / `__GetInlineStyles(node: ElementRef)`                                              | Apply runtime-computed inline styles (typed as `unknown`) or read the inline style string.                                         |
 | `__SetAttribute(node: ElementRef, name: string, value: any)` / `__GetAttributeByName(node: ElementRef, name: string)`                       | Set or read a named element attribute.                                                                                             |
-| `__SetDataset(node: ElementRef, dataset: Record<string, unknown> \| undefined)` / `__AddDataset(node, key, value)` / `__GetDataset(node)`   | Replace the complete dataset record (never pass `(node, key, value)` to `__SetDataset`), add one dataset entry, or read dataset.   |
+| `__SetDataset(node: ElementRef, dataset: Record<string, unknown> \| undefined)` / `__AddDataset(node, key, value)` / `__GetDataset(node)`   | Merge by key, set one entry, or read the dataset. Neither `{}` nor `undefined` clears existing keys.                               |
 | `__AddEventListener(node: ElementRef, eventName: string, handler: ElementEventCallback \| string, options: ElementEventListenerOptions)`    | Bind a main-thread UI event. All 4 arguments are required; pass `{}` when no listener options are needed.                          |
 | `__RemoveEventListener(node: ElementRef, eventName: string, handler: ElementEventCallback \| string, options: ElementEventListenerOptions)` | Remove a node listener during replacement or teardown using the matching 4-argument tuple.                                         |
 | `__GetElementUniqueID(node: ElementRef)` / `__ElementIsEqual(left: ElementRef, right: ElementRef)`                                          | Obtain numeric `pageId` or compare opaque `ElementRef` handles.                                                                    |
@@ -240,7 +240,6 @@ Object.assign(globalThis, {
 const engine = lynx.getEngine();
 
 let currentState = {};
-let containerView;
 let valueText;
 let rendered = false;
 
@@ -275,10 +274,9 @@ function renderPage(data, globalProps) {
   currentState = data;
   applyTheme(globalProps);
 
-  containerView = __CreateView(pageId);
-  __SetInlineStyles(containerView, `color: ${data.color};`);
-
+  const containerView = __CreateView(pageId);
   valueText = __CreateText(pageId);
+  __SetInlineStyles(valueText, `color: ${data.color};`);
   __AppendElement(valueText, __CreateRawText(data.value));
   __AppendElement(containerView, valueText);
   __AppendElement(page, containerView);
@@ -302,19 +300,17 @@ Every update after the initial render mutates the existing tree on the main thre
 
 The engine dispatches `__UpdatePage` with later page-data payloads and `__UpdateGlobalProps` with later host `GlobalProps` payloads:
 
-- In `__UpdatePage`, process only the provided fields so partial updates do not reset omitted fields back to initial defaults, apply the UI mutation, and call `__FlushElementTree()`.
+- In `__UpdatePage`, merge only the provided fields for ordinary updates. When `event.data[1]?.resetPageData` is true, replace page state and restore initial defaults for omitted fields. Apply the changes to the existing nodes and flush once.
 - In `__UpdateGlobalProps`, read `const [globalProps] = event.data` rather than re-reading `lynx.__globalProps` alone (Web dispatches `event.data` without reassigning `lynx.__globalProps` in place), shallow-merge onto `currentGlobalProps` so partial host updates (for example on Web or Harmony) preserve omitted keys, apply the UI mutation, and call `__FlushElementTree()`.
 - Either handler may remain a no-op placeholder on `lynx.getEngine()` when the page intentionally does not consume that update channel, preventing Native hosts from falling back to missing `globalThis.updatePage` or `globalThis.updateGlobalProps` functions.
 
 ```javascript
-function updatePage(patch) {
-  currentState = {
-    ...currentState,
-    ...patch,
-  };
+function updatePage(data, resetPageData = false) {
+  const patch = resetPageData ? normalizeInitialData(data) : normalizePatch(data);
+  currentState = resetPageData ? patch : { ...currentState, ...patch };
 
-  if (patch.color !== undefined && containerView) {
-    __SetInlineStyles(containerView, `color: ${patch.color};`);
+  if (patch.color !== undefined && valueText) {
+    __SetInlineStyles(valueText, `color: ${patch.color};`);
   }
 
   if (patch.value !== undefined && valueText) {
@@ -330,8 +326,8 @@ function updatePage(patch) {
 
 function onUpdatePage(event) {
   if (!rendered) return;
-  const [data] = event.data;
-  updatePage(normalizePatch(data));
+  const [data, options] = event.data;
+  updatePage(data, options?.resetPageData);
 }
 
 function onUpdateGlobalProps(event) {
@@ -411,7 +407,6 @@ function cleanupEngineLifecycle() {
     cleanupEngineLifecycle,
   );
   clearAllEvents();
-  containerView = undefined;
   valueText = undefined;
 }
 
