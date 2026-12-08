@@ -1,228 +1,234 @@
-# Runtime Communication API Reference
+# Communication and Event API Reference
 
-Use this reference to choose the correct Vanilla Lynx event target and event names. Read [`main-thread.md`](main-thread.md) and [`background.md`](background.md) for complete implementations.
+Use Context APIs for messages between script runtimes and subscriptions to Engine rendering or Native lifetime events. Use Event PAPI for listeners, dispatch, and propagation on the main-thread Element tree. Both use event targets internally, but their payloads and dispatch behavior differ.
 
 ## Table of Contents
 
 - [Choose a Context](#choose-a-context)
+- [Engine and Native Events](#engine-and-native-events)
 - [Cross-Thread Events](#cross-thread-events)
 - [Thread-Local Events](#thread-local-events)
-- [Lifecycle Event Names](#lifecycle-event-names)
-- [App Event Names](#app-event-names)
+- [Timing and Registration](#timing-and-registration)
+- [Element Event PAPI](#element-event-papi)
 - [Implementation Routing](#implementation-routing)
 
 ## Choose a Context
 
-The behavior of a context getter depends on the thread that calls it:
+Identify both the calling script and the context getter:
 
-| Runtime script | Context getter          | Event behavior                                |
-| -------------- | ----------------------- | --------------------------------------------- |
-| main           | `lynx.getCoreContext()` | Main-thread local event loop                  |
-| main           | `lynx.getJSContext()`   | Cross-thread endpoint connected to background |
-| background     | `lynx.getJSContext()`   | Background-thread local event loop            |
-| background     | `lynx.getCoreContext()` | Cross-thread endpoint connected to main       |
+| Runtime script | Context getter | Use |
+| --- | --- | --- |
+| main | `lynx.getCoreContext()` | Main-thread local event loop |
+| main | `lynx.getJSContext()` | Send to and receive from background |
+| background | `lynx.getJSContext()` | Background-thread local event loop |
+| background | `lynx.getCoreContext()` | Send to and receive from main |
+| either | `lynx.getEngine()` | Listen to Engine rendering and lifecycle events |
+| either | `lynx.getNative()` | Listen for Native page destruction |
 
-Always identify a context by both its runtime script and getter. The getter name alone does not
-determine whether the context is local or cross-thread: main-thread `getCoreContext()` and
-background-thread `getJSContext()` are local only, while main-thread `getJSContext()` and
-background-thread `getCoreContext()` are the paired cross-thread endpoints.
+For script-to-script messages, the getter identifies the destination when dispatching and the source when listening. Store one context per channel and reuse it for listener registration, dispatch, and cleanup.
 
-Use `lynx.getEngine()` only for engine-defined lifecycle events. Never use it for app-defined
-thread-local or cross-thread events. For those events, store the appropriate context from the table
-and reuse that same object for `dispatchEvent`, `addEventListener`, and `removeEventListener`.
+Engine and Native are event sources: only use `addEventListener` and `removeEventListener` on their proxies. Calling `dispatchEvent` on either has no receiving Engine/Native handler. Do not use them for app-defined local or cross-thread messages.
 
-Dispatch app-defined events with the exact object shape `{ type, data }`, and read the payload from `event.data`. The `data` property is required even when there is no payload; use an empty object so the message remains JSON-compatible.
+Dispatch app messages as `{ type: "EventName", data: payload }` and read `event.data`. Supply `data` even when empty (`{}`). Keep cross-thread payloads JSON-compatible; never send functions, `ElementRef`, `ElementEventRef`, or a raw Element event containing runtime handles.
+
+## Engine and Native Events
+
+Keep these SDK-defined lifecycle names and subscribe on the matching source:
+
+| Source | Event | Responsibility |
+| --- | --- | --- |
+| `lynx.getEngine()` | `__RenderPage` | Read initial page data from `event.data[0]` and build the main-thread UI |
+| `lynx.getEngine()` | `__UpdatePage` | Apply the patch in `event.data[0]` and flush later UI mutations |
+| `lynx.getEngine()` | `__UpdateGlobalProps` | Read `event.data[0]`, merge host GlobalProps, update UI, and flush |
+| `lynx.getEngine()` | `__RemoveComponents`, `__SSRHydrate` | Framework component-removal or hydration hooks; consume only when implementing those features |
+| `lynx.getNative()` | `__DestroyLifetime` | Clean up listeners, timers, and retained state in the current script runtime |
+
+`__DestroyLifetime` comes from Native, not Engine. A script that owns cleanup work can subscribe directly to its own `lynx.getNative()` proxy; background cleanup does not need a destroy message forwarded by main. Skip the background subscription when that source has no listeners, timers, pending async work, retained state, or other resources to release.
+
+For initial host GlobalProps, read `lynx.__globalProps ?? {}` in main-thread source. Later updates use the event payload. Rendering handlers may ignore payloads they do not need. Keep no-op `__UpdatePage` / `__UpdateGlobalProps` handlers when those channels are intentionally unused, so Native hosts do not fall back to missing `globalThis.updatePage` / `globalThis.updateGlobalProps` functions. See [`main-thread.md`](main-thread.md) for rendering and partial-update handling.
 
 ## Cross-Thread Events
 
-The context endpoints are paired across threads. An event dispatched through one endpoint is received through the other endpoint:
+Pair the endpoints across scripts:
 
-| Direction         | Dispatch from sender                | Listen and clean up in receiver     |
-| ----------------- | ----------------------------------- | ----------------------------------- |
-| Main → Background | main: `lynx.getJSContext()`         | background: `lynx.getCoreContext()` |
-| Background → Main | background: `lynx.getCoreContext()` | main: `lynx.getJSContext()`         |
+| Direction | Dispatch from sender | Listen and clean up in receiver |
+| --- | --- | --- |
+| Main → background | main: `lynx.getJSContext()` | background: `lynx.getCoreContext()` |
+| Background → main | background: `lynx.getCoreContext()` | main: `lynx.getJSContext()` |
 
-The same stored cross-thread bridge in each script handles both directions—dispatching outbound messages and listening for inbound messages:
+The same stored bridge in each script handles outbound and inbound messages:
 
 ```javascript
 // Main-thread source
-const destroyLifetimeEventName = "__DestroyLifetime";
-const backgroundDestroyEventName = "BackgroundDestroy";
-const dispatchEventToBackgroundName = "DispatchEventToBackground";
-const patchFromBackgroundName = "PatchFromBackground";
+const native = lynx.getNative();
+const backgroundThread = lynx.getJSContext();
 
-const engine = lynx.getEngine();
-const backgroundThreadBridge = lynx.getJSContext();
-
-function dispatchEventToBackground(handlerName, data) {
-  backgroundThreadBridge.dispatchEvent({
-    type: dispatchEventToBackgroundName,
+function dispatchTask(handlerName, data) {
+  backgroundThread.dispatchEvent({
+    type: "DispatchEventToBackground",
     data: { handlerName, data },
   });
 }
 
-function handlePatchFromBackground(event) {
+function onPatch(event) {
   applyBackgroundPatch(event.data);
 }
 
-function handleDestroyLifetime() {
-  backgroundThreadBridge.dispatchEvent({
-    type: backgroundDestroyEventName,
-    data: {},
-  });
-  backgroundThreadBridge.removeEventListener(
-    patchFromBackgroundName,
-    handlePatchFromBackground,
-  );
-  engine.removeEventListener(destroyLifetimeEventName, handleDestroyLifetime);
+function cleanupBridge() {
+  backgroundThread.removeEventListener("PatchFromBackground", onPatch);
+  native.removeEventListener("__DestroyLifetime", cleanupBridge);
 }
 
-backgroundThreadBridge.addEventListener(
-  patchFromBackgroundName,
-  handlePatchFromBackground,
-);
-engine.addEventListener(destroyLifetimeEventName, handleDestroyLifetime);
-
-dispatchEventToBackground("computeSummary", [{ value: 1 }, { value: 2 }]);
+backgroundThread.addEventListener("PatchFromBackground", onPatch);
+native.addEventListener("__DestroyLifetime", cleanupBridge);
 ```
 
 ```javascript
 // Background-thread source
-const backgroundDestroyEventName = "BackgroundDestroy";
-const dispatchEventToBackgroundName = "DispatchEventToBackground";
-const patchFromBackgroundName = "PatchFromBackground";
+const native = lynx.getNative();
+const mainThread = lynx.getCoreContext();
 
-const mainThreadBridge = lynx.getCoreContext();
-
-function handleTaskFromMain(event) {
+function onTask(event) {
   const payload = event.data;
   if (!payload || typeof payload.handlerName !== "string") return;
   const total = runBackgroundTask(payload.handlerName, payload.data);
-  dispatchPatchToMain({ total });
-}
-
-function dispatchPatchToMain(serializablePatch) {
-  mainThreadBridge.dispatchEvent({
-    type: patchFromBackgroundName,
-    data: serializablePatch,
+  mainThread.dispatchEvent({
+    type: "PatchFromBackground",
+    data: { total },
   });
 }
 
-function handleBackgroundDestroy() {
-  mainThreadBridge.removeEventListener(
-    dispatchEventToBackgroundName,
-    handleTaskFromMain,
-  );
-  mainThreadBridge.removeEventListener(
-    backgroundDestroyEventName,
-    handleBackgroundDestroy,
-  );
+function cleanupBridge() {
+  mainThread.removeEventListener("DispatchEventToBackground", onTask);
+  native.removeEventListener("__DestroyLifetime", cleanupBridge);
 }
 
-mainThreadBridge.addEventListener(
-  dispatchEventToBackgroundName,
-  handleTaskFromMain,
-);
-mainThreadBridge.addEventListener(
-  backgroundDestroyEventName,
-  handleBackgroundDestroy,
-);
+mainThread.addEventListener("DispatchEventToBackground", onTask);
+native.addEventListener("__DestroyLifetime", cleanupBridge);
 ```
 
-- Store one cross-thread bridge per script and reuse it for both dispatching and listener
-  management: main-thread `backgroundThreadBridge` comes from `lynx.getJSContext()`, while
-  background-thread `mainThreadBridge` comes from `lynx.getCoreContext()`.
-- Pair the main script's `lynx.getJSContext()` endpoint with the background script's `lynx.getCoreContext()` endpoint.
-- Never register a long-lived or cross-thread listener with an inline callback; it cannot be removed with the same handler reference.
-- Add and remove a listener with the same event name and handler reference.
-- Bind cleanup to `__DestroyLifetime` on `lynx.getEngine()`. The main thread dispatches a separate app-defined destroy event such as `BackgroundDestroy` to the background endpoint, then removes its listeners; the background removes its listeners when that app event arrives. Do not reuse an Engine lifecycle name as the cross-thread protocol or leave `cleanup()` unregistered.
-- Keep every cross-thread payload small and serializable: use JSON-compatible primitives, arrays,
-  and plain objects, and never send functions or Element PAPI node handles.
+`runBackgroundTask` stands for app logic; `applyBackgroundPatch` applies Element PAPI mutations and calls `__FlushElementTree()` on main. Register both sides before sending work. Use stable listener references and remove each from the same context and event name. Cancel outstanding timers and guard async completions during teardown as needed.
+
+`DispatchEventToBackground`, `PatchFromBackground`, and `UpdateDataFromMainThread` are app-defined protocol names; both sides must agree on them. Reserve Engine/Native names for SDK events.
 
 ## Thread-Local Events
 
-Each thread can also close an event loop locally. Register, dispatch, and remove the listener on the same local context. These events stay in the current thread and must not be used for cross-thread communication.
-
-Do not use `lynx.getEngine()` for either local event loop. On the main thread, reuse one
-`lynx.getCoreContext()` result for all three event operations:
-
-Main-thread local event:
+Register, dispatch, and remove on the same local context:
 
 ```javascript
 // Main-thread source
 const localContext = lynx.getCoreContext();
 
-function handleLocalEvent(event) {
-  updateMainThreadState(event.data);
+function onLocalEvent(event) {
+  console.log("Main-thread state", event.data);
 }
 
-localContext.addEventListener("MainThreadLocalEvent", handleLocalEvent);
+localContext.addEventListener("MainThreadLocalEvent", onLocalEvent);
 localContext.dispatchEvent({
   type: "MainThreadLocalEvent",
   data: { value: 1 },
 });
-localContext.removeEventListener("MainThreadLocalEvent", handleLocalEvent);
+localContext.removeEventListener("MainThreadLocalEvent", onLocalEvent);
 ```
 
-Background-thread local event:
+In background source, use `lynx.getJSContext()` for the equivalent local loop. Neither local loop reaches the other script. For long-lived local listeners, retain the handler and remove it during Native teardown.
 
-On the background thread, reuse one `lynx.getJSContext()` result for all three event operations:
+## Timing and Registration
+
+- Register Engine render listeners during synchronous main-script initialization, before yielding to async work. Late registration can miss initial rendering or trigger legacy global-function fallbacks.
+- Do not rely on replay for unregistered listeners. The background runtime can queue work while it is not ready, but this is not a listener-registration cache; the main context does not provide such a cache.
+- Treat cross-thread message delivery as asynchronous. Do not read a reply immediately after `context.dispatchEvent(...)`; update dependent state in the receiving handler. Local context dispatch can execute within the current call, so do not assume all Context events are deferred.
+- Element PAPI `__DispatchEvent` runs element listeners synchronously. Propagation control must happen in that main-thread handler; a later background reply cannot stop the original event.
+
+## Element Event PAPI
+
+Use these APIs only in main-thread Fiber source. They are unavailable to background scripts and do not apply to Air/RadonDiff. Check the target SDK's event-refactor support (`enableEventHandleRefactor`) and installed `@lynx-js/type-element-api` declarations when integrating an existing build. Do not infer availability from browser Event APIs.
+
+### Six Operations
+
+| API | Contract |
+| --- | --- |
+| `__AddEventListener(node, name, handler, options)` | Register a main-thread callback, or a Native handler name with the client closure mode |
+| `__RemoveEventListener(node, name, handler, options)` | Remove the matching listener from that node |
+| `__CreateEvent(type, name, options, detail)` | Return an opaque `ElementEventRef` |
+| `__DispatchEvent(node, eventRef)` | Synchronously dispatch on the element tree; return the SDK's boolean dispatch result |
+| `__StopPropagation(eventRef)` | Stop further traversal while allowing remaining listeners on the current target |
+| `__StopImmediatePropagation(eventRef)` | Also stop remaining listeners for this event on the current target |
+
+Both listener APIs require all four arguments, including `{}` when no options are needed. Use runtime event names such as `"tap"` rather than markup attributes such as `bindtap` or `catchtap`. Retain the node, name, callback, and options for removal, including the same capture setting and closure/binding mode. Do not rely on duplicate registration or automatic removal for lifecycle cleanup.
+
+### Listener Options
+
+| Option | Default | Use |
+| --- | --- | --- |
+| `capture` | `false` | Select a capture-phase listener for ordinary callback registration |
+| `once` | `false` | Request one-shot delivery; verify target SDK support before relying on automatic removal |
+| `closure_type` | `0` (`NONE`) | Choose ordinary main-thread callbacks, compatibility bindings, or Native handlers |
+| `bind_type` | `1` (`BUBBLE`) | Select compatibility binding behavior with `CORE` / `CLIENT` closure modes |
+
+Prefer a function callback with `{}` or `{ capture: true }` for Vanilla Lynx:
+
+- `closure_type: 0` (`NONE`) registers a main-thread closure using ordinary listener options.
+- `closure_type: 2` (`CORE`) implements compatibility `bind` / `main-thread:bind` behavior; `bind_type` determines capture/catch behavior.
+- `closure_type: 3` (`CLIENT`) accepts a string handler name and routes the event to the host LogicExecutor in Embedded Mode. Use it only when that host integration exists.
+- `closure_type: 1` (`JS`) is not an implemented shortcut to a background callback. Use a main-thread function and send selected serializable data through `lynx.getJSContext()`.
+
+The compatibility `bind_type` values are `0` none, `1` bubble (`bindXXX`), `2` capture (`capture-bindXXX`), `3` capture-catch, `4` bubble-catch (`catchXXX`), and `5` global (`global-bindXXX`). These values do not change the runtime event name.
+
+Some type versions expose `passive` and a boolean `signal`; do not pass a browser `AbortSignal` or assume browser cancellation semantics. The current PAPI surface has no `preventDefault` operation, so do not interpret the dispatch result as a browser default-action contract.
+
+### Create and Control Element Events
+
+The `__CreateEvent` type values are `0` none, `1` touch, `2` keyboard, `3` wheel, `4` pointer, `5` UI, `6` mouse, `7` message, and `8` custom. Use `8` for custom element events; send cross-thread messages through the Context API instead.
+
+Supply all four creation arguments. Options include `capture`, `bubbles`, `cancelable`, and `composed`, defaulting to `false`. Enable `capture` for ancestor capture traversal and `bubbles` for ancestor bubbling; registering a capture listener alone does not enable capture traversal for a synthetic event.
+
+A callback receives an `ElementEvent` payload; touch/custom event callbacks expose the native handle as `event.ref`. Pass that handle to propagation PAPIs, not the entire payload. Keep it on the main thread.
 
 ```javascript
-// Background-thread source
-const localContext = lynx.getJSContext();
+// Main-thread source; actionArea is an existing ElementRef.
+const customEventOptions = {};
 
-function handleLocalEvent(event) {
-  updateBackgroundState(event.data);
+function onSelectionChange(event) {
+  console.log("Selection changed", event);
+  if (event.ref) {
+    __StopPropagation(event.ref);
+  }
 }
 
-localContext.addEventListener("BackgroundLocalEvent", handleLocalEvent);
-localContext.dispatchEvent({
-  type: "BackgroundLocalEvent",
-  data: { value: 1 },
-});
-localContext.removeEventListener("BackgroundLocalEvent", handleLocalEvent);
+__AddEventListener(
+  actionArea,
+  "selectionchange",
+  onSelectionChange,
+  customEventOptions,
+);
+
+const eventRef = __CreateEvent(
+  8,
+  "selectionchange",
+  { capture: true, bubbles: true },
+  { selectedId: "first" },
+);
+__DispatchEvent(actionArea, eventRef);
+
+// Remove during node replacement or Native teardown.
+__RemoveEventListener(
+  actionArea,
+  "selectionchange",
+  onSelectionChange,
+  customEventOptions,
+);
 ```
 
-In particular, `lynx.getCoreContext()` in the main script is a self-loop and does not reach the background script. Use the paired cross-thread contexts when the receiver is on the other thread.
-
-## Lifecycle Event Names
-
-The following names are engine-defined and must not be customized:
-
-| Event                 | Meaning                     | Main-thread responsibility                                                                            |
-| --------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `__RenderPage`        | Initial render payload      | Process initial page data (and `lynx.__globalProps ?? {}` when used) and create the Element PAPI tree |
-| `__UpdatePage`        | Later page-data payload     | Apply the update and call `__FlushElementTree()`                                                      |
-| `__UpdateGlobalProps` | Later `GlobalProps` payload | Read `const [globalProps] = event.data`, apply UI changes, and call `__FlushElementTree()`            |
-| `__DestroyLifetime`   | LynxView teardown           | Remove listeners and dispatch an app-defined destroy event to the background when present             |
-
-Lifecycle handlers may use the event payload when the page depends on engine-provided data, but
-they may ignore it when the implementation does not need that data. Empty `__UpdatePage` and
-`__UpdateGlobalProps` placeholders are acceptable when engine-driven page data or `GlobalProps`
-updates are intentionally unused, and prevent Native hosts from falling back to missing
-`globalThis.updatePage` or `globalThis.updateGlobalProps` functions when the host dispatches updates.
-
-## App Event Names
-
-The examples use these app-defined names. An app may rename them, but both runtime sides must use the same protocol.
-
-| Event                       | Direction         | Purpose                                                       |
-| --------------------------- | ----------------- | ------------------------------------------------------------- |
-| `UpdateDataFromMainThread`  | Main → background | Forward processed Engine render or update data                |
-| `DispatchEventToBackground` | Main → background | Request heavier app-level work from a UI event                |
-| `PatchFromBackground`       | Background → main | Return a serializable state patch for a main-thread UI update |
-| `BackgroundDestroy`         | Main → background | Ask the background script to release its listeners and state  |
-
-The main thread owns every Element PAPI mutation and UI flush. The background thread owns heavier work and sends patches instead of mutating UI.
+Use `__StopImmediatePropagation(event.ref)` when later listeners on the same target must also be suppressed. Handle propagation before dispatching any background task, and flush any later UI mutations in the main-thread handler.
 
 ## Implementation Routing
 
-| Task                                                                   | Read                                                                                 |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| Bind Element PAPI node events                                          | [`main-thread.md#bind-element-events`](main-thread.md#bind-element-events)           |
-| Handle the initial Engine render                                       | [`main-thread.md#render`](main-thread.md#render)                                     |
-| Handle later Engine page-data or `GlobalProps` updates                 | [`main-thread.md#engine-driven-update`](main-thread.md#engine-driven-update)         |
-| Handle Engine lifetime cleanup                                         | [`main-thread.md#lifecycle-cleanup`](main-thread.md#lifecycle-cleanup)               |
-| Dispatch background tasks, data, and destroy or apply returned patches | [`main-thread.md#background-driven-update`](main-thread.md#background-driven-update) |
-| Receive main-thread messages, run heavier work, and return patches     | [`background.md`](background.md)                                                     |
+| Task | Read |
+| --- | --- |
+| Track and clean up Element PAPI node listeners | [`main-thread.md#bind-element-events`](main-thread.md#bind-element-events) |
+| Handle initial Engine rendering | [`main-thread.md#render`](main-thread.md#render) |
+| Apply Engine page-data or GlobalProps updates | [`main-thread.md#engine-driven-update`](main-thread.md#engine-driven-update) |
+| Clean up on Native page destruction | [`main-thread.md#lifecycle-cleanup`](main-thread.md#lifecycle-cleanup) |
+| Send background tasks/data and apply patches | [`main-thread.md#background-driven-update`](main-thread.md#background-driven-update) |
+| Receive messages, run heavier work, and return patches | [`background.md`](background.md) |

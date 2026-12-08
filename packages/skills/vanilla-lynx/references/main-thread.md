@@ -2,7 +2,7 @@
 
 Use this reference when writing main-thread source: `<script thread="main">` for `.lynxml` or `main-thread.ts` for Rspeedy. The main-thread source owns Element PAPI tree creation, node mutation, lifecycle rendering, and UI flushes.
 
-Read [`event.md`](event.md) for `lynx.getEngine()` and event environment APIs. If the page needs a background thread, read [`background.md`](background.md).
+Read [`event.md`](event.md) for communication contexts, Engine/Native event sources, and Event PAPI options and propagation. If the page needs a background thread, read [`background.md`](background.md).
 
 ## Table of Contents
 
@@ -24,7 +24,7 @@ Read [`event.md`](event.md) for `lynx.getEngine()` and event environment APIs. I
 - Bind lightweight node events on the main thread and remove those listeners during cleanup.
 - Render initial data from `__RenderPage` (and initial host `lynx.__globalProps ?? {}` when needed).
 - Apply later engine data from `__UpdatePage` and `__UpdateGlobalProps` to the UI tree.
-- Register `__DestroyLifetime` to remove runtime and node listeners.
+- Register `__DestroyLifetime` on `lynx.getNative()` to remove runtime and node listeners.
 - Rely on the SDK default flush for initial `renderPage`; call `__FlushElementTree()` after later UI mutations.
 - For background-thread workflows, heavy business logic, timers, async requests, or native calls, read [`background.md`](background.md).
 
@@ -134,6 +134,7 @@ Element PAPI node events must always be bound and removed on the main thread. Ba
 
 Pass runtime event names such as `"tap"` to `__AddEventListener`. Markup binding
 names such as `bindtap` and `catchtap` are not Element PAPI event names.
+See [`event.md#element-event-papi`](event.md#element-event-papi) for listener options, synthetic events, and propagation control through `event.ref`.
 
 ### Main-Thread Node Events
 
@@ -221,7 +222,7 @@ bindBackgroundEvent(actionArea, "longpress", "computeSummary", [
 
 ## Render
 
-Use the engine environment returned from `lynx.getEngine()` for the initial `__RenderPage` lifecycle event. `renderPage` can rely on the SDK default flush.
+Use the engine environment returned from `lynx.getEngine()` for the initial `__RenderPage` lifecycle event. Register the listener during synchronous script initialization. `renderPage` can rely on the SDK default flush.
 
 The render and update examples below share this module-scope setup:
 
@@ -238,6 +239,7 @@ Object.assign(globalThis, {
 });
 
 const engine = lynx.getEngine();
+const native = lynx.getNative();
 
 let currentState = {};
 let valueText;
@@ -347,7 +349,7 @@ engine.addEventListener(updateGlobalPropsEventName, onUpdateGlobalProps);
 
 ### Background-Driven Update
 
-See [`event.md`](event.md) for cross-thread bridge pairing (`lynx.getJSContext()` on main ↔ `lynx.getCoreContext()` on background) and [`background.md`](background.md) for the background task/state handler. On the main thread, reuse one `lynx.getJSContext()` bridge to dispatch tasks/data, apply incoming `PatchFromBackground` updates with `__FlushElementTree()`, and forward `BackgroundDestroy` before removing listeners:
+See [`event.md`](event.md) for cross-thread bridge pairing (`lynx.getJSContext()` on main ↔ `lynx.getCoreContext()` on background) and [`background.md`](background.md) for the background task/state handler. On the main thread, reuse one `lynx.getJSContext()` bridge to dispatch tasks/data and apply incoming `PatchFromBackground` updates with `__FlushElementTree()`. Clean up each script's bridge listeners through its own Native destruction event:
 
 ```javascript
 const backgroundThread = lynx.getJSContext();
@@ -382,33 +384,32 @@ function onBackgroundPatch(event) {
 }
 
 function cleanupBackgroundBridge() {
-  backgroundThread.dispatchEvent({ type: "BackgroundDestroy", data: {} });
   backgroundThread.removeEventListener("PatchFromBackground", onBackgroundPatch);
-  engine.removeEventListener(destroyLifetimeEventName, cleanupBackgroundBridge);
+  native.removeEventListener(destroyLifetimeEventName, cleanupBackgroundBridge);
 }
 
 backgroundThread.addEventListener("PatchFromBackground", onBackgroundPatch);
-engine.addEventListener(destroyLifetimeEventName, cleanupBackgroundBridge);
+native.addEventListener(destroyLifetimeEventName, cleanupBackgroundBridge);
 ```
 
-Call `dispatchDataToBackground(processedData)` when background state needs Engine render/update or `GlobalProps` data, and keep `__DestroyLifetime` reserved for `lynx.getEngine()`.
+Call `dispatchDataToBackground(processedData)` when background state needs Engine render/update or `GlobalProps` data. Keep `__DestroyLifetime` on `lynx.getNative()`; it is not an app-defined bridge message.
 
 ## Lifecycle Cleanup
 
-The engine dispatches `__DestroyLifetime` when the LynxView is torn down. Remove the render, update, and `GlobalProps` listeners, remove Element PAPI node listeners, and release retained node references. Background-thread workflows also keep the bridge cleanup shown in [Background-Driven Update](#background-driven-update), which forwards the destroy event before removing its listener.
+Native dispatches `__DestroyLifetime` when the LynxView is torn down. Remove render, update, and `GlobalProps` listeners from `engine`, node listeners through Element PAPI, and the destroy listener from `native`. Release retained node references. A background script independently subscribes to its Native destroy event only when it owns resources that need cleanup.
 
 ```javascript
-function cleanupEngineLifecycle() {
+function cleanupLifecycle() {
   engine.removeEventListener(renderPageEventName, onRenderPage);
   engine.removeEventListener(updatePageEventName, onUpdatePage);
   engine.removeEventListener(updateGlobalPropsEventName, onUpdateGlobalProps);
-  engine.removeEventListener(
+  native.removeEventListener(
     destroyLifetimeEventName,
-    cleanupEngineLifecycle,
+    cleanupLifecycle,
   );
   clearAllEvents();
   valueText = undefined;
 }
 
-engine.addEventListener(destroyLifetimeEventName, cleanupEngineLifecycle);
+native.addEventListener(destroyLifetimeEventName, cleanupLifecycle);
 ```

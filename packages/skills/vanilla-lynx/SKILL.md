@@ -22,8 +22,8 @@ Use this skill to author Vanilla Lynx directly with Element PAPI and Lynx Runtim
 - For a complete authoring request, deliver the adapted artifact's full contents or write the requested file; never answer only with an example asset/reference path or instructions to read it. When authoring a build-free `.lynxml`, read `references/lynxml.md` and adapt the smallest matching template under `assets/examples/` (for example, `assets/examples/counter.lynxml` for a counter).
 - Keep Element PAPI tree creation, mutation, lifecycle rendering, and UI updates in the main-thread source: `<script thread="main">` for `.lynxml` or `main-thread.ts` for Rspeedy. Never call Element PAPI APIs or `__FlushElementTree()` from the background-thread source; it only sends serializable patches for the main thread to apply and flush.
 - Rely on the SDK flush for initial render; call `__FlushElementTree()` after later UI mutations.
-- Add background-thread source only for heavier business logic, async work, timers, native calls, or data processing. Keep cross-thread payloads serializable.
-- Use `lynx.getEngine()` only for engine-defined lifecycle events (`__RenderPage`, `__UpdatePage`, `__UpdateGlobalProps`, and `__DestroyLifetime`); never use it for app-defined thread-local or cross-thread events. Lifecycle handlers may ignore their event payload when the implementation does not need it, and registering empty `__UpdatePage` / `__UpdateGlobalProps` placeholders prevents unhandled Native host update callbacks. Keep stable handler references for long-lived and cross-thread listeners; remove them with the same context and event name during destroy instead of registering inline callbacks.
+- Add background-thread source only for heavier business logic, async work, timers, native calls, or data processing. Bind background `__DestroyLifetime` only when that source owns listeners, timers, pending async work, retained state, or other resources that need cleanup. Keep cross-thread payloads serializable.
+- Subscribe to rendering events (`__RenderPage`, `__UpdatePage`, `__UpdateGlobalProps`) on `lynx.getEngine()` and page destruction (`__DestroyLifetime`) on `lynx.getNative()`. These are listen-only sources; use the paired script contexts for app messages. Register initial lifecycle listeners synchronously, retain handler references, and remove listeners from their original context during Native teardown. Unused update handlers may be no-ops to prevent Native host fallback calls. See [event APIs](references/event.md) for context pairing, Event PAPI options, and propagation.
 - Keep external bundle building and loading separate and background-only. External modules must be plain TypeScript or JavaScript; never use ReactLynx, JSX, or ReactLynx transforms in them. Match the rslib entry key to the first `loadScript` argument.
 
 ## Reference Routing
@@ -36,7 +36,7 @@ than replacing them with generic guidance.
 | Author, assemble, or review a complete `.lynxml` document         | `references/lynxml.md`            |
 | Author or review a complete Rspeedy project or build workflow     | `references/rspeedy-project.md`   |
 | Build the main-thread Element PAPI tree or update UI              | `references/main-thread.md`       |
-| Choose runtime event APIs or wire lifecycle events                | `references/event.md`             |
+| Choose communication contexts, wire lifecycle events, or use Event PAPI | `references/event.md`        |
 | Implement heavier logic in the background script                 | `references/background.md`        |
 | Author or review CSS using Lynx styling and layout rules          | `references/style.md`             |
 | Build background-thread code into an external bundle with rslib   | `references/external-build.md`    |
