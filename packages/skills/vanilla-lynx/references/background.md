@@ -1,8 +1,8 @@
 # Background Thread Reference
 
-Add background-thread source when a Vanilla Lynx app needs to handle heavier work: `<script thread="background">` for `.lynxml` or `background.ts` for Rspeedy. The background thread responds to messages from the main thread, owns background state, and runs tasks such as async requests, timers, native calls, data processing, or other business logic.
+Add background-thread source when a Vanilla Lynx app needs heavier work: `<script thread="background">` for `.lynxml` or `background.ts` for Rspeedy. The background thread can own business state, async requests, timers, native calls, data processing, or other work that should stay off the UI thread.
 
-Read [`event.md`](event.md) for `lynx.getJSContext()`, `lynx.getCoreContext()`, and event environment APIs.
+Read [`event.md`](event.md) for communication contexts and the separate Engine/Native event sources.
 
 ## Role
 
@@ -12,9 +12,9 @@ Read [`event.md`](event.md) for `lynx.getJSContext()`, `lynx.getCoreContext()`, 
 - Keep background-owned app state.
 - Dispatch serializable patches back to the main-thread script so it can update and flush the UI.
 - Never call Element PAPI APIs or `__FlushElementTree()` from the background thread.
-- Clean up listeners when the destroy lifecycle arrives.
+- Subscribe to `__DestroyLifetime` on `lynx.getNative()` only when the background source owns listeners, timers, pending async work, retained state, or other resources that need cleanup.
 
-Simple UI updates do not need a background thread; keep them in the main-thread source.
+Simple UI updates do not need a background thread; keep them in the main-thread source. Do not add an otherwise empty background block solely to bind `__DestroyLifetime`.
 
 ## Listen for Messages dispatched from Main Thread
 
@@ -22,7 +22,7 @@ Call `setupBackground()` once at module startup. Use `const mainThread = lynx.ge
 
 ```javascript
 const mainThread = lynx.getCoreContext();
-const backgroundDestroyEventName = "BackgroundDestroy";
+const native = lynx.getNative();
 const backgroundListeners = [];
 
 function addBackgroundListener(name, handler) {
@@ -35,6 +35,11 @@ function clearBackgroundListeners() {
   for (const { name, handler } of currentListeners) {
     mainThread.removeEventListener(name, handler);
   }
+}
+
+function onDestroyLifetime() {
+  clearBackgroundListeners();
+  native.removeEventListener("__DestroyLifetime", onDestroyLifetime);
 }
 
 function setupBackground() {
@@ -51,11 +56,11 @@ function setupBackground() {
     handleBackgroundTask(payload.handlerName, payload.data);
   });
 
-  addBackgroundListener(backgroundDestroyEventName, () => {
-    clearBackgroundListeners();
-  });
+  native.addEventListener("__DestroyLifetime", onDestroyLifetime);
 }
 ```
+
+Cancel any outstanding timers and guard async completions in the same teardown path. Native sends the destroy event directly to this runtime; cleanup need not wait for a message from the main script.
 
 ## Dispatch Patches to the Main Thread
 

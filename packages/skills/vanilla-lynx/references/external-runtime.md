@@ -6,8 +6,8 @@ Load a bundle built by [`external-build.md`](external-build.md) from background-
 
 ```js
 const mainThread = lynx.getCoreContext();
+const native = lynx.getNative();
 const BUNDLE_URL = 'https://example.com/utils.lynx.bundle';
-const backgroundDestroyEventName = 'BackgroundDestroy';
 
 let externalRuntimeDestroyed = false;
 
@@ -35,14 +35,14 @@ function loadUtils(onLoaded) {
 
 function cleanupExternalRuntime() {
   externalRuntimeDestroyed = true;
-  mainThread.removeEventListener(
-    backgroundDestroyEventName,
+  native.removeEventListener(
+    '__DestroyLifetime',
     cleanupExternalRuntime,
   );
 }
 
-mainThread.addEventListener(
-  backgroundDestroyEventName,
+native.addEventListener(
+  '__DestroyLifetime',
   cleanupExternalRuntime,
 );
 ```
@@ -69,7 +69,7 @@ Receive that result through the paired main-thread bridge. Keep Element PAPI mut
 on the main thread:
 
 ```js
-const engine = lynx.getEngine();
+const native = lynx.getNative();
 const backgroundThread = lynx.getJSContext();
 
 function onExternalResult(event) {
@@ -85,16 +85,12 @@ function onExternalResult(event) {
 }
 
 function cleanupExternalResult() {
-  backgroundThread.dispatchEvent({
-    type: 'BackgroundDestroy',
-    data: {},
-  });
   backgroundThread.removeEventListener('ExternalResult', onExternalResult);
-  engine.removeEventListener('__DestroyLifetime', cleanupExternalResult);
+  native.removeEventListener('__DestroyLifetime', cleanupExternalResult);
 }
 
 backgroundThread.addEventListener('ExternalResult', onExternalResult);
-engine.addEventListener('__DestroyLifetime', cleanupExternalResult);
+native.addEventListener('__DestroyLifetime', cleanupExternalResult);
 ```
 
 `resultText` is an existing main-thread Element PAPI text node. Never send that node, a function, or

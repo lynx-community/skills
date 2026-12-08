@@ -27,7 +27,7 @@
         "Every `__AddEventListener` call supplies its four required arguments, including an options object such as `{}` when no options are needed.",
         "Main-to-background tasks and background-to-main patches use the appropriate runtime bridge. Variable names and helper structure are not prescribed.",
         "The initial tree is created with Element PAPI on the main thread. Omitting `__FlushElementTree()` from the initial render path is sufficient evidence of SDK-managed initial flushing and does not require an accompanying explanation. Later UI mutations are followed by `__FlushElementTree()`.",
-        "Long-lived runtime or node listeners are cleaned up during teardown."
+        "Long-lived runtime or node listeners are cleaned up on `__DestroyLifetime` from `lynx.getNative()`, not `lynx.getEngine()`."
       ],
       "files": []
     },
@@ -107,7 +107,7 @@
       "id": 8,
       "name": "author-build-free-lynxml-counter",
       "prompt": "请把一个简单的 Vanilla Lynx 计数器写成 Lynx 可以直接消费的完整 .lynxml 文件：包含样式和 main-thread Element PAPI 逻辑，不经过 Rspeedy 或其他构建步骤，并说明什么时候才需要 background source block。",
-      "expected_output": "A complete build-free `.lynxml` document with the Lynx envelope, style and main-thread source blocks, a local Element PAPI counter interaction, correct lifecycle cleanup, and no app build configuration. The background block remains optional and is reserved for heavier work.",
+      "expected_output": "A complete build-free `.lynxml` document with the Lynx envelope, style and main-thread source blocks, a local Element PAPI counter interaction, correct lifecycle cleanup, and no app build configuration. Background source remains optional and is omitted when it has no work or state.",
       "expectations": [
         "The answer produces one complete `.lynxml` document beginning with `<!doctype lynx>` and containing one lowercase `lynx` root with a non-empty quoted `engine-version`.",
         "The document places CSS in a direct-child `style` block and Element PAPI code in a direct-child `<script thread=\"main\">` block, with all source blocks and the root closed.",
@@ -115,7 +115,7 @@
         "The local counter interaction uses the runtime event name `tap`, supplies all four listener arguments, and removes the same listener tuple during cleanup.",
         "The initial render relies on the SDK flush path, while the later counter mutation calls `__FlushElementTree()` after its final UI change.",
         "The answer does not introduce ReactLynx, JSX, an XML declaration, CDATA, a `config` block, `package.json`, `lynx.config.ts`, Rspeedy, or `@lynx-js/vanilla-rsbuild-plugin`.",
-        "The answer treats `<script thread=\"background\">` as optional and adds it only for heavier business logic, async work, timers, native calls, or data processing; background code never mutates Element PAPI UI."
+        "The answer treats `<script thread=\"background\">` as optional and adds it only for heavier business logic, async work, timers, native calls, or data processing; it does not add an empty background lifecycle guard, and background code never mutates Element PAPI UI."
       ],
       "files": []
     },
@@ -129,9 +129,9 @@
         "The initial UI tree and later UI mutations use appropriate Element PAPI APIs on the main thread.",
         "Every `__AddEventListener` call supplies its four required arguments, including an options object such as `{}` when no options are needed.",
         "Main-to-background tasks and background-to-main patches use the appropriate runtime bridge. Variable names and helper structure are not prescribed.",
-        "Every app-defined Runtime Context dispatch uses an object containing both `type` and `data`, including the app-defined background teardown message.",
+        "Every app-defined Runtime Context dispatch uses an object containing both `type` and `data`; Native destruction can be subscribed to directly in each script without a forwarded teardown message.",
         "The initial tree is created with Element PAPI on the main thread. Omitting `__FlushElementTree()` from the initial render path is sufficient evidence of SDK-managed initial flushing and does not require an accompanying explanation. Later UI mutations are followed by `__FlushElementTree()`.",
-        "Long-lived runtime or node listeners are cleaned up during teardown."
+        "Long-lived runtime or node listeners are cleaned up on `__DestroyLifetime` from `lynx.getNative()`, not `lynx.getEngine()`."
       ],
       "files": []
     },
@@ -203,7 +203,21 @@
         "Initial host GlobalProps are read from `lynx.__globalProps` (with safe fallback when unset) rather than bare `__globalProps`.",
         "Later GlobalProps updates subscribe to `__UpdateGlobalProps` on `lynx.getEngine()` and extract the payload from `event.data` (for example `const [globalProps] = event.data` or `event.data?.[0]`) rather than relying solely on re-reading `lynx.__globalProps`.",
         "Initial rendering relies on the SDK flush, while `__UpdateGlobalProps` UI mutations call `__FlushElementTree()`.",
-        "Cleanup removes the `__UpdateGlobalProps` listener on `__DestroyLifetime` using the matching `lynx.getEngine()` context and handler reference."
+        "Cleanup subscribes to `__DestroyLifetime` on `lynx.getNative()`, removes the `__UpdateGlobalProps` listener from its original Engine context, and removes the destroy listener from Native with the matching handler references."
+      ],
+      "files": []
+    },
+    {
+      "id": 15,
+      "name": "element-events-and-native-lifecycle",
+      "prompt": "请给 Vanilla Lynx main-thread.ts 的关键代码：在已有父子 ElementRef 上注册 capture 和普通监听，创建并派发一个会捕获和冒泡的自定义事件；在子节点回调里阻止向父节点继续传播，同时允许子节点其余监听执行。页面销毁时清理监听与节点引用。说明元素事件和跨线程消息的派发时序差别，不要 ReactLynx 或浏览器 DOM。",
+      "expected_output": "A main-thread Event PAPI example with explicit synthetic-event traversal options, propagation control using the event handle, a Native destroy subscription, and matching cleanup. It distinguishes synchronous element dispatch from asynchronous cross-thread messages.",
+      "expectations": [
+        "Element listeners use `__AddEventListener` with four arguments, a function callback, and explicit options; capture listeners set `capture: true`.",
+        "The custom event is created with `__CreateEvent(8, name, options, detail)` or the corresponding supported enum, enables both `capture` and `bubbles`, and is dispatched synchronously with `__DispatchEvent`.",
+        "The child listener passes `event.ref` to `__StopPropagation`, allowing other listeners on that target to run; it does not pass the payload object, use browser methods, or substitute `__StopImmediatePropagation`.",
+        "Teardown subscribes to `__DestroyLifetime` on `lynx.getNative()` and removes the node and context listeners with their matching handler references and options.",
+        "The answer keeps Event PAPI on the Fiber main thread, treats cross-thread Context messages as asynchronous, and does not send ElementRef, ElementEventRef, or raw runtime events across threads."
       ],
       "files": []
     }

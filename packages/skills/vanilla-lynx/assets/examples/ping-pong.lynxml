@@ -30,15 +30,15 @@
 </style>
 <script thread="main">
 const engine = lynx.getEngine();
+const mainNative = lynx.getNative();
 const backgroundThread = lynx.getJSContext();
 const page = __CreatePage("0", 0);
 const pageId = __GetElementUniqueID(page);
 const tapOptions = {};
-const pingBackgroundEventName = "PingBackground";
-const pongMainEventName = "PongMain";
-const backgroundDestroyEventName = "BackgroundDestroy";
+const mainPingEventName = "PingBackground";
+const mainPongEventName = "PongMain";
 const renderPageEventName = "__RenderPage";
-const destroyLifetimeEventName = "__DestroyLifetime";
+const mainDestroyEventName = "__DestroyLifetime";
 
 let sequence = 0;
 let statusText;
@@ -63,7 +63,7 @@ function sendPing() {
   );
   __FlushElementTree();
   backgroundThread.dispatchEvent({
-    type: pingBackgroundEventName,
+    type: mainPingEventName,
     data: { sequence },
   });
 }
@@ -99,30 +99,27 @@ function renderPage() {
   __AppendElement(page, button);
 }
 
-function cleanup() {
-  backgroundThread.dispatchEvent({
-    type: backgroundDestroyEventName,
-    data: {},
-  });
-  backgroundThread.removeEventListener(pongMainEventName, onPong);
+function cleanupMainThread() {
+  backgroundThread.removeEventListener(mainPongEventName, onPong);
   if (button) {
     __RemoveEventListener(button, "tap", sendPing, tapOptions);
   }
   engine.removeEventListener(renderPageEventName, renderPage);
-  engine.removeEventListener(destroyLifetimeEventName, cleanup);
+  mainNative.removeEventListener(mainDestroyEventName, cleanupMainThread);
   statusText = undefined;
   button = undefined;
 }
 
-backgroundThread.addEventListener(pongMainEventName, onPong);
+backgroundThread.addEventListener(mainPongEventName, onPong);
 engine.addEventListener(renderPageEventName, renderPage);
-engine.addEventListener(destroyLifetimeEventName, cleanup);
+mainNative.addEventListener(mainDestroyEventName, cleanupMainThread);
 </script>
 <script thread="background">
 const mainThread = lynx.getCoreContext();
-const pingBackgroundEventName = "PingBackground";
-const pongMainEventName = "PongMain";
-const backgroundDestroyEventName = "BackgroundDestroy";
+const backgroundNative = lynx.getNative();
+const backgroundPingEventName = "PingBackground";
+const backgroundPongEventName = "PongMain";
+const backgroundDestroyEventName = "__DestroyLifetime";
 
 let pongTimer;
 
@@ -135,22 +132,28 @@ function onPing(event) {
   pongTimer = setTimeout(() => {
     pongTimer = undefined;
     mainThread.dispatchEvent({
-      type: pongMainEventName,
+      type: backgroundPongEventName,
       data: { sequence },
     });
   }, 100);
 }
 
-function cleanup() {
-  mainThread.removeEventListener(pingBackgroundEventName, onPing);
-  mainThread.removeEventListener(backgroundDestroyEventName, cleanup);
+function cleanupBackgroundThread() {
+  mainThread.removeEventListener(backgroundPingEventName, onPing);
+  backgroundNative.removeEventListener(
+    backgroundDestroyEventName,
+    cleanupBackgroundThread,
+  );
   if (pongTimer !== undefined) {
     clearTimeout(pongTimer);
     pongTimer = undefined;
   }
 }
 
-mainThread.addEventListener(pingBackgroundEventName, onPing);
-mainThread.addEventListener(backgroundDestroyEventName, cleanup);
+mainThread.addEventListener(backgroundPingEventName, onPing);
+backgroundNative.addEventListener(
+  backgroundDestroyEventName,
+  cleanupBackgroundThread,
+);
 </script>
 </lynx>
