@@ -78,7 +78,77 @@ test('validates .lynxml document envelopes, block order, and closing tags', () =
     issues: [],
   });
 
+  const validWithConfig = [
+    '<!doctype lynx>',
+    '<lynx engine-version="4.0" config=\'{"enableAsyncRequestImage": true, "asyncRedirect": true}\'>',
+    '<script thread="main">void 0;</script>',
+    '</lynx>',
+  ].join('\n');
+  assert.deepEqual(checkLynxmlSource(validWithConfig), {
+    ok: true,
+    issues: [],
+  });
+
+  const validWithConfigFirst = [
+    '<!doctype lynx>',
+    '<lynx config=\'{"note": "> /"}\' engine-version="4.2">',
+    '<script thread="main">void 0;</script>',
+    '</lynx>',
+  ].join('\n');
+  assert.deepEqual(checkLynxmlSource(validWithConfigFirst), {
+    ok: true,
+    issues: [],
+  });
+
   const invalidCases = [
+    {
+      name: 'malformed root config JSON',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" config=\'{\'><script thread="main">void 0;</script></lynx>',
+      pattern: /`config` attribute must be a valid JSON object/,
+    },
+    {
+      name: 'non-object root config JSON array',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" config=\'[]\'><script thread="main">void 0;</script></lynx>',
+      pattern: /`config` attribute must be a valid JSON object/,
+    },
+    {
+      name: 'non-object root config JSON null',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" config=\'null\'><script thread="main">void 0;</script></lynx>',
+      pattern: /`config` attribute must be a valid JSON object/,
+    },
+    {
+      name: 'unsupported root attribute',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" mode="strict"><script thread="main">void 0;</script></lynx>',
+      pattern: /Unsupported `<lynx>` attribute `mode`/,
+    },
+    {
+      name: 'duplicate root config attribute',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" config=\'{}\' config=\'{}\'><script thread="main">void 0;</script></lynx>',
+      pattern: /Duplicate `config` attribute/,
+    },
+    {
+      name: 'duplicate root engine-version attribute',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0" engine-version="4.2"><script thread="main">void 0;</script></lynx>',
+      pattern: /Duplicate `engine-version` attribute/,
+    },
+    {
+      name: 'missing whitespace between root attributes',
+      source:
+        '<!doctype lynx>\n<lynx engine-version="4.0"config=\'{}\'><script thread="main">void 0;</script></lynx>',
+      pattern: /`<lynx>` attributes must be quoted/,
+    },
+    {
+      name: 'missing engine-version with config only',
+      source:
+        '<!doctype lynx>\n<lynx config=\'{}\'><script thread="main">void 0;</script></lynx>',
+      pattern: /engine-version/,
+    },
     {
       name: 'XML declaration',
       source:

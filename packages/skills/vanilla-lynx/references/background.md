@@ -66,7 +66,7 @@ Cancel any outstanding timers and guard async completions in the same teardown p
 
 Reuse the same module-level `mainThread` returned by `lynx.getCoreContext()` to dispatch background changes to the main thread. The main thread listens for the corresponding `PatchFromBackground` event through `backgroundThread`, returned by `lynx.getJSContext()`.
 
-Keep background data private to the background runtime. When it changes, compare top-level entries by reference (`value !== lastSyncedData[key]`) and dispatch only changed keys in a `PatchFromBackground` event. Replace changed top-level values via `setData(...)` instead of mutating nested objects or arrays in place. The background thread must not call Element PAPI APIs or `__FlushElementTree()`; the main thread receives the patch, owns the actual UI mutation, and flushes the update.
+Keep background data private to the background runtime. When it changes, compare top-level entries by reference (`value !== lastSyncedData[key]`) and dispatch only changed keys in a `PatchFromBackground` event. Prefer flat, narrow patch keys over whole-page state blobs: replacing a large nested object or array on every minor update defeats reference equality and pushes unnecessary work to the main thread. Replace changed top-level values via `setData(...)` instead of mutating nested objects or arrays in place. The background thread must not call Element PAPI APIs or `__FlushElementTree()`; the main thread receives the patch, owns the actual UI mutation, and flushes the update.
 
 ```javascript
 const data = {};
@@ -138,6 +138,7 @@ function handleBackgroundTask(handlerName, taskData) {
 
 ## Data Guardrails
 
+- Start critical first-screen data fetches before non-essential startup work (analytics, secondary prefetches, or non-first-screen external bundles).
 - Do not store Element PAPI node references in background data.
-- Do not echo first-screen data back to main thread unless the app intentionally needs a second update.
-- Keep dispatched messages serializable and small; send render data, not functions or node handles.
+- Do not echo first-screen data back to main thread or dispatch duplicate pre-first-paint state patches unless a second render is intentional.
+- Keep dispatched messages serializable and small; send targeted render patches rather than full-page snapshots, functions, or node handles.
