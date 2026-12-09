@@ -517,15 +517,18 @@ export class ReactLynxController {
     extract: (envelope: PreactEnvelope) => T | undefined,
     signal: AbortSignal,
   ): Promise<{ value: T | undefined; result: ReactLynxSessionResult }> {
+    const postRootOrderIdleMs = 80;
     for (let attempt = 0;; attempt += 1) {
       let value: T | undefined;
+      let sawRootOrder = false;
       const result = await runReactLynxSession({
         connector,
         clientId: target.clientId,
         sessionId: target.sessionId,
+        sendInit: attempt === 0,
         outbound: [...outbound, buildReactLynxPageHookFrame("root-order-page")],
-        awaitEnvelope: true,
-        idleMs: 1_000,
+        awaitEnvelope: () => !sawRootOrder,
+        idleMs: () => (sawRootOrder ? postRootOrderIdleMs : 1_000),
         maxMs: 5_000,
         signal,
         onEnvelope: (envelope: PreactEnvelope) => {
@@ -534,13 +537,19 @@ export class ReactLynxController {
             value = matched;
             return "stop";
           }
-          return envelope.type === "root-order" ? "stop" : "continue";
+          if (envelope.type === "root-order") {
+            // `root-order` is synchronous on JSContext, while `highlight` and
+            // `element-picked` cross the async Lepus/UI bridge and can arrive
+            // shortly after `root-order` on the same stream.
+            sawRootOrder = true;
+          }
+          return "continue";
         },
       });
       if (value !== undefined || attempt > 0 || !result.envelopeTypes.has("root-order")) {
         return { value, result };
       }
-      await delay(75, undefined, { signal });
+      await delay(50, undefined, { signal });
     }
   }
 
