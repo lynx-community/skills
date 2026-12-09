@@ -88,9 +88,9 @@ export interface RunReactLynxSessionOptions {
   sendInit?: boolean;
   onEnvelope?: (envelope: PreactEnvelope) => ReactLynxEnvelopeAction;
   afterSnapshot?: (state: RendererState) => [type: string, data?: unknown] | null;
-  awaitEnvelope?: boolean;
+  awaitEnvelope?: boolean | (() => boolean);
   snapshotIdleMs?: number;
-  idleMs?: number;
+  idleMs?: number | (() => number);
   maxMs?: number;
   signal?: AbortSignal;
 }
@@ -234,7 +234,7 @@ export async function runReactLynxSession(
     maxMs = DEFAULT_REACTLYNX_MAX_MS,
     signal,
   } = options;
-  const initialTreeIdleMs = options.idleMs ?? INITIAL_TREE_IDLE_MS;
+  const initialTreeIdleMs = typeof options.idleMs === "number" ? options.idleMs : INITIAL_TREE_IDLE_MS;
 
   let stopRequested = false;
   let cancelInput: () => void = () => {};
@@ -328,7 +328,7 @@ export async function runReactLynxSession(
         idleMs: () => {
           if (snapshotPending) return snapshotIdleMs;
           if (framesSeen === 0 && wantsTree) return initialTreeIdleMs;
-          return idleMs;
+          return typeof idleMs === "function" ? idleMs() : idleMs;
         },
         maxMs,
         onIdle: () => {
@@ -343,7 +343,9 @@ export async function runReactLynxSession(
           ) {
             return true;
           }
-          if (!snapshotPending || !afterSnapshot) return awaitEnvelope;
+          if (!snapshotPending || !afterSnapshot) {
+            return typeof awaitEnvelope === "function" ? awaitEnvelope() : awaitEnvelope;
+          }
           snapshotPending = false;
           assertInputWritable();
           const followUp = afterSnapshot(state);
