@@ -30,6 +30,7 @@ Use the engine version requested by the user or required by the target environme
 - Write closing tags without internal whitespace (`</style>`, `</script>`, `</lynx>`) for Web preview compatibility, and do not place a literal `</script>` or `</style>` closing tag (including optional whitespace before `>`, such as `</script >`, which native LynxML treats as a closing tag) inside the matching source block, even inside a string or comment.
 - Do not put UI markup or other top-level elements inside the root. Element PAPI in the main-thread script creates the rendered tree.
 - Do not add an XML declaration or a `<config>` block.
+- Keep `.lynxml` source lean because the engine parses it on-device at load time: do not inline large Base64 fonts or images into `<style>` or `<script>`.
 
 ## Assemble the Artifact
 
@@ -71,7 +72,7 @@ Dynamic evaluation, computed property lookups, handler wiring, and runtime contr
 - The document closes every source block and ends with `</lynx>`.
 - Main and optional background JavaScript are syntactically complete and reference only globals supported on that thread.
 - Every lifecycle and node-event handler referenced by name is declared on the expected thread.
-- Later UI mutation paths call `__FlushElementTree()` after their final mutation.
+- Later UI mutation paths reuse existing nodes for incremental updates and call `__FlushElementTree()` once after their final mutation.
 - No source block contains the literal closing sequence for its own tag.
 
 ## Examples

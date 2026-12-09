@@ -55,6 +55,7 @@ const bundleUrl =
   "https://lf3-static.bytednsdoc.com/obj/eden-cn/hkhkeh7nupqbo/rspeedy/example.template.js";
 
 let statusText;
+let statusRawText;
 let button;
 let loading = false;
 let rendered = false;
@@ -68,12 +69,8 @@ Object.assign(globalThis, {
 });
 
 function setStatus(message) {
-  if (!statusText) return;
-  __ReplaceElements(
-    statusText,
-    [__CreateRawText(message)],
-    __GetChildren(statusText),
-  );
+  if (!statusRawText) return;
+  __SetAttribute(statusRawText, "text", message);
   __FlushElementTree();
 }
 
@@ -105,7 +102,8 @@ function renderPage() {
 
   statusText = __CreateText(pageId);
   __SetClasses(statusText, "status");
-  __AppendElement(statusText, __CreateRawText("Tap to load the index section"));
+  statusRawText = __CreateRawText("Tap to load the index section");
+  __AppendElement(statusText, statusRawText);
   __AppendElement(page, statusText);
 
   button = __CreateView(pageId);
@@ -127,6 +125,7 @@ function cleanupMainThread() {
   engine.removeEventListener(renderPageEventName, renderPage);
   mainNative.removeEventListener(mainDestroyEventName, cleanupMainThread);
   statusText = undefined;
+  statusRawText = undefined;
   button = undefined;
 }
 

@@ -7493,6 +7493,36 @@ function findRawTextEndTag(source, startOffset, tagName) {
     }
     return null;
 }
+function parseQuotedAttributes(attributes) {
+    const parsed = [];
+    let cursor = 0;
+    while(cursor < attributes.length){
+        while(cursor < attributes.length && isASCIIWhitespace(attributes[cursor]))cursor += 1;
+        if (cursor >= attributes.length) break;
+        const nameStart = cursor;
+        if (!isASCIIAlpha(attributes[cursor])) return null;
+        while(cursor < attributes.length && isLynxmlNameChar(attributes[cursor]))cursor += 1;
+        const name = attributes.slice(nameStart, cursor);
+        while(cursor < attributes.length && isASCIIWhitespace(attributes[cursor]))cursor += 1;
+        if (cursor >= attributes.length || '=' !== attributes[cursor]) return null;
+        cursor += 1;
+        while(cursor < attributes.length && isASCIIWhitespace(attributes[cursor]))cursor += 1;
+        if (cursor >= attributes.length) return null;
+        const quote = attributes[cursor];
+        if ('"' !== quote && "'" !== quote) return null;
+        const valueStart = cursor + 1;
+        const closingQuote = attributes.indexOf(quote, valueStart);
+        if (-1 === closingQuote) return null;
+        const afterQuote = closingQuote + 1;
+        if (afterQuote < attributes.length && !isASCIIWhitespace(attributes[afterQuote])) return null;
+        parsed.push({
+            name,
+            value: attributes.slice(valueStart, closingQuote)
+        });
+        cursor = afterQuote;
+    }
+    return parsed;
+}
 function isQuotedAttribute(attributes, attributeName, expectedValue) {
     if (0 === attributes.length || !attributes.startsWith(attributeName)) return false;
     let rest = trimASCIIWhitespace(attributes.slice(attributeName.length));
@@ -7565,7 +7595,29 @@ function parseEnvelope(source, lineStarts, issues) {
     const rootNameEnd = findASCIIWhitespace(rootTagBody);
     const rootAttrs = -1 === rootNameEnd ? '' : trimASCIIWhitespace(rootTagBody.slice(rootNameEnd));
     if (rootAttrs.endsWith('/')) return addEnvelopeError(position, 'Self-closing tags (`/>`) are not supported in `.lynxml`.');
-    if (!isQuotedAttribute(rootAttrs, 'engine-version')) return addEnvelopeError(position, '`<lynx>` requires exactly one non-empty quoted `engine-version` attribute.');
+    const parsedRootAttrs = parseQuotedAttributes(rootAttrs);
+    if (null === parsedRootAttrs) return addEnvelopeError(position, '`<lynx>` attributes must be quoted `name="value"` or `name=\'value\'` pairs; supported attributes are required `engine-version` and optional `config`.');
+    let engineVersion;
+    let configAttr;
+    for (const attr of parsedRootAttrs)if ('engine-version' === attr.name) {
+        if (void 0 !== engineVersion) return addEnvelopeError(position, 'Duplicate `engine-version` attribute on `<lynx>`.');
+        if (0 === trimASCIIWhitespace(attr.value).length) return addEnvelopeError(position, '`<lynx>` requires a non-empty quoted `engine-version` attribute.');
+        engineVersion = attr.value;
+    } else {
+        if ('config' !== attr.name) return addEnvelopeError(position, `Unsupported \`<lynx>\` attribute \`${attr.name}\`; supported attributes are required \`engine-version\` and optional \`config\`.`);
+        if (void 0 !== configAttr) return addEnvelopeError(position, 'Duplicate `config` attribute on `<lynx>`.');
+        configAttr = attr.value;
+    }
+    if (void 0 === engineVersion) return addEnvelopeError(position, '`<lynx>` requires a non-empty quoted `engine-version` attribute.');
+    if (void 0 !== configAttr) {
+        let parsedConfig;
+        try {
+            parsedConfig = JSON.parse(configAttr);
+        } catch  {
+            return addEnvelopeError(position, '`<lynx>` `config` attribute must be a valid JSON object.', "Pass a quoted JSON object string, for example `config='{}'`.");
+        }
+        if ('object' != typeof parsedConfig || null === parsedConfig || Array.isArray(parsedConfig)) return addEnvelopeError(position, '`<lynx>` `config` attribute must be a valid JSON object.', "Pass a quoted JSON object string, for example `config='{}'`.");
+    }
     position = rootOpenEnd + 1;
     let style;
     let mainScript;
@@ -8098,7 +8150,7 @@ function checkLynxmlSource(source) {
     };
 }
 function formatUsage() {
-    return 'Usage: node check-lynxml.mjs [--json] <file.lynxml|-> [...]\n\nStatically validates build-free Lynx XML (.lynxml) artifacts:\n  - Document envelope (`<!doctype lynx>`, `<lynx engine-version="...">`, canonical block order)\n  - JavaScript syntax in `<script thread="main">` and `<script thread="background">`\n  - Thread-specific Lynx global allowlists and forbidden APIs';
+    return 'Usage: node check-lynxml.mjs [--json] <file.lynxml|-> [...]\n\nStatically validates build-free Lynx XML (.lynxml) artifacts:\n  - Document envelope (`<!doctype lynx>`, `<lynx engine-version="..." [config=\'...\']>`, canonical block order)\n  - JavaScript syntax in `<script thread="main">` and `<script thread="background">`\n  - Thread-specific Lynx global allowlists and forbidden APIs';
 }
 function runCli(argv) {
     let jsonOutput = false;
