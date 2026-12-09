@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.4
+
+### Patch Changes
+
+- Support dynamic ADB server socket endpoints in daemon mode so `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` work without `--no-daemon`.
+
 ## 0.16.3
 
 ### Patch Changes
