@@ -2,16 +2,6 @@
 
 Use Context APIs for messages between script runtimes and subscriptions to Engine rendering or Native lifetime events. Use Event PAPI for listeners, dispatch, and propagation on the main-thread Element tree. Both use event targets internally, but their payloads and dispatch behavior differ.
 
-## Table of Contents
-
-- [Choose a Context](#choose-a-context)
-- [Engine and Native Events](#engine-and-native-events)
-- [Cross-Thread Events](#cross-thread-events)
-- [Thread-Local Events](#thread-local-events)
-- [Timing and Registration](#timing-and-registration)
-- [Element Event PAPI](#element-event-papi)
-- [Implementation Routing](#implementation-routing)
-
 ## Choose a Context
 
 Identify both the calling script and the context getter:

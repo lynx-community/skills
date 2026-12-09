@@ -18,6 +18,7 @@ Use this reference when writing or reviewing Vanilla Lynx styles, either a `.lyn
 - Do not use `@media`, `@supports`, `@layer`, `@keyframes`, CSS variables, vendor-prefixed properties, or invented properties.
 - Do not use `z-index`.
 - Choose `display: linear` or `display: flex` explicitly. With flex, set `flex-direction: column` for a vertical stack or `flex-direction: row` for a horizontal row. Inline flow is unavailable.
+- Flex items default to `flex-shrink: 1`. Set `flex-shrink: 0` explicitly on fixed-size icons, badges, or buttons inside flex containers so they are not compressed.
 - Treat the default box model as `border-box`; set `box-sizing` explicitly when exact parity matters.
 - The default `position` is `relative`. Do not use `position: static`.
 - Set `white-space: normal` to allow wrapping or `white-space: nowrap` to keep text on one line.

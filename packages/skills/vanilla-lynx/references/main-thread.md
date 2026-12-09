@@ -4,19 +4,6 @@ Use this reference when writing main-thread source: `<script thread="main">` for
 
 Read [`event.md`](event.md) for communication contexts, Engine/Native event sources, and Event PAPI options and propagation. If the page needs a background thread, read [`background.md`](background.md).
 
-## Table of Contents
-
-- [Responsibilities](#responsibilities)
-- [System Metadata](#system-metadata)
-- [Element PAPI Surface](#element-papi-surface)
-- [Build the Tree](#build-the-tree)
-- [Bind Element Events](#bind-element-events)
-- [Render](#render)
-- [Update](#update)
-  - [Engine-Driven Update](#engine-driven-update)
-  - [Background-Driven Update](#background-driven-update)
-- [Lifecycle Cleanup](#lifecycle-cleanup)
-
 ## Responsibilities
 
 - Create the page root and child nodes with Element PAPI APIs.
@@ -48,7 +35,7 @@ Create the page root with the fixed call `__CreatePage("0", 0)`. Obtain `pageId`
 | -------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `__CreatePage("0", 0)`                                                                                                                       | Always pass literal `"0"` and `0` to create the page root.                                                     |
 | `__CreateScrollView(pageId)` / `__CreateView(pageId)` / `__CreateImage(pageId)` / `__CreateText(pageId)`                                     | Create scrollable, container, image, or text nodes owned by `pageId`.                                          |
-| `__CreateRawText(text: string)`                                                                                                              | Create an immutable text leaf to append directly under a Text node.                                            |
+| `__CreateRawText(text: string)`                                                                                                              | Create a text leaf to append directly under a Text node.                                                       |
 | `__AppendElement(parent: ElementRef, child: ElementRef)`                                                                                     | Attach `child` under `parent` (use for initial children when `parent` is empty).                               |
 | `__ReplaceElements(parent: ElementRef, inserted: ElementRef \| ElementRef[] \| undefined, removed: ElementRef \| ElementRef[] \| undefined)` | Replace `removed` children under `parent` with `inserted` (each accepts a single node, array, or `undefined`). |
 | `__GetChildren(parent: ElementRef)`                                                                                                          | Read direct children before subtree replacement or listener cleanup.                                           |
@@ -115,12 +102,17 @@ __SetAttribute(image, "src", "https://example.com/image.png");
 __AppendElement(container, image);
 ```
 
-Raw-text nodes are immutable content leaves. Create them only as direct children of a Text node; retain the Text parent and replace its children for later text updates.
+Create RawText nodes only as direct children of a Text node. For later text updates, retain the RawText handle and mutate its `"text"` attribute in place (`__SetAttribute(rawText, "text", nextText)`) to avoid allocating a new leaf on frequent updates (such as counters or countdowns), or retain the Text parent and replace its children when rebuilding inline text runs.
 
-When an existing image will switch sources, set
+When an existing image for the same logical item will switch sources, retain the `<image>` handle and set
 `defer-src-invalidation` before its initial `src`. This keeps the current
-resource visible until the replacement loads. Skip a later `src` assignment
-when the value is unchanged; static images do not need this attribute.
+resource visible until the replacement loads. Do not enable `defer-src-invalidation`
+on list slots that are recycled across different items — otherwise the newly bound
+item briefly displays the previous item's image. Track the last assigned `src` and
+skip a later assignment when the value is unchanged; static images do not need
+this attribute. Never destroy and recreate an `<image>` node during an unrelated
+state update — recreating the node re-triggers image loading and causes visible
+flicker.
 
 ```javascript
 const changingImage = __CreateImage(pageId);
@@ -243,6 +235,7 @@ const native = lynx.getNative();
 
 let currentState = {};
 let valueText;
+let valueRawText;
 let rendered = false;
 
 function normalizeInitialData(data) {
@@ -279,7 +272,8 @@ function renderPage(data, globalProps) {
   const containerView = __CreateView(pageId);
   valueText = __CreateText(pageId);
   __SetInlineStyles(valueText, `color: ${data.color};`);
-  __AppendElement(valueText, __CreateRawText(data.value));
+  valueRawText = __CreateRawText(data.value);
+  __AppendElement(valueText, valueRawText);
   __AppendElement(containerView, valueText);
   __AppendElement(page, containerView);
 }
@@ -298,6 +292,57 @@ engine.addEventListener(renderPageEventName, onRenderPage);
 
 Every update after the initial render mutates the existing tree on the main thread and calls `__FlushElementTree()`. Choose the update driver based on where the new data originates.
 
+### Incremental Updates and Performance
+
+Avoid declarative-style `clear(container)` + subtree rebuilds on state changes:
+
+- **Retain skeletons and patch in place:** Build stable containers, icons/images, and fixed or keyed slots once, keep their `ElementRef` handles, and mutate only changed text (`__SetAttribute(rawText, "text", nextText)`), classes, styles, or attributes.
+- **Reserve `__ReplaceElements` for coarse mode switches:** Only replace subtrees for major view transitions (such as `loading` ↔ `error` ↔ `content` or switching modal kinds), not for counters, countdowns, badges, progress bars, or button states.
+- **Keep `<image>` and animated/stateful nodes mounted:** Recreating `<image>` re-triggers loading/decoding and can flicker; recreating animated or stateful views resets state. Omit `defer-src-invalidation` on `<image>` slots recycled across different list items so the prior item's image does not linger.
+- **Flush once per patch and mount off-screen UI lazily:** Return a `dirty` boolean from section updaters so the top-level patch handler calls `__FlushElementTree()` once; create modals and drawers when opened rather than in `__RenderPage`.
+
+```javascript
+let cardRefs;
+
+function mountCard(parent, initial) {
+  const root = __CreateView(pageId);
+  __SetClasses(root, "card");
+  const badge = __CreateImage(pageId);
+  __SetAttribute(badge, "defer-src-invalidation", true);
+  __SetAttribute(badge, "src", initial.badgeSrc);
+  const countText = __CreateText(pageId);
+  const countRawText = __CreateRawText(String(initial.count));
+  __AppendElement(countText, countRawText);
+  __AppendElement(root, badge);
+  __AppendElement(root, countText);
+  __AppendElement(parent, root);
+  cardRefs = { badge, badgeSrc: initial.badgeSrc, countRawText, count: String(initial.count) };
+}
+
+function updateCard(patch) {
+  if (!cardRefs) return false;
+  let dirty = false;
+  if (patch.badgeSrc !== undefined && patch.badgeSrc !== cardRefs.badgeSrc) {
+    cardRefs.badgeSrc = patch.badgeSrc;
+    __SetAttribute(cardRefs.badge, "src", patch.badgeSrc);
+    dirty = true;
+  }
+  if (patch.count !== undefined && String(patch.count) !== cardRefs.count) {
+    cardRefs.count = String(patch.count);
+    __SetAttribute(cardRefs.countRawText, "text", cardRefs.count);
+    dirty = true;
+  }
+  return dirty;
+}
+
+function applyStatePatch(patch) {
+  let dirty = false;
+  if (updateCard(patch)) dirty = true;
+  // Combine other section updaters before flushing once.
+  if (dirty) __FlushElementTree();
+}
+```
+
 ### Engine-Driven Update
 
 The engine dispatches `__UpdatePage` with later page-data payloads and `__UpdateGlobalProps` with later host `GlobalProps` payloads:
@@ -315,12 +360,8 @@ function updatePage(data, resetPageData = false) {
     __SetInlineStyles(valueText, `color: ${patch.color};`);
   }
 
-  if (patch.value !== undefined && valueText) {
-    __ReplaceElements(
-      valueText,
-      [__CreateRawText(patch.value)],
-      __GetChildren(valueText),
-    );
+  if (patch.value !== undefined && valueRawText) {
+    __SetAttribute(valueRawText, "text", String(patch.value));
   }
 
   __FlushElementTree();
@@ -373,12 +414,8 @@ function onBackgroundPatch(event) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) return;
 
   currentState = { ...currentState, ...patch };
-  if (patch.total !== undefined && valueText) {
-    __ReplaceElements(
-      valueText,
-      [__CreateRawText(String(patch.total))],
-      __GetChildren(valueText),
-    );
+  if (patch.total !== undefined && valueRawText) {
+    __SetAttribute(valueRawText, "text", String(patch.total));
     __FlushElementTree();
   }
 }
@@ -409,6 +446,7 @@ function cleanupLifecycle() {
   );
   clearAllEvents();
   valueText = undefined;
+  valueRawText = undefined;
 }
 
 native.addEventListener(destroyLifetimeEventName, cleanupLifecycle);

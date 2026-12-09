@@ -1,7 +1,7 @@
 ---
 name: vanilla-lynx
 description: |
-  Author, review, or explain Vanilla Lynx source that directly uses Element PAPI, delivered as a build-free `.lynxml` artifact or an Rspeedy project, including related build and serving workflows. Excludes ReactLynx, Canvas/WebGL, standalone API/CSS lookups, device-side runtime debugging, and bundle analysis.
+  Authors, reviews, or explains Vanilla Lynx source that directly uses Element PAPI when delivered as a build-free `.lynxml` artifact or an Rspeedy project, including related build and serving workflows. Excludes ReactLynx, Canvas/WebGL, standalone API/CSS lookups, device-side runtime debugging, and bundle analysis.
 ---
 
 # Author Vanilla Lynx with Element PAPI
@@ -21,7 +21,8 @@ Use this skill to author Vanilla Lynx directly with Element PAPI and Lynx Runtim
 - In Vanilla Lynx Fiber source, read system metadata from global `SystemInfo` (or `globalThis.SystemInfo`) on the background thread and `lynx.SystemInfo` on the main thread. Fields are read-only; check target types or API docs. See [runtime sources and framework aliases](references/main-thread.md#system-metadata) when checking availability.
 - For a complete authoring request, deliver the adapted artifact's full contents or write the requested file; never answer only with an example asset/reference path or instructions to read it. When authoring a build-free `.lynxml`, read `references/lynxml.md` and adapt the smallest matching template under `assets/examples/` (for example, `assets/examples/counter.lynxml` for a counter).
 - Keep Element PAPI tree creation, mutation, lifecycle rendering, and UI updates in the main-thread source: `<script thread="main">` for `.lynxml` or `main-thread.ts` for Rspeedy. Never call Element PAPI APIs or `__FlushElementTree()` from the background-thread source; it only sends serializable patches for the main thread to apply and flush.
-- Rely on the SDK flush for initial render; call `__FlushElementTree()` after later UI mutations.
+- Rely on the SDK flush for initial render. For later UI updates, retain existing nodes and patch changed text, classes, styles, or attributes in place instead of clearing and rebuilding containers on incremental state changes, then call `__FlushElementTree()` once after the batch.
+- Keep `.lynxml` source lean (do not inline large Base64 fonts or images), create modals or off-screen subtrees lazily on demand, and defer non-first-screen background work or external bundle loading until after first paint or user interaction.
 - Add background-thread source only for heavier business logic, async work, timers, native calls, or data processing. Bind background `__DestroyLifetime` only when that source owns listeners, timers, pending async work, retained state, or other resources that need cleanup. Keep cross-thread payloads serializable.
 - Subscribe to rendering events (`__RenderPage`, `__UpdatePage`, `__UpdateGlobalProps`) on `lynx.getEngine()` and page destruction (`__DestroyLifetime`) on `lynx.getNative()`. These are listen-only sources; use the paired script contexts for app messages. Register initial lifecycle listeners synchronously, retain handler references, and remove listeners from their original context during Native teardown. Unused update handlers may be no-ops to prevent Native host fallback calls. See [event APIs](references/event.md) for context pairing, Event PAPI options, and propagation.
 - Keep external bundle building and loading separate and background-only. External modules must be plain TypeScript or JavaScript; never use ReactLynx, JSX, or ReactLynx transforms in them. Match the rslib entry key to the first `loadScript` argument.
