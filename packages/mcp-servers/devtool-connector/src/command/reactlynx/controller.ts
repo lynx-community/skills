@@ -516,16 +516,19 @@ export class ReactLynxController {
     outbound: ReactLynxOutboundFrame[],
     extract: (envelope: PreactEnvelope) => T | undefined,
     signal: AbortSignal,
+    options: { postRootOrderIdleMs?: number } = {},
   ): Promise<{ value: T | undefined; result: ReactLynxSessionResult }> {
+    const postRootOrderIdleMs = options.postRootOrderIdleMs ?? 0;
     for (let attempt = 0;; attempt += 1) {
       let value: T | undefined;
+      let sawRootOrder = false;
       const result = await runReactLynxSession({
         connector,
         clientId: target.clientId,
         sessionId: target.sessionId,
         outbound: [...outbound, buildReactLynxPageHookFrame("root-order-page")],
-        awaitEnvelope: true,
-        idleMs: 1_000,
+        awaitEnvelope: () => !sawRootOrder,
+        idleMs: () => (sawRootOrder && postRootOrderIdleMs > 0 ? postRootOrderIdleMs : 1_000),
         maxMs: 5_000,
         signal,
         onEnvelope: (envelope: PreactEnvelope) => {
@@ -534,7 +537,9 @@ export class ReactLynxController {
             value = matched;
             return "stop";
           }
-          return envelope.type === "root-order" ? "stop" : "continue";
+          if (envelope.type !== "root-order") return "continue";
+          sawRootOrder = true;
+          return postRootOrderIdleMs > 0 ? "continue" : "stop";
         },
       });
       if (value !== undefined || attempt > 0 || !result.envelopeTypes.has("root-order")) {
@@ -589,6 +594,7 @@ export class ReactLynxController {
         return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : undefined;
       },
       signal,
+      { postRootOrderIdleMs: 120 },
     );
     if (value !== undefined) return value;
     throw new ReactLynxActionError(
