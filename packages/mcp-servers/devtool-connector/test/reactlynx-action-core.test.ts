@@ -859,6 +859,42 @@ test("ReactLynx link walks snapshot parentRef ancestors via root-order-page sent
   );
 });
 
+test("ReactLynx link waits briefly after root-order when preact-devtools-highlight trails the sentinel", async () => {
+  let delayedHighlightTimer: NodeJS.Timeout | undefined;
+  let highlightCalls = 0;
+  const { connector } = createStreamConnector({
+    onStream: () => () => {
+      if (delayedHighlightTimer) clearTimeout(delayedHighlightTimer);
+    },
+    onEnvelope(envelope, emit, close) {
+      if (envelope.type === "refresh") {
+        emit(vmEvent("operation_v2", componentTree()));
+        emit(vmEvent("root-order", [1]));
+        close();
+      } else if (envelope.type === "highlight") {
+        highlightCalls += 1;
+        delayedHighlightTimer = setTimeout(() => {
+          emit(vmEvent("preact-devtools-highlight", { snapshotId: 12, uniqueId: 104 }));
+        }, 45);
+      } else if (envelope.type === "root-order-page") {
+        emit(vmEvent("root-order", [1]));
+      }
+    },
+  });
+
+  const core = new ActionCore();
+  assert.equal((await core.execute("snapshot", TARGET, { connector })).ok, true);
+  assert.equal((await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector })).ok, true);
+
+  const result = await core.execute("reactlynx-link", { ...TARGET, ref: "@c4", showShells: true }, { connector });
+  assert.equal(result.ok, true, result.error?.message);
+  if (!result.ok) return;
+  const linkData = result.data as CommandData<"reactlynx-link">;
+  assert.equal(linkData.direction, "component-to-element");
+  assert.equal(linkData.element.ref, "@e2");
+  assert.equal(highlightCalls, 1, "single attempt should catch highlight arriving 45ms after root-order");
+});
+
 test("ReactLynx link retries once after async Lepus getUniqueIdListBySnapshotId populates idToUniqueIdList", async () => {
   let highlightCalls = 0;
   const { connector } = createStreamConnector({
