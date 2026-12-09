@@ -9,17 +9,17 @@ moduleFactories.add({
         const { CommanderError, InvalidArgumentError } = rspackRequire("../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/lib/error.js");
         const { Help } = rspackRequire("../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/lib/help.js");
         const { Option } = rspackRequire("../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/lib/option.js");
-        exports.DM = new Command();
-        exports.gu = (name)=>new Command(name);
-        exports.Ww = (flags, description)=>new Option(flags, description);
-        exports.er = (name, description)=>new Argument(name, description);
-        exports.uB = Command;
-        exports.c$ = Option;
-        exports.ef = Argument;
-        exports._V = Help;
-        exports.b7 = CommanderError;
-        exports.Di = InvalidArgumentError;
-        exports.a2 = InvalidArgumentError;
+        exports.n = new Command();
+        exports.g = (name)=>new Command(name);
+        exports.W = (flags, description)=>new Option(flags, description);
+        exports.N = (name, description)=>new Argument(name, description);
+        exports.u = Command;
+        exports.c = Option;
+        exports.e = Argument;
+        exports._ = Help;
+        exports.b = CommanderError;
+        exports.D = InvalidArgumentError;
+        exports.a = InvalidArgumentError;
     },
     "../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/lib/argument.js" (__unused_rspack_module, exports) {
         const { InvalidArgumentError } = rspackRequire("../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/lib/error.js");
@@ -1742,7 +1742,7 @@ Expecting one of '${allowedValues.join("', '")}'`);
     }
 });
 const commander = rspackRequire("../../../node_modules/.pnpm/commander@13.1.0/node_modules/commander/index.js");
-const { DM: program, gu: createCommand, er: createArgument, Ww: createOption, b7: CommanderError, Di: InvalidArgumentError, a2: InvalidOptionArgumentError, uB: Command, ef: Argument, c$: Option, _V: Help } = commander;
+const { n: program, g: createCommand, N: createArgument, W: createOption, b: CommanderError, D: InvalidArgumentError, a: InvalidOptionArgumentError, u: Command, e: Argument, c: Option, _: Help } = commander;
 const hooks_program = new Command();
 hooks_program.allowUnknownOption().option('--hook <type>', 'The hook event type').action(async (options)=>{
     const hookEvent = options.hook;

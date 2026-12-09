@@ -140,7 +140,7 @@ moduleFactories.add({
                 this.visitChildren(node);
             };
             rspackRequire("../../../node_modules/.pnpm/esrecurse@4.3.0/node_modules/esrecurse/package.json");
-            exports.le = Visitor;
+            exports.l = Visitor;
         })();
     },
     "../../../node_modules/.pnpm/estraverse@5.3.0/node_modules/estraverse/estraverse.js" (__unused_rspack_module, exports) {
@@ -6664,7 +6664,7 @@ const { Syntax: pattern_visitor_Syntax } = estraverse;
 function getLast(xs) {
     return xs.at(-1) || null;
 }
-class PatternVisitor extends esrecurse.le {
+class PatternVisitor extends esrecurse.l {
     static isPattern(node) {
         const nodeType = node.type;
         return nodeType === pattern_visitor_Syntax.Identifier || nodeType === pattern_visitor_Syntax.ObjectPattern || nodeType === pattern_visitor_Syntax.ArrayPattern || nodeType === pattern_visitor_Syntax.SpreadElement || nodeType === pattern_visitor_Syntax.RestElement || nodeType === pattern_visitor_Syntax.AssignmentPattern;
@@ -6736,7 +6736,7 @@ function traverseIdentifierInPattern(options, rootPattern, referencer, callback)
     visitor.visit(rootPattern);
     if (null != referencer) visitor.rightHandNodes.forEach(referencer.visit, referencer);
 }
-class Importer extends esrecurse.le {
+class Importer extends esrecurse.l {
     constructor(declaration, referencer){
         super(null, referencer.options);
         this.declaration = declaration;
@@ -6761,7 +6761,7 @@ class Importer extends esrecurse.le {
         else this.visitImport(local, node);
     }
 }
-class Referencer extends esrecurse.le {
+class Referencer extends esrecurse.l {
     constructor(options, scopeManager){
         super(null, options);
         this.options = options;
