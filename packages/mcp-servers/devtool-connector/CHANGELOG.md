@@ -1,5 +1,12 @@
 # @lynx-js/devtool-connector
 
+## 0.20.4
+
+### Patch Changes
+
+- Support dynamic ADB server socket endpoints in daemon mode so `ADB_SERVER_SOCKET`, `ANDROID_ADB_SERVER_ADDRESS`, and `ANDROID_ADB_SERVER_PORT` work without `--no-daemon`.
+- Add optional prepareEnv and afterPrepare hooks to LynxSimulatorTransport and enforce package-lock generation during simulator dependency preparation.
+
 ## 0.20.3
 
 ### Patch Changes

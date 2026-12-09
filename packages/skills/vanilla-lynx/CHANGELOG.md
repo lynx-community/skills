@@ -1,5 +1,12 @@
 # @lynx-js/skill-vanilla-lynx
 
+## 0.2.7
+
+### Patch Changes
+
+- Correct Vanilla Lynx examples for clearing classes, merging datasets, resetting page data, and applying text styles and layout explicitly.
+- Correct Native lifecycle subscriptions and Event PAPI guidance, distinguish main/background example identifiers, and register background teardown only when resources need cleanup.
+
 ## 0.2.6
 
 ### Patch Changes

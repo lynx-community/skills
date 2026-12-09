@@ -1,5 +1,11 @@
 # @lynx-js/skills-docs
 
+## 0.6.3
+
+### Patch Changes
+
+- Updated dependency `lucide-react` to `1.88.0`.
+
 ## 0.6.2
 
 ### Patch Changes
