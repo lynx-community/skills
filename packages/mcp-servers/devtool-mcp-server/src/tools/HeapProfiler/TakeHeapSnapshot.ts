@@ -2,19 +2,12 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import {
-  type CDPResponseMessage,
-  CDPResponseTransformStream,
-} from '@lynx-js/devtool-connector';
-import { randomInt } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { raceWithTimeout } from '../../utils/raceWithTimeout.ts';
-import { readableFromIterable } from '../../utils/readableFromIterable.ts';
 import { defineTool } from '../defineTool.ts';
 
 export const TakeHeapSnapshot = /*#__PURE__*/ defineTool({
@@ -30,133 +23,102 @@ export const TakeHeapSnapshot = /*#__PURE__*/ defineTool({
   },
   async handler({ params, extra }, response, context) {
     const connector = context.connector();
-    const expectedSessionId = params.thread === 'main' ? 'Main' : undefined;
-    const extraParams = expectedSessionId
-      ? { sessionId: expectedSessionId }
-      : {};
+    const isMainThread = params.thread === 'main';
+    const expectedSessionId = isMainThread ? 'Main' : undefined;
 
-    const timeoutSignal = AbortSignal.timeout(180_000); // 180s total budget; IDLE_TIMEOUT still catches stalls in 15s
+    const timeoutSignal = AbortSignal.timeout(180_000); // 180s total budget; idleMs still catches stalls in 15s
     const signal = extra.signal
       ? AbortSignal.any([extra.signal, timeoutSignal])
       : timeoutSignal;
 
-    const requestId = randomInt(10_000, 50_000);
-
-    await using stream = await connector.sendStream(
+    await using session = await connector.openCDPSession(
       params.clientId,
-      readableFromIterable([{
-        event: 'Customized',
-        data: {
-          type: 'CDP',
-          data: {
-            session_id: params.sessionId,
-            message: {
-              id: requestId - 1,
-              method: 'HeapProfiler.enable',
-              params: {},
-              ...extraParams,
-            },
-          },
-        },
-      }, {
-        event: 'Customized',
-        data: {
-          type: 'CDP',
-          data: {
-            session_id: params.sessionId,
-            message: {
-              id: requestId,
-              method: 'HeapProfiler.takeHeapSnapshot',
-              params: {
-                reportProgress: true,
-                treatGlobalObjectsAsRoots: true,
-                captureNumericValue: false,
-              },
-              ...extraParams,
-            },
-          },
-        },
-      }]),
-      {
-        signal,
-        pipeline: {
-          input: [],
-          output: [
-            new CDPResponseTransformStream(),
-          ],
-        },
-      },
+      params.sessionId,
+      { signal },
     );
 
     let didReceiveSnapshotResponse = false;
+    let didWriteSnapshotChunk = false;
+    let receivedChunks = 0;
+    let yieldedChunks = 0;
+    let targetChunks = 0;
+    let shouldKeepSnapshotFile = false;
+    let snapshotError: unknown;
     const tmpFile = path.join(
       tmpdir(),
-      `heap-${
-        params.thread === 'main' ? 'main' : 'background'
-      }-${Date.now()}.heapsnapshot`,
+      `heap-${isMainThread ? 'main' : 'background'}-${Date.now()}.heapsnapshot`,
     );
 
-    const reader = stream.getReader();
-    const IDLE_TIMEOUT = 15000;
-    const MAX_TOTAL_TIME = 180000;
-    const startTime = Date.now();
-    let didWriteSnapshotChunk = false;
-    let shouldKeepSnapshotFile = false;
+    session.onAny((message) => {
+      if (
+        message.method === 'HeapProfiler.addHeapSnapshotChunk'
+        && message.sessionId === expectedSessionId
+      ) {
+        const chunk = (message.params as { chunk?: string; } | undefined)
+          ?.chunk;
+        if (chunk) receivedChunks++;
+      } else if (typeof message.id === 'number') {
+        targetChunks = receivedChunks;
+      }
+    });
+
+    const events = session.events({
+      idleMs: 15_000,
+      maxMs: 180_000,
+      signal,
+    });
+
+    session.send('HeapProfiler.enable', {}, { isMainThread, signal });
+
+    void session
+      .call(
+        'HeapProfiler.takeHeapSnapshot',
+        {
+          reportProgress: true,
+          treatGlobalObjectsAsRoots: true,
+          captureNumericValue: false,
+        },
+        { isMainThread, signal },
+      )
+      .then(
+        () => {
+          didReceiveSnapshotResponse = true;
+          if (didWriteSnapshotChunk && yieldedChunks >= targetChunks) {
+            void events.return?.();
+          }
+        },
+        (error) => {
+          if (
+            !(error instanceof Error
+              && error.message.includes('ended cleanly (EOF)'))
+          ) {
+            snapshotError = error;
+          }
+          void events.return?.();
+        },
+      );
 
     try {
       async function* snapshotChunks() {
-        while (Date.now() - startTime < MAX_TOTAL_TIME) {
-          const result = await raceWithTimeout(
-            reader.read(),
-            IDLE_TIMEOUT,
-            'timeout' as const,
-          );
+        for await (const value of events) {
+          if (snapshotError !== undefined) throw snapshotError;
 
-          if (result === 'timeout') {
-            await reader.cancel();
-            break;
-          }
+          if (value.method === 'HeapProfiler.addHeapSnapshotChunk') {
+            if (value.sessionId !== expectedSessionId) continue;
 
-          const { done, value } = result;
-          if (done) break;
-
-          const { method, params: eventParams, id, sessionId } = value as
-            & CDPResponseMessage
-            & {
-              method?: string;
-              params?: {
-                chunk?: string;
-                finished?: boolean;
-              };
-              sessionId?: string;
-            };
-
-          if (method === 'HeapProfiler.addHeapSnapshotChunk') {
-            if (sessionId !== expectedSessionId) {
-              continue;
-            }
-
-            const chunk = eventParams?.chunk;
-            if (!chunk) {
-              continue;
-            }
+            const chunk = (value.params as { chunk?: string; } | undefined)
+              ?.chunk;
+            if (!chunk) continue;
 
             didWriteSnapshotChunk = true;
+            yieldedChunks++;
             yield chunk;
-            if (didReceiveSnapshotResponse) {
-              break;
-            }
-          } else if (method === 'HeapProfiler.reportHeapSnapshotProgress') {
-            if (sessionId !== expectedSessionId) {
-              continue;
-            }
-          } else if (id === requestId) {
-            didReceiveSnapshotResponse = true;
-            if (didWriteSnapshotChunk) {
+            if (didReceiveSnapshotResponse && yieldedChunks >= targetChunks) {
               break;
             }
           }
         }
+        if (snapshotError !== undefined) throw snapshotError;
       }
 
       await pipeline(
@@ -173,7 +135,6 @@ export const TakeHeapSnapshot = /*#__PURE__*/ defineTool({
 
       shouldKeepSnapshotFile = true;
     } finally {
-      reader.releaseLock();
       if (!shouldKeepSnapshotFile) {
         await fs.unlink(tmpFile).catch(() => {});
       }
