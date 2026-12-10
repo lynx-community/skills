@@ -35,6 +35,7 @@ type CustomizedCDPRequest = {
 class FakeRuntimeTransport implements Transport {
   readonly id = 'fake-runtime';
   readonly requests: CustomizedCDPRequest[] = [];
+  connectCount = 0;
 
   async close(): Promise<void> {}
 
@@ -51,6 +52,7 @@ class FakeRuntimeTransport implements Transport {
   async connect<TInput = unknown, TOutput = unknown>(): Promise<
     Connection<TOutput, TInput>
   > {
+    this.connectCount += 1;
     let outputController:
       | { enqueue(chunk: unknown): void; close(): void; }
       | undefined;
@@ -165,6 +167,13 @@ test('take-content-screenshot captures scroll content through Runtime.evaluate',
     request.data.data.message.method === 'Runtime.evaluate'
   );
   t.assert.equal(runtimeRequests.length, 2);
+  t.assert.equal(transport.connectCount, 1);
+  t.assert.equal(
+    transport.requests.filter(request =>
+      request.data.data.message.method === 'Debugger.enable'
+    ).length,
+    1,
+  );
   const invocationParams = runtimeRequests[0]?.data.data.message.params as {
     expression: string;
     returnByValue: boolean;

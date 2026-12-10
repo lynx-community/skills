@@ -100,24 +100,38 @@ describe('evaluate', () => {
 
   test('supports returning a remote object reference', async (t) => {
     const sentMessages: SentCDPMessage[] = [];
+    let openedSessions = 0;
     t.mock.method(
       Connector.prototype,
-      'sendCDPMessage',
-      async (
-        clientId: string,
-        sessionId: number,
-        method: string,
-        params: unknown,
-        isMainThread = false,
-      ) => {
-        sentMessages.push({
-          clientId,
-          sessionId,
-          method,
-          params: params as Record<string, unknown>,
-          isMainThread,
-        });
-        return { result: { type: 'object', objectId: 'remote-object-id' } };
+      'openCDPSession',
+      async (clientId: string, sessionId: number) => {
+        openedSessions += 1;
+        return {
+          closed: Promise.resolve(),
+          on: () => () => {},
+          onAny: () => () => {},
+          waitForEvent: async () => undefined as never,
+          events: () => undefined as never,
+          send: () => {},
+          call: async (
+            method: string,
+            params: unknown = {},
+            options?: { isMainThread?: boolean; },
+          ) => {
+            sentMessages.push({
+              clientId,
+              sessionId,
+              method,
+              params: params as Record<string, unknown>,
+              isMainThread: options?.isMainThread ?? false,
+            });
+            return {
+              result: { type: 'object', objectId: 'remote-object-id' },
+            } as never;
+          },
+          close: async () => {},
+          [Symbol.asyncDispose]: async () => {},
+        };
       },
     );
     t.mock.method(console, 'log', () => {});
@@ -139,6 +153,7 @@ describe('evaluate', () => {
       '--no-return-by-value',
     ]);
 
+    assert.equal(openedSessions, 1);
     assert.deepEqual(sentMessages, [
       {
         clientId: 'test-client',

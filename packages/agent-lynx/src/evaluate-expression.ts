@@ -57,6 +57,15 @@ export async function evaluateExpression<Result = unknown>(
   );
 
   if (thread === 'background') {
+    if (typeof connector.openCDPSession === 'function') {
+      await using session = await connector.openCDPSession(clientId, sessionId);
+      // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
+      await session.call('Debugger.enable', {});
+      return await session.call<Result, Record<string, unknown>>(
+        'Runtime.evaluate',
+        params,
+      );
+    }
     // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
     await connector.sendCDPMessage(clientId, sessionId, 'Debugger.enable', {});
   }
