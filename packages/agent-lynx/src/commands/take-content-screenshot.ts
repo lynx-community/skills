@@ -7,7 +7,7 @@ import { Command } from 'commander';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { evaluateExpression } from '../evaluate-expression.ts';
+import { evaluateExpression, wrapExpression } from '../evaluate-expression.ts';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
@@ -296,12 +296,31 @@ export async function takeContentScreenshot(
     ?? `__lynxDevtoolContentScreenshot_${randomUUID().replaceAll('-', '')}`;
   const deadline = Date.now() + timeoutMs;
 
+  const session = typeof connector.openCDPSession === 'function'
+    ? await connector.openCDPSession(clientId, sessionId)
+    : undefined;
+  let cleanedUp = false;
   try {
+    if (session) {
+      await session.call('Debugger.enable', {});
+    }
+    const evaluateOnSession = async (
+      expression: string,
+    ): Promise<RuntimeEvaluateResponse> => {
+      if (session) {
+        return await session.call<
+          RuntimeEvaluateResponse,
+          Record<string, unknown>
+        >('Runtime.evaluate', {
+          expression: wrapExpression(expression),
+          returnByValue: true,
+        });
+      }
+      return await evaluateRuntime(connector, clientId, sessionId, expression);
+    };
+
     const initialState = parseContentScreenshotState(
-      await evaluateRuntime(
-        connector,
-        clientId,
-        sessionId,
+      await evaluateOnSession(
         createContentScreenshotExpression(
           stateKey,
           selector,
@@ -318,12 +337,7 @@ export async function takeContentScreenshot(
         Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())),
       );
       const state = parseContentScreenshotState(
-        await evaluateRuntime(
-          connector,
-          clientId,
-          sessionId,
-          createReadStateExpression(stateKey),
-        ),
+        await evaluateOnSession(createReadStateExpression(stateKey)),
       );
       const result = resolveCompletedState(state, selector);
       if (result) return result;
@@ -335,12 +349,26 @@ export async function takeContentScreenshot(
       } after ${timeoutMs}ms.`,
     );
   } finally {
-    await evaluateRuntime(
-      connector,
-      clientId,
-      sessionId,
-      createDeleteStateExpression(stateKey),
-    ).catch(() => {});
+    if (session) {
+      await session
+        .call('Runtime.evaluate', {
+          expression: wrapExpression(createDeleteStateExpression(stateKey)),
+          returnByValue: true,
+        })
+        .then(() => {
+          cleanedUp = true;
+        })
+        .catch(() => {});
+      await session.close();
+    }
+    if (!cleanedUp) {
+      await evaluateRuntime(
+        connector,
+        clientId,
+        sessionId,
+        createDeleteStateExpression(stateKey),
+      ).catch(() => {});
+    }
   }
 }
 
