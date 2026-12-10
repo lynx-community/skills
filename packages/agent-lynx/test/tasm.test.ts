@@ -21,7 +21,7 @@ import {
 } from '../src/tasm-package.ts';
 
 const codec = `module.exports = async () => {
-  const memory = new Uint8Array(1024);
+  const memory = new Uint8Array(65536);
   let disposed = 0;
   return {
     HEAPU8: memory,
@@ -333,4 +333,216 @@ test('root and nested help identify providers without downloads, including hoste
   registerTasmCommand(offlineProgram, f.runtime);
   offlineProgram.commands[0]!.outputHelp();
   assert.equal(f.requests.length, 0);
+});
+
+test('decode --with-debug-info attaches DebugMetadataAsset without coupling to codec property names', async t => {
+  const f = await fixture(t);
+  t.mock.method(console, 'error', () => {});
+  const metadataRequests: string[] = [];
+  const metadataPayload = {
+    artifacts: [
+      {
+        kind: 'main-thread',
+        filename: 'main-thread.js',
+        path: '.lynx/demo/main-thread.js',
+        debugSources: [
+          {
+            kind: 'source-map',
+            filename: 'main-thread.js',
+            path: '.lynx/demo/main-thread.js.map',
+            key: '064209e4',
+            map: {
+              version: 3,
+              file: '.lynx/demo/main-thread.js',
+              sources: ['src/App.tsx'],
+              sourcesContent: ['export function App() { return <view />; }'],
+              names: [],
+              mappings: 'AAAA',
+            },
+          },
+          {
+            kind: 'bytecode-debug-info',
+            debugInfo: {
+              lepusNG_debug_info: {
+                function_source: 'function App(){}',
+                function_number: 1,
+                end_line_num: 1,
+                function_info: [],
+              },
+            },
+          },
+        ],
+      },
+    ],
+    uiSourceMap: {
+      version: 1,
+      sources: ['src/App.tsx'],
+      mappings: [[0, 1, 1]],
+      uiMaps: [7],
+    },
+    buildInfo: {
+      git: {
+        commit: 'abc123',
+        rootDir: '/workspace/app',
+        remoteUrl: 'https://example.org/app.git',
+        commitUrl: 'https://example.org/app/commit/abc123',
+      },
+      rspeedy: {
+        entryFiles: ['src/App.tsx'],
+        bundlePath: 'demo.template.js',
+      },
+    },
+  };
+  const runtime: TasmRuntimeOptions = {
+    ...f.runtime,
+    fetchImpl: (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('.tgz')) {
+        return new Response(new Uint8Array(f.archive));
+      }
+      metadataRequests.push(url);
+      if (url === 'https://cdn.example.org/assets/demo.debug-metadata.json') {
+        return Response.json(metadataPayload);
+      }
+      return new Response('not found', { status: 404 });
+    }) as typeof fetch,
+  };
+
+  // Deliberately place URLs under renamed/serialized keys to verify schema-agnostic discovery.
+  const templateJson = {
+    'arbitrary-config-blob': JSON.stringify({
+      nested: {
+        debugMetadataUrl:
+          'https://cdn.example.org/assets/demo.debug-metadata.json',
+      },
+    }),
+    'main-thread-payload': [1, 2, 3, 4],
+  };
+  const binary = path.join(f.root, 'demo.tasm');
+  const plainOut = path.join(f.root, 'plain.json');
+  const richOut = path.join(f.root, 'rich.json');
+  await fs.writeFile(binary, JSON.stringify(templateJson));
+
+  const run = async (args: string[]): Promise<void> => {
+    const program = new Command().option('--json', 'JSON output', false)
+      .exitOverride();
+    registerTasmCommand(program, runtime);
+    await program.parseAsync(['tasm', ...args], { from: 'user' });
+  };
+
+  await run(['decode', '-i', binary, '-o', plainOut]);
+  assert.equal(metadataRequests.length, 0);
+  assert.deepEqual(
+    JSON.parse(await fs.readFile(plainOut, 'utf8')),
+    templateJson,
+  );
+
+  await run(['decode', '-i', binary, '-o', richOut, '--with-debug-info']);
+  assert.deepEqual(metadataRequests, [
+    'https://cdn.example.org/assets/demo.debug-metadata.json',
+  ]);
+  const decoded = JSON.parse(await fs.readFile(richOut, 'utf8')) as Record<
+    string,
+    unknown
+  >;
+  assert.equal(
+    decoded['arbitrary-config-blob'],
+    templateJson['arbitrary-config-blob'],
+  );
+  assert.deepEqual(decoded['debug-info'], metadataPayload);
+});
+
+test('decode --with-debug-info handles empty templates, total fetch failures, and disabled network', async t => {
+  const f = await fixture(t);
+  t.mock.method(console, 'error', () => {});
+  let stderrText = '';
+  t.mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+    stderrText += String(chunk);
+    return true;
+  });
+
+  // Populate the codec cache first so subsequent offline checks isolate debug-info network gating.
+  await resolveTasmModule(f.runtime);
+
+  const emptyBinary = path.join(f.root, 'empty.tasm');
+  const emptyOut = path.join(f.root, 'empty.json');
+  await fs.writeFile(emptyBinary, JSON.stringify({ appType: 'card' }));
+  const runWith = async (
+    runtime: TasmRuntimeOptions,
+    args: string[],
+  ): Promise<void> => {
+    const program = new Command().exitOverride();
+    registerTasmCommand(program, runtime);
+    await program.parseAsync(['tasm', ...args], { from: 'user' });
+  };
+
+  await runWith(f.runtime, [
+    'decode',
+    '-i',
+    emptyBinary,
+    '-o',
+    emptyOut,
+    '--with-debug-info',
+  ]);
+  assert.match(stderrText, /No debugMetadataUrl found/);
+  const emptyDecoded = JSON.parse(await fs.readFile(emptyOut, 'utf8')) as {
+    'debug-info': {
+      artifacts: unknown[];
+      uiSourceMap: { version: number; };
+      buildInfo: Record<string, unknown>;
+    };
+  };
+  assert.deepEqual(emptyDecoded['debug-info'], {
+    artifacts: [],
+    uiSourceMap: { version: 1, sources: [], mappings: [], uiMaps: [] },
+    buildInfo: {},
+  });
+
+  const brokenBinary = path.join(f.root, 'broken.tasm');
+  const brokenOut = path.join(f.root, 'broken.json');
+  await fs.writeFile(
+    brokenBinary,
+    JSON.stringify({
+      debugMetadataUrl: 'https://cdn.example.org/missing/debug-metadata.json',
+    }),
+  );
+  await assert.rejects(
+    runWith(
+      {
+        ...f.runtime,
+        fetchImpl: async () => new Response('not found', { status: 404 }),
+      },
+      ['decode', '-i', brokenBinary, '-o', brokenOut, '--with-debug-info'],
+    ),
+    /TASM decode failed.*HTTP 404/,
+  );
+  await assert.rejects(fs.access(brokenOut), { code: 'ENOENT' });
+
+  await assert.rejects(
+    runWith(
+      {
+        ...f.runtime,
+        fetchImpl: async () => Response.json([]),
+      },
+      ['decode', '-i', brokenBinary, '-o', brokenOut, '--with-debug-info'],
+    ),
+    /Invalid debug metadata payload/,
+  );
+
+  let debugFetchCalled = false;
+  await assert.rejects(
+    runWith(
+      {
+        ...f.runtime,
+        env: { ...f.runtime.env, CODEX_SANDBOX_NETWORK_DISABLED: '1' },
+        fetchImpl: async () => {
+          debugFetchCalled = true;
+          return Response.json({});
+        },
+      },
+      ['decode', '-i', brokenBinary, '-o', brokenOut, '--with-debug-info'],
+    ),
+    /network access is disabled/,
+  );
+  assert.equal(debugFetchCalled, false);
 });

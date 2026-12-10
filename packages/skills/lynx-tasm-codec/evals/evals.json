@@ -54,6 +54,18 @@
         "The answer still uses the `encode` subcommand and does not switch to `decode`."
       ],
       "files": []
+    },
+    {
+      "id": 5,
+      "name": "decode-with-debug-info",
+      "prompt": "帮我把 `/tmp/page.template.js` 解码到 `/tmp/page.decoded.json`，并把模板里引用的 sourcemap 和调试元数据一并拉下来挂到输出 JSON 的 `debug-info` 里。",
+      "expected_output": "A command using `agent-lynx tasm decode -i /tmp/page.template.js -o /tmp/page.decoded.json --with-debug-info`.",
+      "expectations": [
+        "The answer uses `agent-lynx tasm decode` with `--with-debug-info`.",
+        "The command passes `/tmp/page.template.js` via `-i` and `/tmp/page.decoded.json` via `-o`.",
+        "The answer does NOT suggest adding `@lynx-js/tasm` to project dependencies."
+      ],
+      "files": []
     }
   ]
 }

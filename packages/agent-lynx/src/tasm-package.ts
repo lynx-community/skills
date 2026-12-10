@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import type { TasmDebugMetadataLoader } from './tasm-debug-info.ts';
 
 export interface TasmPackage {
   name: string;
@@ -27,6 +28,7 @@ export interface TasmRuntimeOptions {
   package?: Readonly<TasmPackage>;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
+  debugMetadataLoader?: TasmDebugMetadataLoader;
 }
 
 const MAX_ARCHIVE_BYTES = 64 * 1024 * 1024;
