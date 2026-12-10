@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import type { Connector } from "../index.ts";
+import { Connector } from "../index.ts";
 import { decompressCDPResult } from "../streams/cdp.ts";
 
 /** A bounding box in CDP logical coordinates. */
@@ -631,6 +631,44 @@ export async function buildSnapshotStructure(
   return { viewport, refs };
 }
 
+async function withSessionConnector<T>(
+  connector: Connector,
+  clientId: string,
+  sessionId: number,
+  signal: AbortSignal | undefined,
+  run: (scoped: Connector) => Promise<T>,
+): Promise<T> {
+  if (!(connector instanceof Connector)) {
+    return await run(connector);
+  }
+  await using session = await connector.openCDPSession(clientId, sessionId, { signal });
+  const scoped = Object.create(connector, {
+    sendCDPMessage: {
+      value: <Output, Params = never>(
+        targetClientId: string,
+        targetSessionId: number,
+        method: string,
+        params?: Params,
+        isMainThread = false,
+        requestSignal?: AbortSignal,
+      ): Promise<Output> => {
+        if (targetClientId !== clientId || targetSessionId !== sessionId) {
+          return connector.sendCDPMessage(
+            targetClientId,
+            targetSessionId,
+            method,
+            params,
+            isMainThread,
+            requestSignal,
+          );
+        }
+        return session.call<Output, Params>(method, params, { isMainThread, signal: requestSignal });
+      },
+    },
+  }) as Connector;
+  return await run(scoped);
+}
+
 /** Enrich a captured snapshot in place so its structure and live metadata stay from one DOM read. */
 export async function enrichSnapshot(
   connector: Connector,
@@ -639,9 +677,17 @@ export async function enrichSnapshot(
   snapshot: SnapshotResult,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
-  await refinePaintVisibility(connector, clientId, sessionId, snapshot.refs, signal);
-  await enrichEditableValues(connector, clientId, sessionId, snapshot.refs, signal);
-  return snapshot;
+  const needsEnrichment = snapshot.refs.some(ref =>
+    ref.flags.visible
+    && (ref[SNAPSHOT_REF_NEEDS_HIT_TEST] === true
+      || (ref.flags.editable && !ref.attributes["type"]?.toLowerCase().includes("password")))
+  );
+  if (!needsEnrichment) return snapshot;
+  return await withSessionConnector(connector, clientId, sessionId, signal, async scoped => {
+    await refinePaintVisibility(scoped, clientId, sessionId, snapshot.refs, signal);
+    await enrichEditableValues(scoped, clientId, sessionId, snapshot.refs, signal);
+    return snapshot;
+  });
 }
 
 /** Fetch a structured snapshot of interactive elements for one Lynx session. */
@@ -651,6 +697,10 @@ export async function buildSnapshot(
   sessionId: number,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
-  const snapshot = await buildSnapshotStructure(connector, clientId, sessionId, signal);
-  return enrichSnapshot(connector, clientId, sessionId, snapshot, signal);
+  return await withSessionConnector(connector, clientId, sessionId, signal, async scoped => {
+    const snapshot = await buildSnapshotStructure(scoped, clientId, sessionId, signal);
+    await refinePaintVisibility(scoped, clientId, sessionId, snapshot.refs, signal);
+    await enrichEditableValues(scoped, clientId, sessionId, snapshot.refs, signal);
+    return snapshot;
+  });
 }
