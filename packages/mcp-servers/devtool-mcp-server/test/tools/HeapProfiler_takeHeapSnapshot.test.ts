@@ -2,10 +2,10 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { ClientId } from '@lynx-js/devtool-connector';
+import { ClientId, Connector } from '@lynx-js/devtool-connector';
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
-import { ReadableStream } from 'node:stream/web';
+import { ReadableStream, WritableStream } from 'node:stream/web';
 import { describe, test } from 'node:test';
 import { TakeHeapSnapshot } from '../../src/tools/HeapProfiler/TakeHeapSnapshot.ts';
 import { createToolContext } from '../utils/testTool.ts';
@@ -21,67 +21,109 @@ type ParsedCdpMessage = {
   sessionId?: string;
 };
 
-function createOutputStream(messages: ParsedCdpMessage[]) {
-  const stream = ReadableStream.from(messages);
-  return Object.assign(stream, {
-    async [Symbol.asyncDispose]() {
-      try {
-        await stream.cancel();
-      } catch {
-        // ReadableStream may already be closed in tests.
-      }
-    },
-  });
-}
-
-async function collectMessages(
-  stream: ReadableStream<unknown>,
-): Promise<unknown[]> {
-  const messages: unknown[] = [];
-
-  for await (const message of stream) {
-    messages.push(message);
-  }
-
-  return messages;
-}
-
 const testClientId = ClientId.serialize('android', 'test-device', 8901);
 
-const createMockConnector = (
+function createMockConnector(
   buildMessages: (requestId: number) => ParsedCdpMessage[],
-) => ({
-  sendCDPMessage: async () => ({}),
-  sendStream: async (
-    _clientId: string,
-    inputStream: ReadableStream<unknown>,
-  ) => {
-    const requests = await collectMessages(inputStream) as Array<{
-      data: {
-        data: {
-          message: {
-            method: string;
-            id: number;
-          };
-        };
+) {
+  let controller!: ReadableStreamDefaultController<unknown>;
+  const transport = {
+    id: 'android',
+    async close() {},
+    async listDevices() {
+      return [{ id: 'test-device', os: 'Android' as const }];
+    },
+    async listAvailableApps() {
+      return [];
+    },
+    async openApp() {},
+    async connect() {
+      return {
+        readable: new ReadableStream({
+          start(c) {
+            controller = c;
+          },
+        }),
+        writable: new WritableStream({
+          write(chunk) {
+            const raw = chunk as {
+              event?: string;
+              data?: {
+                type?: string;
+                data?: {
+                  message?: { id: number; method: string; } | string;
+                };
+              };
+            };
+            const msg = raw.data?.data?.message;
+            if (!msg) return;
+            const parsed = typeof msg === 'string'
+              ? (JSON.parse(msg) as { id: number; method: string; })
+              : msg;
+            if (parsed.method === 'HeapProfiler.takeHeapSnapshot') {
+              queueMicrotask(() => {
+                for (const response of buildMessages(parsed.id)) {
+                  controller.enqueue({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: 1,
+                        message: JSON.stringify(response),
+                      },
+                    },
+                  });
+                }
+                controller.close();
+              });
+            }
+          },
+        }),
+        async [Symbol.asyncDispose]() {
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
+        },
       };
-    }>;
-
-    const request = requests.find((message) =>
-      message.data.data.message.method === 'HeapProfiler.takeHeapSnapshot'
-    );
-
-    assert.ok(
-      request,
-      'Expected HeapProfiler.takeHeapSnapshot request in stream',
-    );
-
-    return createOutputStream(buildMessages(request.data.data.message.id));
-  },
-  sendListSessionMessage: async () => [{ session_id: 1 }],
-});
+    },
+  };
+  return new Connector([transport as never]);
+}
 
 describe('HeapProfiler.takeHeapSnapshot', () => {
+  test('flushes all queued chunks under file backpressure when response arrives in the same burst', async () => {
+    const manyChunks = Array.from({ length: 64 }, (_, i) =>
+      i === 0
+        ? `{"chunks":[${JSON.stringify('x'.repeat(32_768))}`
+        : i === 63
+        ? `,${JSON.stringify('y'.repeat(32_768))}]}`
+        : `,${JSON.stringify(String(i).repeat(8_192))}`);
+    const connector = createMockConnector((requestId) => [
+      ...manyChunks.map((chunk) => ({
+        method: 'HeapProfiler.addHeapSnapshotChunk',
+        params: { chunk },
+      })),
+      { id: requestId, result: {} },
+    ]);
+    const { call } = createToolContext(
+      TakeHeapSnapshot,
+      connector as never,
+      testClientId,
+      1,
+    );
+    const result = await call<string>({ thread: 'background' });
+    const filePath = result.replace('Heap snapshot saved to ', '');
+    try {
+      const content = await fs.readFile(filePath, 'utf8');
+      const parsed = JSON.parse(content) as { chunks: string[]; };
+      assert.strictEqual(parsed.chunks.length, 64);
+    } finally {
+      await fs.unlink(filePath).catch(() => {});
+    }
+  });
+
   test('does not retain idle timeout handles after a successful snapshot', async () => {
     const connector = createMockConnector((requestId) => [
       {
@@ -98,6 +140,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     const result = await call<string>({ thread: 'background' });
     const filePath = result.replace('Heap snapshot saved to ', '');
@@ -138,6 +181,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     const result = await call<string>({ thread: 'background' });
     const filePath = result.replace('Heap snapshot saved to ', '');
@@ -180,6 +224,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     const originalJoin = Array.prototype.join;
     let result: string;
@@ -250,6 +295,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     const result = await call<string>({ thread: 'main' });
     const filePath = result.replace('Heap snapshot saved to ', '');
@@ -293,6 +339,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     const result = await call<string>({ thread: 'background' });
     const filePath = result.replace('Heap snapshot saved to ', '');
@@ -320,6 +367,7 @@ describe('HeapProfiler.takeHeapSnapshot', () => {
       TakeHeapSnapshot,
       connector as never,
       testClientId,
+      1,
     );
     await assert.rejects(
       () => call<string>({ thread: 'background' }),
