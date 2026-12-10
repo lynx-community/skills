@@ -264,12 +264,8 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
   });
 
   const connector = {
-    async sendCDPMessage(_clientId: string, _sessionId: number, method: string) {
-      lifecycle.push("stop");
-      cleanupMessages.push(method);
-      cleanupStarted.resolve();
-      await cleanupReleased.promise;
-      return {};
+    async sendCDPMessage() {
+      assert.fail("healthy screenshot session should stop screencast without opening a second connection");
     },
     async openCDPSession(): Promise<CDPSession> {
       const peerClosed = new Promise<void>(() => {});
@@ -299,6 +295,13 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
           }
         },
         async call(method: string) {
+          if (method === "Page.stopScreencast") {
+            lifecycle.push("stop");
+            cleanupMessages.push(method);
+            cleanupStarted.resolve();
+            await cleanupReleased.promise;
+            return {} as never;
+          }
           methods.push(method);
           if (method === "Page.screencastFrameAck") {
             const ackCount = methods.filter(entry => entry === "Page.screencastFrameAck").length;
@@ -331,7 +334,7 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
   assert.equal(result.data, "usable-frame");
   assert.deepEqual(methods, ["Page.startScreencast", "Page.screencastFrameAck", "Page.screencastFrameAck"]);
   assert.deepEqual(cleanupMessages, ["Page.stopScreencast"]);
-  assert.deepEqual(lifecycle, ["session-dispose", "stop"]);
+  assert.deepEqual(lifecycle, ["stop", "session-dispose"]);
 });
 
 class DelayedScreenshotTransport implements Transport {
@@ -451,7 +454,6 @@ test(
         "ack-started",
         "ack-written",
         "ack-response",
-        "dispose",
         "stop",
         "dispose",
       ]);

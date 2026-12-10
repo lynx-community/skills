@@ -98,6 +98,7 @@ export async function captureScreenshotFrame(
 
   let result: CapturedScreenshot | undefined;
   let screencastStarted = false;
+  let screencastStopped = false;
   let primaryFailed = false;
   let primaryError: unknown;
   let cleanupFailed = false;
@@ -157,6 +158,19 @@ export async function captureScreenshotFrame(
         timeoutController.abort(error);
         throw error;
       }
+
+      // Disarm the capture timeout once the frame and its acknowledgement are
+      // confirmed, then stop screencasting over the already-open session.
+      clearTimeout(timeout);
+      try {
+        await session.call("Page.stopScreencast", undefined, {
+          signal: AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
+        });
+        screencastStopped = true;
+      } catch (error) {
+        cleanupFailed = true;
+        cleanupError = error;
+      }
     } catch (error) {
       if (!timeoutController.signal.aborted) timeoutController.abort(error);
       throw error;
@@ -174,7 +188,7 @@ export async function captureScreenshotFrame(
   }
 
   try {
-    if (screencastStarted) {
+    if (screencastStarted && !screencastStopped && !cleanupFailed) {
       await connector.sendCDPMessage(
         clientId,
         sessionId,

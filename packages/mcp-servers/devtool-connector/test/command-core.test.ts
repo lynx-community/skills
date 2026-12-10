@@ -453,7 +453,7 @@ describe("ActionCore", () => {
 
     assert.deepEqual(
       inputMessages.map(message => (message as { method: string }).method),
-      ["Page.startScreencast", "Page.screencastFrameAck"],
+      ["Page.startScreencast", "Page.screencastFrameAck", "Page.stopScreencast"],
     );
     assert.deepEqual((inputMessages[0] as { params: unknown }).params, {
       format: "jpeg",

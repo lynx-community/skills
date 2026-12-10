@@ -11,12 +11,13 @@ import { createToolContext } from '../utils/testTool.ts';
 
 test('Page.takeScreenshot acknowledges an empty frame before accepting the next frame', async (t) => {
   const methods: string[] = [];
-  const stops: Array<{ clientId: string; sessionId: number; }> = [];
+  const openedTargets: Array<{ clientId: string; sessionId: number; }> = [];
   const frameData = Buffer.from('second frame').toString('base64');
   let pushFrame: ((params: unknown) => void) | undefined;
 
   const connector = {
-    async openCDPSession() {
+    async openCDPSession(clientId: string, sessionId: number) {
+      openedTargets.push({ clientId, sessionId });
       return {
         closed: new Promise<void>(() => {}),
         on() {
@@ -88,10 +89,8 @@ test('Page.takeScreenshot acknowledges an empty frame before accepting the next 
         async [Symbol.asyncDispose]() {},
       };
     },
-    async sendCDPMessage(clientId: string, sessionId: number, method: string) {
-      assert.equal(method, 'Page.stopScreencast');
-      stops.push({ clientId, sessionId });
-      return {};
+    async sendCDPMessage() {
+      assert.fail('Page.stopScreencast should reuse the open CDPSession');
     },
   };
 
@@ -111,7 +110,8 @@ test('Page.takeScreenshot acknowledges an empty frame before accepting the next 
     'Page.startScreencast',
     'Page.screencastFrameAck',
     'Page.screencastFrameAck',
+    'Page.stopScreencast',
   ]);
-  assert.deepEqual(stops, [{ clientId: 'device:8901', sessionId: 7 }]);
+  assert.deepEqual(openedTargets, [{ clientId: 'device:8901', sessionId: 7 }]);
   assert.equal(await fs.readFile(outputPath, 'utf8'), 'second frame');
 });
