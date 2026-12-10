@@ -4,13 +4,10 @@
 
 /* eslint-disable */
 import { Command } from 'commander';
-import { randomInt } from 'node:crypto';
-import { ReadableStream } from 'node:stream/web';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
   type Context,
-  readUntilIdle,
   resolveClientAndSession,
   SESSION_OPTION,
 } from './utils.ts';
@@ -152,55 +149,46 @@ export function registerGetConsoleCommand(program: Command, context: Context) {
         m2: offset,
       });
 
-      const requestId = randomInt(10_000, 50_000);
-      const requests = [
-        { method: 'Page.enable' },
-        { method: 'Page.getResourceTree' },
-        ...thread.flatMap((t: string) => [
-          {
-            method: 'Runtime.disable',
-            sessionId: t === 'main' ? 'Main' : undefined,
-          },
-          {
-            method: 'Runtime.enable',
-            sessionId: t === 'main' ? 'Main' : undefined,
-          },
-        ]),
-      ].map((request, index) => ({ id: requestId + index, ...request }));
-      const pendingRequests = new Set(
-        requests
-          .filter((request) => request.method === 'Runtime.enable')
-          .map((request) => request.id),
-      );
-
-      await using stream = await connector.sendCDPStream(
+      await using session = await connector.openCDPSession(
         clientId,
         Number(sessionId),
-        ReadableStream.from(requests),
       );
 
       const defaultLevels = ['info', 'log', 'warning', 'error'];
       const allowedLevels = level || defaultLevels;
       let skipped = 0;
       let produced = 0;
+      let pendingEnableCount = 0;
+
+      const dispatchSetup = () => {
+        session.send('Page.enable');
+        session.send('Page.getResourceTree');
+        for (const t of thread as string[]) {
+          const isMainThread = t === 'main';
+          session.send('Runtime.disable', undefined, { isMainThread });
+          pendingEnableCount++;
+          void session
+            .call('Runtime.enable', undefined, { isMainThread })
+            .finally(() => {
+              pendingEnableCount--;
+            })
+            .catch(() => {});
+        }
+      };
 
       if (watch) {
-        const reader = stream.getReader();
-        let aborted = false;
+        const events = session.events<ConsoleMessage>(
+          'Runtime.consoleAPICalled',
+        );
         const onSigint = () => {
-          aborted = true;
-          reader.cancel().catch(() => {});
+          void events.return?.();
         };
         process.once('SIGINT', onSigint);
+        dispatchSetup();
 
         try {
-          while (!aborted) {
-            const { done, value } = await reader.read();
-            if (done) break;
-
-            if (value.method !== 'Runtime.consoleAPICalled') continue;
-            const params = value.params as ConsoleMessage;
-            if (!allowedLevels.includes(params.type)) continue;
+          for await (const { params } of events) {
+            if (!params || !allowedLevels.includes(params.type)) continue;
 
             if (skipped < offset) {
               skipped++;
@@ -217,13 +205,11 @@ export function registerGetConsoleCommand(program: Command, context: Context) {
             produced++;
 
             if (limit && produced >= limit) {
-              await reader.cancel();
               break;
             }
           }
         } finally {
           process.off('SIGINT', onSigint);
-          reader.releaseLock();
         }
 
         logMonitor(MonitorCode.COMMAND_GET_CONSOLE_SUCCESS, { m1: produced });
@@ -231,17 +217,14 @@ export function registerGetConsoleCommand(program: Command, context: Context) {
       }
 
       const messages: ConsoleMessage[] = [];
+      const events = session.events({
+        idleMs: 500,
+        maxMs: 5_000,
+        onIdle: () => pendingEnableCount > 0,
+      });
+      dispatchSetup();
 
-      for await (
-        const value of readUntilIdle(stream, {
-          idleMs: 500,
-          maxMs: 5000,
-          onIdle: () => pendingRequests.size > 0,
-        })
-      ) {
-        if ('id' in value && typeof value.id === 'number') {
-          pendingRequests.delete(value.id);
-        }
+      for await (const value of events) {
         if (value.method !== 'Runtime.consoleAPICalled') continue;
         const params = value.params as ConsoleMessage;
         if (!allowedLevels.includes(params.type)) continue;

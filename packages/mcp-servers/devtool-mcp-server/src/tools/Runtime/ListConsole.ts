@@ -2,11 +2,8 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { randomInt } from 'node:crypto';
 import * as z from 'zod';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { raceWithTimeout } from '../../utils/raceWithTimeout.ts';
-import { readableFromIterable } from '../../utils/readableFromIterable.ts';
 import { defineTool } from '../defineTool.ts';
 
 interface ConsoleCallFrame {
@@ -69,7 +66,7 @@ export const ListConsole = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params }, response, context) {
+  async handler({ params, extra }, response, context) {
     const connector = context.connector();
 
     const {
@@ -80,97 +77,64 @@ export const ListConsole = /*#__PURE__*/ defineTool({
       thread: threads = ['background', 'main'],
     } = params;
 
-    const requestId = randomInt(10_000, 50_000);
-    const requests = [
-      { method: 'Page.enable' },
-      ...threads.flatMap(t => [
-        {
-          method: 'Runtime.disable',
-          sessionId: t === 'main' ? 'Main' : undefined,
-        },
-        {
-          method: 'Runtime.enable',
-          sessionId: t === 'main' ? 'Main' : undefined,
-        },
-      ]),
-    ].map((request, index) => ({ id: requestId + index, ...request }));
-    const pendingRequests = new Set(
-      requests
-        .filter(request => request.method !== 'Runtime.disable')
-        .map(request => request.id),
-    );
-
-    await using stream = await connector.sendCDPStream(
+    await using session = await connector.openCDPSession(
       params.clientId,
       params.sessionId,
-      readableFromIterable(requests),
+      { signal: extra.signal },
     );
+
+    let pendingSetupCount = 0;
+    const events = session.events({
+      idleMs: 500,
+      maxMs: 5_000,
+      onIdle: () => pendingSetupCount > 0,
+      signal: extra.signal,
+    });
+
+    const trackSetup = (promise: Promise<unknown>) => {
+      pendingSetupCount++;
+      void promise
+        .finally(() => {
+          pendingSetupCount--;
+        })
+        .catch(() => {});
+    };
+
+    trackSetup(session.call('Page.enable'));
+    for (const t of threads) {
+      const isMainThread = t === 'main';
+      session.send('Runtime.disable', undefined, { isMainThread });
+      trackSetup(session.call('Runtime.enable', undefined, { isMainThread }));
+    }
 
     const messages: ConsoleMessage[] = [];
     let skipped = 0;
 
-    const reader = stream.getReader();
-    const IDLE_TIMEOUT = 500;
-    const MAX_TOTAL_TIME = 5000;
-    const startTime = Date.now();
-
-    try {
-      while (true) {
-        const remaining = MAX_TOTAL_TIME - (Date.now() - startTime);
-        if (remaining <= 0) {
-          await reader.cancel();
-          break;
-        }
-        // A slow Runtime.enable response is still setup, not an idle console.
-        const timeout = pendingRequests.size > 0
-          ? remaining
-          : Math.min(IDLE_TIMEOUT, remaining);
-        const result = await raceWithTimeout(
-          reader.read(),
-          timeout,
-          'timeout' as const,
-        );
-        if (result === 'timeout') {
-          await reader.cancel();
-          break;
-        }
-
-        const { done, value } = result;
-        if (done) break;
-
-        if ('id' in value && typeof value.id === 'number') {
-          pendingRequests.delete(value.id);
-        }
-
-        if (value.method === 'Runtime.consoleAPICalled') {
-          const message = value.params as ConsoleMessage;
-          if (
-            !level.includes(
-              message.type as 'log' | 'info' | 'warning' | 'error',
-            )
-          ) {
-            continue;
-          }
-
-          if (skipped < offset) {
-            skipped++;
-            continue;
-          }
-
-          if (!includeStackTraces && message.type !== 'error') {
-            delete message.stackTrace;
-          }
-
-          messages.push(message);
-
-          if (limit && messages.length >= limit) {
-            await reader.cancel();
-            break;
-          }
-        }
+    for await (const value of events) {
+      if (value.method !== 'Runtime.consoleAPICalled') continue;
+      const message = value.params as ConsoleMessage;
+      if (
+        !level.includes(
+          message.type as 'log' | 'info' | 'warning' | 'error',
+        )
+      ) {
+        continue;
       }
-    } finally {
-      reader.releaseLock();
+
+      if (skipped < offset) {
+        skipped++;
+        continue;
+      }
+
+      if (!includeStackTraces && message.type !== 'error') {
+        delete message.stackTrace;
+      }
+
+      messages.push(message);
+
+      if (limit && messages.length >= limit) {
+        break;
+      }
     }
 
     response.appendLines(
