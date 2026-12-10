@@ -5,6 +5,10 @@
 import * as z from 'zod';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
 import { defineTool } from '../defineTool.ts';
+import {
+  createCdpCallSignal,
+  openCallCdpSession,
+} from '../openCallCdpSession.ts';
 
 function wrapExpression(expression: string): string {
   return `(function(){var __a=globalThis.multiApps&&globalThis.multiApps[globalThis.currentDebugAppId||globalThis.currentAppId];var lynx=__a&&__a.lynx,nativeLynx=lynx&&lynx.getNativeLynx();return(${expression});})()`;
@@ -47,7 +51,7 @@ export const Evaluate = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: false,
   },
-  async handler({ params }, response, context) {
+  async handler({ params, extra }, response, context) {
     const connector = context.connector();
     const isMainThread = params.thread === 'main';
 
@@ -68,23 +72,33 @@ export const Evaluate = /*#__PURE__*/ defineTool({
       ].filter(([, value]) => value !== undefined),
     );
 
+    let result: unknown;
     if (!isMainThread) {
-      // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
-      await connector.sendCDPMessage(
+      await using session = await openCallCdpSession(
+        connector,
         params.clientId,
         params.sessionId,
+        extra.signal,
+      );
+      // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
+      await session.call(
         'Debugger.enable',
         {},
+        { signal: createCdpCallSignal(extra.signal) },
+      );
+      result = await session.call('Runtime.evaluate', evaluateParams, {
+        signal: createCdpCallSignal(extra.signal),
+      });
+    } else {
+      result = await connector.sendCDPMessage(
+        params.clientId,
+        params.sessionId,
+        'Runtime.evaluate',
+        evaluateParams,
+        true,
+        createCdpCallSignal(extra.signal),
       );
     }
-
-    const result = await connector.sendCDPMessage(
-      params.clientId,
-      params.sessionId,
-      'Runtime.evaluate',
-      evaluateParams,
-      isMainThread,
-    );
 
     response.appendLines(JSON.stringify(result, null, 2));
   },

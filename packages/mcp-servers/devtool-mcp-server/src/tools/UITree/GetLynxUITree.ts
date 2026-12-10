@@ -4,6 +4,10 @@
 
 import { clientId, sessionId } from '../../schema/index.ts';
 import { defineTool } from '../defineTool.ts';
+import {
+  createCdpCallSignal,
+  openCallCdpSession,
+} from '../openCallCdpSession.ts';
 
 export const GetLynxUITree = /*#__PURE__*/ defineTool({
   name: 'UITree_getLynxUITree',
@@ -16,18 +20,23 @@ export const GetLynxUITree = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params: { clientId, sessionId } }, response, context) {
+  async handler({ params: { clientId, sessionId }, extra }, response, context) {
     const connector = context.connector();
-
-    await connector.sendCDPMessage(clientId, sessionId, 'UITree.enable', {
-      useCompression: true,
-    });
-
-    const result = await connector.sendCDPMessage(
+    await using session = await openCallCdpSession(
+      connector,
       clientId,
       sessionId,
-      'UITree.getLynxUITree',
+      extra.signal,
     );
+
+    await session.call(
+      'UITree.enable',
+      { useCompression: true },
+      { signal: createCdpCallSignal(extra.signal) },
+    );
+    const result = await session.call('UITree.getLynxUITree', undefined, {
+      signal: createCdpCallSignal(extra.signal),
+    });
 
     response.appendLines(JSON.stringify(result));
   },

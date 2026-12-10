@@ -4,6 +4,10 @@
 
 import { clientId, sessionId, thread } from '../../schema/index.ts';
 import { defineTool } from '../defineTool.ts';
+import {
+  createCdpCallSignal,
+  openCallCdpSession,
+} from '../openCallCdpSession.ts';
 
 export const GetHeapUsage = /*#__PURE__*/ defineTool({
   name: 'Runtime_getHeapUsage',
@@ -16,23 +20,25 @@ export const GetHeapUsage = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params }, response, context) {
+  async handler({ params, extra }, response, context) {
     const connector = context.connector();
-
-    await connector.sendCDPMessage(
+    const isMainThread = params.thread === 'main';
+    await using session = await openCallCdpSession(
+      connector,
       params.clientId,
       params.sessionId,
-      'Runtime.enable',
-      {},
-      params.thread === 'main',
+      extra.signal,
     );
 
-    const result = await connector.sendCDPMessage(
-      params.clientId,
-      params.sessionId,
+    await session.call(
+      'Runtime.enable',
+      {},
+      { isMainThread, signal: createCdpCallSignal(extra.signal) },
+    );
+    const result = await session.call(
       'Runtime.getHeapUsage',
       {},
-      params.thread === 'main',
+      { isMainThread, signal: createCdpCallSignal(extra.signal) },
     );
 
     response.appendLines(JSON.stringify(result, null, 2));

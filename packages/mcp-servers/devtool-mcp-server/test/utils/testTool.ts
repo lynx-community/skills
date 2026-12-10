@@ -15,10 +15,59 @@ export function createToolContext<Schema extends z.ZodRawShape>(
   clientId: string,
   defaultSessionId?: number,
 ) {
+  const normalizedConnector = typeof connector.openCDPSession === 'function'
+      || typeof connector.sendCDPMessage !== 'function'
+    ? connector
+    : ({
+      ...connector,
+      async openCDPSession(
+        targetClientId: string,
+        targetSessionId: number,
+        options?: { signal?: AbortSignal; },
+      ) {
+        return {
+          closed: Promise.resolve(),
+          on: () => () => {},
+          onAny: () => () => {},
+          waitForEvent: async () => undefined as never,
+          events: () => undefined as never,
+          send: (
+            method: string,
+            params?: unknown,
+            callOptions?: { isMainThread?: boolean; signal?: AbortSignal; },
+          ) => {
+            void connector.sendCDPMessage(
+              targetClientId,
+              targetSessionId,
+              method,
+              params as never,
+              callOptions?.isMainThread ?? false,
+              callOptions?.signal ?? options?.signal,
+            );
+          },
+          call: async (
+            method: string,
+            params?: unknown,
+            callOptions?: { isMainThread?: boolean; signal?: AbortSignal; },
+          ) =>
+            await connector.sendCDPMessage(
+              targetClientId,
+              targetSessionId,
+              method,
+              params as never,
+              callOptions?.isMainThread ?? false,
+              callOptions?.signal ?? options?.signal,
+            ) as never,
+          close: async () => {},
+          [Symbol.asyncDispose]: async () => {},
+        };
+      },
+    } as unknown as Connector);
+
   const call = async <T = unknown>(
     params: Partial<z.infer<z.ZodObject<Schema>>> = {},
   ): Promise<T> => {
-    const ctx = new McpContext(connector);
+    const ctx = new McpContext(normalizedConnector);
     const resp = new McpResponse();
 
     // Auto-fill parameters
