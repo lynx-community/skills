@@ -3,61 +3,41 @@
 // LICENSE file in the root directory of this source tree.
 
 import { clientId, sessionId } from '../../schema/index.ts';
-import { raceWithTimeout } from '../../utils/raceWithTimeout.ts';
-import { readableFromIterable } from '../../utils/readableFromIterable.ts';
 import { defineTool } from '../defineTool.ts';
 
 export const ListScripts = /*#__PURE__*/ defineTool({
   name: 'Debugger_listScripts',
   description:
-    'List all parsed scripts. If no scripts found, it means that the page is opened before the DevTool connected. Use `Page_reload` to reload the page and get the scripts again.',
+    'List all scripts parsed in the given Lynx session. Returns script IDs and URLs. If no scripts found, it means that the page is opened before the DevTool connected. Use `Page_reload` to reload the page and get the scripts again.',
+  annotations: {
+    readOnlyHint: true,
+  },
   schema: {
     clientId,
     sessionId,
   },
-  annotations: {
-    readOnlyHint: true,
-  },
   async handler({ params, extra }, response, context) {
     const connector = context.connector();
 
-    await using stream = await connector.sendCDPStream(
+    await using session = await connector.openCDPSession(
       params.clientId,
       params.sessionId,
-      readableFromIterable([{
-        method: 'Debugger.enable',
-      }]),
       { signal: extra.signal },
     );
 
+    const events = session.events({
+      idleMs: 200,
+      maxMs: 2_000,
+      signal: extra.signal,
+    });
+
+    session.send('Debugger.enable');
+
     const scripts: { scriptId: string; url: string; }[] = [];
-
-    const reader = stream.getReader();
-    const IDLE_TIMEOUT = 200;
-    const MAX_TOTAL_TIME = 2000;
-    const startTime = Date.now();
-
-    try {
-      while (Date.now() - startTime < MAX_TOTAL_TIME) {
-        const result = await raceWithTimeout(
-          reader.read(),
-          IDLE_TIMEOUT,
-          'timeout' as const,
-        );
-        if (result === 'timeout') {
-          await reader.cancel();
-          break;
-        }
-
-        const { done, value } = result;
-        if (done) break;
-
-        if (value.method === 'Debugger.scriptParsed') {
-          scripts.push(value.params as never);
-        }
+    for await (const message of events) {
+      if (message.method === 'Debugger.scriptParsed') {
+        scripts.push(message.params as { scriptId: string; url: string; });
       }
-    } finally {
-      reader.releaseLock();
     }
 
     response.appendLines(

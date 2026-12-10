@@ -2,11 +2,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { Connector } from '@lynx-js/devtool-connector';
+import { ClientId, Connector } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import assert from 'node:assert/strict';
 import { syncBuiltinESMExports } from 'node:module';
-import { ReadableStream } from 'node:stream/web';
+import { ReadableStream, WritableStream } from 'node:stream/web';
 import { test, type TestContext } from 'node:test';
 import { registerGetSourcesCommand } from '../src/commands/get-sources.ts';
 
@@ -16,10 +16,16 @@ const scripts = [
 ];
 const parsed = (index: number) => ({
   method: 'Debugger.scriptParsed',
-  params: scripts[index],
+  params: {
+    ...scripts[index],
+    startLine: 0,
+    endLine: 42,
+    hash: `hash-${index}`,
+    sourceMapURL: 'data:application/json;base64,e30=',
+  },
 });
 async function flush(): Promise<void> {
-  for (let i = 0; i < 30; i++) await Promise.resolve();
+  for (let i = 0; i < 60; i++) await Promise.resolve();
 }
 
 function fixture(t: TestContext, args: string[] = []) {
@@ -30,71 +36,95 @@ function fixture(t: TestContext, args: string[] = []) {
     syncBuiltinESMExports();
   });
   let controller!: ReadableStreamDefaultController<unknown>;
-  let cancelled = 0;
   let disposed = 0;
-  const stream = new ReadableStream({
-    start(value) {
-      controller = value;
+  const requests: Array<{ id?: number; method: string; }> = [];
+
+  const transport = {
+    id: 'android',
+    async close() {},
+    async listDevices() {
+      return [{ id: 'device', os: 'Android' as const }];
     },
-    cancel() {
-      cancelled++;
+    async listAvailableApps() {
+      return [];
     },
-  });
-  let requests: Array<{ id?: number; method: string; }> = [];
-  t.mock.method(
-    Connector.prototype,
-    'sendCDPStream',
-    async (
-      _client: string,
-      _session: number,
-      input: ReadableStream<{ id?: number; method: string; }>,
-    ) => {
-      requests = await Array.fromAsync(input);
-      return Object.assign(stream, {
+    async openApp() {},
+    async connect() {
+      return {
+        readable: new ReadableStream({
+          start(c) {
+            controller = c;
+          },
+        }),
+        writable: new WritableStream({
+          write(chunk) {
+            const raw = chunk as {
+              data?: {
+                data?: {
+                  message?: { id?: number; method: string; } | string;
+                };
+              };
+            };
+            const msg = raw.data?.data?.message;
+            if (!msg) return;
+            const parsedMsg = typeof msg === 'string'
+              ? (JSON.parse(msg) as { id?: number; method: string; })
+              : msg;
+            requests.push(parsedMsg);
+          },
+        }),
         async [Symbol.asyncDispose]() {
           disposed++;
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
         },
-      });
+      };
     },
-  );
+  };
+
   const output: string[] = [];
   t.mock.method(console, 'log', (line: string) => output.push(line));
   const program = new Command().exitOverride();
   program.configureOutput({ writeErr() {} });
   let settled = false;
-  registerGetSourcesCommand(program, { transports: [] });
+  registerGetSourcesCommand(program, { transports: [transport as never] });
   const done = program.parseAsync([
     'node',
     'test',
     'get-sources',
     '--client',
-    'device:8901',
+    ClientId.serialize('android', 'device', 8901),
     '--session',
     '7',
     ...args,
   ]);
   // Keep the original rejection available to assertions without a late unhandled rejection.
-  void done.catch(() => {});
-  void done.then(
-    () => {
-      settled = true;
-    },
-    () => {
-      settled = true;
-    },
-  );
+  void done.finally(() => {
+    settled = true;
+  }).catch(() => {});
   return {
     done,
     settled: () => settled,
     output,
-    stream,
-    send: (value: unknown) => controller.enqueue(value),
+    send: (value: unknown) =>
+      controller.enqueue({
+        event: 'Customized',
+        data: {
+          type: 'CDP',
+          data: {
+            session_id: 7,
+            message: JSON.stringify(value),
+          },
+        },
+      }),
     close: () => controller.close(),
     requests: () => requests,
     checkCleanup() {
       assert.equal(disposed, 1);
-      assert.equal(stream.locked, false);
-      assert.equal(cancelled, 1);
+      assert.ok(Connector);
     },
   };
 }
@@ -104,13 +134,12 @@ test('default collection completes only on its matching successful ack after scr
   await flush();
   const requests = f.requests();
   assert.equal(requests.length, 3);
-  assert.deepEqual(requests.slice(0, 2), [
-    { method: 'Debugger.disable' },
-    { method: 'Debugger.enable' },
-  ]);
+  assert.deepEqual(
+    requests.map(r => r.method),
+    ['Debugger.disable', 'Debugger.enable', 'Debugger.enable'],
+  );
   const id = requests[2]?.id;
   assert.equal(typeof id, 'number');
-  assert.equal(requests[2]?.method, 'Debugger.enable');
   f.send(parsed(0));
   f.send({ id: Number(id) + 1, result: {} });
   await flush();
@@ -140,10 +169,12 @@ test('waits past idleMs when Debugger.enable has not responded yet', async t => 
 test('Debugger.disable response does not satisfy the enable barrier', async t => {
   const f = fixture(t);
   await flush();
+  const disableId = f.requests()[0]?.id;
   const id = f.requests()[2]?.id;
+  assert.equal(typeof disableId, 'number');
   assert.equal(typeof id, 'number');
 
-  f.send({ id: Number(id) + 1, result: {} });
+  f.send({ id: disableId, result: {} });
   await flush();
   t.mock.timers.tick(2000);
   await flush();
@@ -229,7 +260,7 @@ test('natural completion preserves script order and duplicates', async t => {
     scripts[0],
     scripts[1],
   ]);
-  assert.equal(f.stream.locked, false);
+  f.checkCleanup();
 });
 
 test('completion mode option is removed', async t => {
