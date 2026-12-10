@@ -193,7 +193,6 @@ Use the streaming APIs when you need event-style output, such as console events 
 
 ```js
 import { createDefaultConnector } from "agent-lynx/connector";
-import { ReadableStream } from "node:stream/web";
 
 const connector = createDefaultConnector();
 const [client] = await connector.listClients();
@@ -208,22 +207,14 @@ if (!session) {
   throw new Error("No Lynx sessions found");
 }
 
-const outputStream = await connector.sendCDPStream(
+await using cdpSession = await connector.openCDPSession(
   client.id,
   session.session_id,
-  ReadableStream.from([
-    { method: "Runtime.enable" },
-  ]),
 );
 
-try {
-  for await (const message of outputStream) {
-    console.log(message.method, message.params);
-    break;
-  }
-} finally {
-  await outputStream[Symbol.asyncDispose]();
-}
+const firstConsoleEvent = cdpSession.waitForEvent("Runtime.consoleAPICalled");
+cdpSession.send("Runtime.enable");
+console.log(await firstConsoleEvent);
 ```
 
 ## Example: construct transports manually

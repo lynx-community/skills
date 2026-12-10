@@ -145,4 +145,4 @@ writeFileSync('page-report.json', JSON.stringify({
 
 `createDefaultConnector()` 与 CLI 共享本地 daemon 管理的应用连接。`sendCDPMessage` 对选中的页面执行协议请求；`evaluateExpression` 默认在后台 VM 中执行，并准备页面对应的 `lynx` 上下文。结果直接返回为 JavaScript 对象，无需解析进程输出。
 
-除了页面检查，还可以用 `sendAppMessage` 调用宿主能力，或用 `sendCDPStream` 组合输入事件、订阅运行时消息。更多用法见 `lynx-community/skills` 中的[程序化使用介绍](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/SKILL.md#use-as-a-library)、[Connector 详细示例](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/references/library-usage.md)和[点击与双击示例](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/examples/programmatic-touch-click-and-double-click.md)。
+除了页面检查，还可以用 `sendAppMessage` 调用宿主能力，或用 `openCDPSession` 组合输入事件、订阅运行时消息。更多用法见 `lynx-community/skills` 中的[程序化使用介绍](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/SKILL.md#use-as-a-library)、[Connector 详细示例](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/references/library-usage.md)和[点击与双击示例](https://github.com/lynx-community/skills/blob/release/skills/lynx-devtool/examples/programmatic-touch-click-and-double-click.md)。
