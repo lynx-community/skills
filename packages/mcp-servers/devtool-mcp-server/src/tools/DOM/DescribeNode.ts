@@ -11,6 +11,10 @@ import {
   sessionId,
 } from '../../schema/index.ts';
 import { defineTool } from '../defineTool.ts';
+import {
+  createCdpCallSignal,
+  openCallCdpSession,
+} from '../openCallCdpSession.ts';
 
 export const DescribeNode = /*#__PURE__*/ defineTool({
   name: 'DOM_describeNode',
@@ -27,19 +31,27 @@ export const DescribeNode = /*#__PURE__*/ defineTool({
     readOnlyHint: true,
   },
   async handler(
-    { params: { clientId, sessionId, nodeId, backendNodeId, depth, pierce } },
+    {
+      params: { clientId, sessionId, nodeId, backendNodeId, depth, pierce },
+      extra,
+    },
     response,
     context,
   ) {
     const connector = context.connector();
-
-    await connector.sendCDPMessage(clientId, sessionId, 'DOM.enable', {
-      useCompression: true,
-    });
-
-    const result = await connector.sendCDPMessage(
+    await using session = await openCallCdpSession(
+      connector,
       clientId,
       sessionId,
+      extra.signal,
+    );
+
+    await session.call(
+      'DOM.enable',
+      { useCompression: true },
+      { signal: createCdpCallSignal(extra.signal) },
+    );
+    const result = await session.call(
       'DOM.describeNode',
       {
         nodeId,
@@ -47,6 +59,7 @@ export const DescribeNode = /*#__PURE__*/ defineTool({
         depth,
         pierce,
       },
+      { signal: createCdpCallSignal(extra.signal) },
     );
 
     response.appendLines(JSON.stringify(result));
