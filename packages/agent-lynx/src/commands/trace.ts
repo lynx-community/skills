@@ -2,13 +2,12 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { type CDPResponseMessage, Connector } from '@lynx-js/devtool-connector';
+import { Connector } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ReadableStream } from 'node:stream/web';
 import { cliPlaceholder, DEFAULT_CLI_PLACEHOLDER } from '../cli-invocation.ts';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import { registerTraceQueryCommands } from './trace-query.ts';
@@ -81,8 +80,8 @@ type TraceConnector = Pick<
   Connector,
   | 'getGlobalSwitch'
   | 'listClients'
+  | 'openCDPSession'
   | 'sendCDPMessage'
-  | 'sendCDPStream'
   | 'setGlobalSwitch'
 >;
 
@@ -235,45 +234,44 @@ export async function runTraceEnd(
   const signal = AbortSignal.timeout(timeoutMs);
 
   try {
-    await using stream = await connector.sendCDPStream(
-      clientId,
-      -1,
-      // eslint-disable-next-line n/no-unsupported-features/node-builtins -- Supported by the package's Node versions.
-      ReadableStream.from([{ method: 'Tracing.end', params: {} }]),
+    await using session = await connector.openCDPSession(clientId, -1, {
+      signal,
+    });
+    const completePromise = session.waitForEvent<
+      TraceCompleteParams | undefined
+    >(
+      'Tracing.tracingComplete',
       { signal },
     );
+    void completePromise.catch(() => {});
 
-    for await (
-      const value of stream as unknown as AsyncIterable<
-        CDPResponseMessage & {
-          method?: string;
-          params?: TraceCompleteParams;
-          error?: { message?: string; };
-        }
-      >
-    ) {
-      if (value.error) {
+    await session.call('Tracing.end', {}, { signal }).catch((err: unknown) => {
+      const raw = (err as { cause?: { error?: { message?: string; }; }; })
+        ?.cause?.error;
+      if (raw) {
         throw new Error(
-          value.error.message || 'Tracing.end returned an unknown CDP error.',
+          raw.message || 'Tracing.end returned an unknown CDP error.',
+          { cause: err },
         );
       }
-      if (value.method !== 'Tracing.tracingComplete') continue;
+      throw err;
+    });
 
-      const rawHandle = value.params?.stream;
-      const streamHandle = rawHandle === undefined ? '' : String(rawHandle);
-      if (!/^\d+$/.test(streamHandle)) {
-        throw new Error(
-          value.params?.dataLossOccurred
-            ? 'Tracing completed with data loss and did not return a readable stream handle.'
-            : 'Tracing.tracingComplete did not return a readable stream handle.',
-        );
-      }
-
-      return {
-        stream: streamHandle,
-        dataLossOccurred: value.params?.dataLossOccurred === true,
-      };
+    const params = (await completePromise) ?? {};
+    const rawHandle = params.stream;
+    const streamHandle = rawHandle === undefined ? '' : String(rawHandle);
+    if (!/^\d+$/.test(streamHandle)) {
+      throw new Error(
+        params.dataLossOccurred
+          ? 'Tracing completed with data loss and did not return a readable stream handle.'
+          : 'Tracing.tracingComplete did not return a readable stream handle.',
+      );
     }
+
+    return {
+      stream: streamHandle,
+      dataLossOccurred: params.dataLossOccurred === true,
+    };
   } catch (error) {
     if (
       isAbortError(error)
@@ -283,6 +281,16 @@ export async function runTraceEnd(
         `Trace end timed out after ${
           timeoutMs / 1_000
         } seconds before Tracing.tracingComplete was received.`,
+        { cause: error },
+      );
+    }
+    if (
+      error instanceof Error
+      && error.message.includes('ended cleanly (EOF)')
+    ) {
+      throw new Error(
+        'Trace stream closed before Tracing.tracingComplete was received. '
+          + 'Make sure tracing was started and the device is still connected.',
         { cause: error },
       );
     }
@@ -302,11 +310,6 @@ export async function runTraceEnd(
     }
     throw error;
   }
-
-  throw new Error(
-    'Trace stream closed before Tracing.tracingComplete was received. '
-      + 'Make sure tracing was started and the device is still connected.',
-  );
 }
 
 function validateStreamHandle(
@@ -346,49 +349,69 @@ export async function runTraceReadData(
   try {
     await fs.mkdir(path.dirname(outputPath), { recursive: true });
     temporaryFile = await fs.open(temporaryPath, 'wx');
-
-    for (;;) {
-      const chunk = await waitForStreamIO(
-        connector.sendCDPMessage<
-          TraceIOReadResult,
-          { handle: string; size: number; }
-        >(
-          clientId,
-          -1,
-          'IO.read',
-          { handle: streamHandle, size: IO_READ_CHUNK_SIZE },
-        ),
+    let session:
+      | Awaited<ReturnType<TraceConnector['openCDPSession']>>
+      | undefined;
+    try {
+      session = await waitForStreamIO(
+        connector.openCDPSession(clientId, -1, { signal }),
         signal,
         `Trace download timed out after ${
           timeoutMs / 1_000
         } seconds while reading stream ${streamHandle}.`,
       );
 
-      if (chunk.data) {
-        const data = Buffer.from(
-          chunk.data,
-          chunk.base64Encoded === false ? 'utf8' : 'base64',
+      for (;;) {
+        const chunk = await waitForStreamIO(
+          session.call<
+            TraceIOReadResult,
+            { handle: string; size: number; }
+          >(
+            'IO.read',
+            { handle: streamHandle, size: IO_READ_CHUNK_SIZE },
+            { signal },
+          ),
+          signal,
+          `Trace download timed out after ${
+            timeoutMs / 1_000
+          } seconds while reading stream ${streamHandle}.`,
         );
-        await temporaryFile.write(data);
-        bytesWritten += data.byteLength;
-      }
-      if (chunk.eof) break;
-    }
 
-    await temporaryFile.close();
-    temporaryFile = undefined;
-    await fs.rename(temporaryPath, outputPath);
-    published = true;
-    return { filePath: outputPath, bytesWritten };
-  } finally {
-    await waitForStreamIO(
-      connector.sendCDPMessage(clientId, -1, 'IO.close', {
-        handle: streamHandle,
-      }),
+        if (chunk.data) {
+          const data = Buffer.from(
+            chunk.data,
+            chunk.base64Encoded === false ? 'utf8' : 'base64',
+          );
+          await temporaryFile.write(data);
+          bytesWritten += data.byteLength;
+        }
+        if (chunk.eof) break;
+      }
+
+      await temporaryFile.close();
+      temporaryFile = undefined;
+      await fs.rename(temporaryPath, outputPath);
+      published = true;
+      return { filePath: outputPath, bytesWritten };
+    } finally {
       // eslint-disable-next-line n/no-unsupported-features/node-builtins -- Node 18+ exposes AbortSignal.timeout.
-      AbortSignal.timeout(IO_CLOSE_TIMEOUT_MS),
-      `IO.close timed out for trace stream ${streamHandle}.`,
-    ).catch(() => {});
+      const closeSignal = AbortSignal.timeout(IO_CLOSE_TIMEOUT_MS);
+      await waitForStreamIO(
+        session
+          ? session.call(
+            'IO.close',
+            { handle: streamHandle },
+            { signal: closeSignal },
+          )
+          : connector.sendCDPMessage(clientId, -1, 'IO.close', {
+            handle: streamHandle,
+          }),
+        closeSignal,
+        `IO.close timed out for trace stream ${streamHandle}.`,
+      ).catch(() => {});
+      await session?.close().catch(() => {});
+    }
+  } finally {
     await temporaryFile?.close().catch(() => {});
     if (!published) await fs.unlink(temporaryPath).catch(() => {});
   }
