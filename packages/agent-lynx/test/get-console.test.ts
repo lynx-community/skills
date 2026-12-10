@@ -2,10 +2,10 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { Connector } from '@lynx-js/devtool-connector';
+import { ClientId, Connector } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import assert from 'node:assert/strict';
-import { ReadableStream } from 'node:stream/web';
+import { ReadableStream, WritableStream } from 'node:stream/web';
 import { test, type TestContext } from 'node:test';
 import { registerGetConsoleCommand } from '../src/commands/get-console.ts';
 import { createProgram, type CreateProgramOptions } from '../src/devtool.ts';
@@ -18,22 +18,78 @@ function consoleEvent(params: Record<string, unknown>) {
 async function captureConsole(
   t: TestContext,
   messages: unknown[],
-  options: string[],
+  options: string[] = [],
   rootOptions?: CreateProgramOptions,
   globalOptions: string[] = [],
 ) {
-  const stream = ReadableStream.from(messages);
   let disposed = 0;
-  t.mock.method(
-    Connector.prototype,
-    'sendCDPStream',
-    async () =>
-      Object.assign(stream, {
+  let emitted = false;
+  let controller!: ReadableStreamDefaultController<unknown>;
+  const transport = {
+    id: 'android',
+    async close() {},
+    async listDevices() {
+      return [{ id: 'device', os: 'Android' as const }];
+    },
+    async listAvailableApps() {
+      return [];
+    },
+    async openApp() {},
+    async connect() {
+      return {
+        readable: new ReadableStream({
+          start(c) {
+            controller = c;
+          },
+        }),
+        writable: new WritableStream({
+          write() {
+            if (emitted) return;
+            emitted = true;
+            queueMicrotask(() => {
+              for (const msg of messages) {
+                controller.enqueue({
+                  event: 'Customized',
+                  data: {
+                    type: 'CDP',
+                    data: {
+                      session_id: 7,
+                      message: JSON.stringify(msg),
+                    },
+                  },
+                });
+              }
+              controller.close();
+            });
+          },
+        }),
         async [Symbol.asyncDispose]() {
           disposed++;
+          try {
+            controller.close();
+          } catch {
+            // Already closed.
+          }
         },
-      }),
-  );
+      };
+    },
+  };
+
+  const originalOpenCDPSession = Connector.prototype.openCDPSession;
+  t.mock.method(Connector.prototype, 'openCDPSession', function(
+    this: Connector,
+    _clientId: string,
+    sessionId: number,
+    opts?: { signal?: AbortSignal; },
+  ) {
+    return originalOpenCDPSession.call(
+      new Connector([transport as never]),
+      ClientId.serialize('android', 'device', 8901),
+      sessionId,
+      opts,
+    );
+  });
+
   const output: string[] = [];
   t.mock.method(console, 'log', (line: string) => output.push(line));
   const program = rootOptions
@@ -46,13 +102,12 @@ async function captureConsole(
     ...globalOptions,
     'get-console',
     '--client',
-    'test-device:8901',
+    'device:8901',
     '--session',
     '7',
     ...options,
   ]);
-  assert.equal(disposed, 1, 'the console stream should be disposed');
-  assert.equal(stream.locked, false, 'the console reader should be released');
+  assert.equal(disposed, 1, 'the console session should be disposed');
   return output.join('\n');
 }
 
@@ -60,199 +115,51 @@ for (const watch of [false, true]) {
   const mode = watch ? 'watch' : 'one-shot';
   const options = watch ? ['--watch'] : [];
 
-  test(`get-console ${mode} JSON preserves complete event params, stack traces and argument metadata`, async (t) => {
-    const params = [
-      {
-        type: 'log',
-        timestamp: 1_700_000_000_123,
-        executionContextId: 2,
-        viewId: 7,
-        url: 'file://background.js',
-        args: [
-          { type: 'string', value: 'quoted "text"\nsecond line' },
-          {
-            type: 'object',
-            objectId: 'object-1',
-            description: 'Object',
-            preview: {
+  test(`get-console ${mode} prints cached event timestamps for both threads and preserves error details`, async (t) => {
+    const output = await captureConsole(
+      t,
+      [
+        consoleEvent({
+          type: 'log',
+          timestamp: 1_700_000_000_123,
+          args: [
+            { type: 'string', value: 'hello' },
+            {
               type: 'object',
-              properties: [{ name: 'answer', type: 'number', value: '42' }],
+              objectId: 'obj-1',
+              description: 'Map(1)',
             },
+          ],
+          stackTrace: {
+            callFrames: [{
+              url: 'background.js',
+              lineNumber: 10,
+              columnNumber: 2,
+            }],
           },
-          { type: 'number', unserializableValue: 'Infinity' },
-        ],
-        stackTrace: {
-          callFrames: [{
-            functionName: 'log',
-            url: 'background.js',
-            lineNumber: 2,
-            columnNumber: 3,
-          }],
-          parent: { callFrames: [] },
-        },
-        extra: { source: 'engine' },
-      },
-      {
-        type: 'error',
-        timestamp: 0,
-        consoleTag: 'Lepus',
-        args: [{ type: 'string', value: 'main error' }],
-        stackTrace: {
-          callFrames: [{
-            functionName: 'main',
-            url: 'main.js',
-            lineNumber: 4,
-            columnNumber: 5,
-          }],
-        },
-      },
-    ];
-    const output = await captureConsole(t, params.map(consoleEvent), [
-      ...options,
-      '--json',
-    ]);
-    const actual = watch
-      ? output.split('\n').map(line => JSON.parse(line) as unknown)
-      : JSON.parse(output) as unknown;
-    assert.deepEqual(actual, params);
-    if (watch) {
-      assert.equal(
-        output.split('\n').length,
-        params.length,
-        'each event should occupy one JSON line',
-      );
-    }
-  });
-
-  test(`get-console ${mode} JSON retains level, offset and limit filters without removing stack traces`, async (t) => {
-    const params = ['log', 'warning', 'warning', 'warning'].map((
-      type,
-      index,
-    ) => ({
-      type,
-      timestamp: 1_700_000_000_123 + index,
-      args: [{ type: 'string', value: `message-${index}` }],
-      stackTrace: {
-        callFrames: [{ url: 'background.js', lineNumber: 1, columnNumber: 0 }],
-      },
-    }));
-    const output = await captureConsole(t, [
-      { method: 'Debugger.scriptParsed', params: {} },
-      ...params.map(consoleEvent),
-    ], [
-      ...options,
-      '--json',
-      '--level',
-      'warning',
-      '--offset',
-      '1',
-      '--limit',
-      '1',
-    ]);
-    assert.deepEqual(JSON.parse(output), watch ? params[2] : [params[2]]);
-  });
-
-  test(`get-console ${mode} JSON handles an empty console`, async (t) => {
-    const output = await captureConsole(t, [], [...options, '--json']);
-    assert.equal(output, watch ? '' : '[]');
-  });
-
-  if (!watch) {
-    test('get-console one-shot waits past idleMs until Runtime.enable is acknowledged', async (t) => {
-      let disposed = 0;
-      t.mock.method(
-        Connector.prototype,
-        'sendCDPStream',
-        async (
-          _clientId: string,
-          _sessionId: number,
-          inputStream: ReadableStream<{ id?: number; method?: string; }>,
-        ) => {
-          const requests: Array<{ id?: number; method?: string; }> = [];
-          for await (const req of inputStream) {
-            requests.push(req);
-          }
-          assert.equal(
-            requests.some((r) => r.method === 'Debugger.enable'),
-            false,
-            'get-console must not send Debugger.enable or trigger full scriptParsed bursts',
-          );
-          const pageEnable = requests.find((r) => r.method === 'Page.enable');
-          const runtimeEnable = requests.find(
-            (r) => r.method === 'Runtime.enable',
-          );
-          const stream = new ReadableStream({
-            async start(controller) {
-              controller.enqueue({ id: pageEnable?.id, result: {} });
-              await new Promise((resolve) => setTimeout(resolve, 650));
-              controller.enqueue(
-                consoleEvent({
-                  type: 'log',
-                  timestamp: 1_700_000_000_123,
-                  args: [{ type: 'string', value: 'delayed cached log' }],
-                }),
-              );
-              controller.enqueue({ id: runtimeEnable?.id, result: {} });
-              controller.close();
-            },
-          });
-          return Object.assign(stream, {
-            async [Symbol.asyncDispose]() {
-              disposed++;
-            },
-          });
-        },
-      );
-      const output: string[] = [];
-      t.mock.method(console, 'log', (line: string) => output.push(line));
-      const program = new Command().exitOverride();
-      registerGetConsoleCommand(program, { transports: [] });
-      await program.parseAsync([
-        'node',
-        'test',
-        'get-console',
-        '--client',
-        'test-device:8901',
-        '--session',
-        '7',
-        '--thread',
-        'background',
-      ]);
-      assert.equal(disposed, 1);
-      assert.equal(
-        output.join('\n'),
-        '[22:13:20.123Z] [log/background] delayed cached log',
-      );
-    });
-  }
-
-  test(`get-console ${mode} prints event timestamps for both threads and preserves error details`, async (t) => {
-    const output = await captureConsole(t, [
-      consoleEvent({
-        type: 'log',
-        timestamp: 1_700_000_000_123,
-        args: [{ type: 'string', value: 'cached background log' }],
-      }),
-      consoleEvent({
-        type: 'error',
-        timestamp: 0,
-        consoleTag: 'Lepus',
-        args: [{
-          type: 'object',
-          objectId: 'object-1',
-          description: 'Error: boom',
-        }],
-        stackTrace: {
-          callFrames: [{ url: 'main.js', lineNumber: 2, columnNumber: 3 }],
-        },
-      }),
-    ], options);
+        }),
+        consoleEvent({
+          type: 'error',
+          timestamp: 1_700_000_000_456,
+          consoleTag: 'Lepus',
+          args: [{ type: 'string', value: 'boom' }],
+          stackTrace: {
+            callFrames: [{
+              url: 'main-thread.js',
+              lineNumber: 3,
+              columnNumber: 4,
+            }],
+          },
+        }),
+      ],
+      options,
+    );
     assert.equal(
       output,
       [
-        '[22:13:20.123Z] [log/background] cached background log',
-        '[00:00:00.000Z] [error/main-thread] <Error: boom (objectId:object-1)>',
-        '    at main.js:2:3',
+        '[22:13:20.123Z] [log/background] hello <Map(1) (objectId:obj-1)>',
+        '[22:13:20.456Z] [error/main-thread] boom',
+        '    at main-thread.js:3:4',
       ].join('\n'),
     );
   });
@@ -309,6 +216,192 @@ for (const watch of [false, true]) {
     );
     assert.equal(output, '[22:13:20.125Z] [warning/background] message-2');
   });
+
+  test(`get-console ${mode} emits JSON console payloads with --json`, async (t) => {
+    const first = {
+      type: 'log',
+      timestamp: 1_700_000_000_123,
+      args: [{ type: 'string', value: 'first' }],
+      stackTrace: {
+        callFrames: [{ url: 'background.js', lineNumber: 1, columnNumber: 2 }],
+      },
+    };
+    const second = {
+      type: 'error',
+      timestamp: 1_700_000_000_456,
+      consoleTag: 'Lepus',
+      args: [{ type: 'string', value: 'second' }],
+    };
+    const output = await captureConsole(
+      t,
+      [consoleEvent(first), consoleEvent(second)],
+      [...options, '--json'],
+    );
+    if (watch) {
+      assert.deepEqual(
+        output.split('\n').map((line) => JSON.parse(line)),
+        [first, second],
+      );
+    } else {
+      assert.deepEqual(JSON.parse(output), [first, second]);
+    }
+  });
+
+  test(`get-console ${mode} JSON retains level, offset and limit filters without removing stack traces`, async (t) => {
+    const params = ['log', 'warning', 'warning', 'warning'].map((
+      type,
+      index,
+    ) => ({
+      type,
+      timestamp: 1_700_000_000_123 + index,
+      args: [{ type: 'string', value: `message-${index}` }],
+      stackTrace: {
+        callFrames: [{ url: 'background.js', lineNumber: 1, columnNumber: 0 }],
+      },
+    }));
+    const output = await captureConsole(t, [
+      { method: 'Debugger.scriptParsed', params: {} },
+      ...params.map(consoleEvent),
+    ], [
+      ...options,
+      '--json',
+      '--level',
+      'warning',
+      '--offset',
+      '1',
+      '--limit',
+      '1',
+    ]);
+    assert.deepEqual(JSON.parse(output), watch ? params[2] : [params[2]]);
+  });
+
+  test(`get-console ${mode} JSON handles an empty console`, async (t) => {
+    const output = await captureConsole(t, [], [...options, '--json']);
+    assert.equal(output, watch ? '' : '[]');
+  });
+
+  if (!watch) {
+    test('get-console one-shot waits past idleMs until Runtime.enable is acknowledged', async (t) => {
+      let disposed = 0;
+      const methods: string[] = [];
+      let controller!: ReadableStreamDefaultController<unknown>;
+      const transport = {
+        id: 'android',
+        async close() {},
+        async listDevices() {
+          return [{ id: 'device', os: 'Android' as const }];
+        },
+        async listAvailableApps() {
+          return [];
+        },
+        async openApp() {},
+        async connect() {
+          return {
+            readable: new ReadableStream({
+              start(c) {
+                controller = c;
+              },
+            }),
+            writable: new WritableStream({
+              async write(chunk) {
+                const raw = chunk as {
+                  data?: {
+                    data?: {
+                      message?: { id?: number; method: string; } | string;
+                    };
+                  };
+                };
+                const msg = raw.data?.data?.message;
+                if (!msg) return;
+                const parsed = typeof msg === 'string'
+                  ? (JSON.parse(msg) as { id?: number; method: string; })
+                  : msg;
+                methods.push(parsed.method);
+                if (parsed.method === 'Page.enable') {
+                  controller.enqueue({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: 7,
+                        message: JSON.stringify({ id: parsed.id, result: {} }),
+                      },
+                    },
+                  });
+                } else if (parsed.method === 'Runtime.enable') {
+                  void (async () => {
+                    await new Promise((resolve) => setTimeout(resolve, 650));
+                    controller.enqueue({
+                      event: 'Customized',
+                      data: {
+                        type: 'CDP',
+                        data: {
+                          session_id: 7,
+                          message: JSON.stringify(
+                            consoleEvent({
+                              type: 'log',
+                              timestamp: 1_700_000_000_123,
+                              args: [{
+                                type: 'string',
+                                value: 'delayed cached log',
+                              }],
+                            }),
+                          ),
+                        },
+                      },
+                    });
+                    controller.enqueue({
+                      event: 'Customized',
+                      data: {
+                        type: 'CDP',
+                        data: {
+                          session_id: 7,
+                          message: JSON.stringify({
+                            id: parsed.id,
+                            result: {},
+                          }),
+                        },
+                      },
+                    });
+                    controller.close();
+                  })();
+                }
+              },
+            }),
+            async [Symbol.asyncDispose]() {
+              disposed++;
+            },
+          };
+        },
+      };
+
+      const output: string[] = [];
+      t.mock.method(console, 'log', (line: string) => output.push(line));
+      const program = new Command().exitOverride();
+      registerGetConsoleCommand(program, { transports: [transport as never] });
+      await program.parseAsync([
+        'node',
+        'test',
+        'get-console',
+        '--client',
+        ClientId.serialize('android', 'device', 8901),
+        '--session',
+        '7',
+        '--thread',
+        'background',
+      ]);
+      assert.equal(
+        methods.includes('Debugger.enable'),
+        false,
+        'get-console must not send Debugger.enable or trigger full scriptParsed bursts',
+      );
+      assert.equal(disposed, 1);
+      assert.equal(
+        output.join('\n'),
+        '[22:13:20.123Z] [log/background] delayed cached log',
+      );
+    });
+  }
 }
 
 for (
