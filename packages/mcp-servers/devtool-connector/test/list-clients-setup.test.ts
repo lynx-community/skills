@@ -305,6 +305,61 @@ describe("Connector listClients setup", () => {
     t.assert.equal(settled, true);
     t.assert.deepStrictEqual(clients, []);
   });
+
+  test("reuses one ClientSession per client on listClients-capable transports", async (t) => {
+    let connectCalls = 0;
+    const setupKeys: string[] = [];
+    const transport: Transport & { listClients(): Promise<{ id: string; info: Record<string, string> }[]> } = {
+      id: "multiplex",
+      async close() {},
+      async listDevices() {
+        return [{ id: "dev", os: "Android" as const }];
+      },
+      async listAvailableApps() {
+        return [];
+      },
+      async openApp() {},
+      async listClients() {
+        return [{ id: ClientId.serialize("multiplex", "dev", 8901), info: {} }];
+      },
+      async connect() {
+        connectCalls += 1;
+        let enqueue!: (value: unknown) => void;
+        const readable = new ReadableStream<unknown>({
+          start(controller) {
+            enqueue = value => controller.enqueue(value);
+          },
+        });
+        const writable = new WritableStream<unknown>({
+          write(chunk) {
+            const msg = chunk as {
+              data?: { id?: number; data?: { message?: { global_key?: string } } };
+            };
+            const key = msg.data?.data?.message?.global_key;
+            if (key) setupKeys.push(key);
+            enqueue({
+              event: "Customized",
+              data: {
+                type: "SetGlobalSwitch",
+                ...(msg.data?.id === undefined ? {} : { id: msg.data.id }),
+                data: { client_id: 8901, session_id: -1, message: "ok" },
+              },
+            });
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {},
+        };
+      },
+    };
+
+    const clients = await new Connector([transport]).listClients();
+    t.assert.equal(clients.length, 1);
+    t.assert.equal(connectCalls, 1, "both setup switches should share one ClientSession");
+    t.assert.deepStrictEqual(setupKeys, ["enable_devtool", "enable_quickjs_debug"]);
+  });
 });
 
 async function settlesBeforeImmediate(promise: Promise<unknown>): Promise<boolean> {

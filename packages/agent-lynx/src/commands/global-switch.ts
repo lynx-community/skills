@@ -2,6 +2,12 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import {
+  type ClientSession,
+  createCorrelatedFilter,
+  isGetGlobalSwitchResponse,
+  nextRequestId,
+} from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
@@ -60,23 +66,71 @@ export function registerGlobalSwitchCommand(
 
       logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST, {});
 
+      const parseSwitchValue = (message: unknown): boolean => {
+        if (typeof message === 'object' && message !== null) {
+          const globalValue = (message as { global_value?: unknown; })
+            .global_value;
+          return globalValue === 'true' || globalValue === true;
+        }
+        return message === 'true' || message === true;
+      };
+
+      const readOnSession = async (
+        session: ClientSession,
+        key: GlobalSwitchKey,
+      ): Promise<boolean> => {
+        const id = nextRequestId();
+        const signal = AbortSignal.timeout(10_000);
+        const responsePromise = session.waitForMessage(
+          createCorrelatedFilter(isGetGlobalSwitchResponse, id),
+          {
+            description: 'Customized GetGlobalSwitch',
+            signal,
+          },
+        );
+        session.sendCustomized('GetGlobalSwitch', { global_key: key }, -1, id);
+        const [{ data: { data: { message } } }] = await Promise.all([
+          responsePromise,
+          session.writesSettled,
+        ]);
+        return parseSwitchValue(message);
+      };
+
       const switches: Array<
         { key: GlobalSwitchKey; value?: boolean; error?: string; }
       > = [];
-      for (const key of GLOBAL_SWITCH_KEYS) {
-        try {
-          const value = await connector.getGlobalSwitch(clientId, key);
-          switches.push({ key, value });
-        } catch (error) {
-          if (options.failFast) {
-            throw error;
-          }
+      let session: ClientSession | undefined;
+      const sessionUnavailable =
+        typeof connector.openClientSession !== 'function';
 
-          switches.push({
-            key,
-            error: error instanceof Error ? error.message : String(error),
-          });
+      try {
+        for (const key of GLOBAL_SWITCH_KEYS) {
+          try {
+            let value: boolean;
+            if (!sessionUnavailable) {
+              session ??= await connector.openClientSession(clientId);
+              value = await readOnSession(session, key);
+            } else {
+              value = await connector.getGlobalSwitch(clientId, key);
+            }
+            switches.push({ key, value });
+          } catch (error) {
+            if (session) {
+              await session.close().catch(() => {});
+              session = undefined;
+            }
+            if (options.failFast) {
+              throw error;
+            }
+
+            switches.push({
+              key,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
         }
+      } finally {
+        await session?.close().catch(() => {});
       }
 
       logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS, {

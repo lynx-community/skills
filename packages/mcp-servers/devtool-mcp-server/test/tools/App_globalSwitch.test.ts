@@ -124,4 +124,73 @@ describe('App global switch tools', () => {
 
     assert.equal(typeof failed?.error, 'string');
   });
+
+  test('App_listGlobalSwitch reuses one ClientSession across all keys', async () => {
+    const { Connector } = await import('@lynx-js/devtool-connector');
+    const { ReadableStream, WritableStream } = await import('node:stream/web');
+    let connectCount = 0;
+    const connector = new Connector([{
+      id: 'gs',
+      async close() {},
+      async listDevices() {
+        return [{ id: 'dev', os: 'Android' as const }];
+      },
+      async listAvailableApps() {
+        return [];
+      },
+      async openApp() {},
+      async connect() {
+        connectCount += 1;
+        let enqueue!: (value: unknown) => void;
+        const readable = new ReadableStream<unknown>({
+          start(controller) {
+            enqueue = value => controller.enqueue(value);
+          },
+        });
+        const writable = new WritableStream<unknown>({
+          write(chunk) {
+            const msg = chunk as {
+              data?: {
+                id?: number;
+                data?: { message?: { global_key?: string; }; };
+              };
+            };
+            const key = msg.data?.data?.message?.global_key;
+            enqueue({
+              event: 'Customized',
+              data: {
+                type: 'GetGlobalSwitch',
+                ...(msg.data?.id === undefined ? {} : { id: msg.data.id }),
+                data: {
+                  client_id: 8901,
+                  session_id: -1,
+                  message: { global_value: key !== 'enable_logbox' },
+                },
+              },
+            });
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {},
+        };
+      },
+    }]);
+
+    const { call } = createToolContext(
+      ListGlobalSwitch,
+      connector,
+      'gs:dev:8901',
+    );
+    const result = await call<
+      { switches: Array<{ key: string; value?: boolean; }>; }
+    >({});
+    assert.equal(connectCount, 1);
+    assert.equal(result.switches.length, 15);
+    assert.deepStrictEqual(
+      result.switches.find(item => item.key === 'enable_logbox'),
+      { key: 'enable_logbox', value: false },
+    );
+  });
 });
