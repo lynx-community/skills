@@ -247,14 +247,14 @@ export function parseOnOff(input: string, optionName = '--status'): boolean {
  * - When `watch` is `false`: returns a signal bounded by
  *   `AbortSignal.timeout(fallbackTimeoutMs)` and a no-op cleanup.
  *
- * The returned `signal` is safe to pass into `sendStream`/`pipeTo`/etc. The
+ * The returned `signal` is safe to pass into `openCDPSession`/`openClientSession`/etc. The
  * shape `{signal, cleanup}` is designed so the call site can stay linear:
  *
  * ```ts
  * const { signal, cleanup } = buildWatchSignal(watch, 1_000);
  * try {
- *   await using stream = await connector.sendStream(...args, { signal });
- *   for await (const chunk of stream) { ... }
+ *   await using session = await connector.openClientSession(clientId, { signal });
+ *   await session.closed;
  * } catch (err) {
  *   if (!isAbortError(err)) throw err;
  * } finally {
