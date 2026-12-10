@@ -6,7 +6,7 @@ import { ReadableStream, WritableStream } from "node:stream/web";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { captureScreenshotFrame, ScreenshotTimeoutError } from "../src/command/screenshot.ts";
-import { ClientId, Connector } from "../src/index.ts";
+import { type CDPSession, ClientId, Connector } from "../src/index.ts";
 import type { App, Connection, Device, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
 import type { CDPRequest } from "../src/types.ts";
 
@@ -23,75 +23,145 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve };
 }
 
-interface ScreenshotStreamHarness {
+function makeFrameEvents(
+  closed: Promise<void>,
+  signal: AbortSignal | undefined,
+  register: (push: (params: unknown) => void) => void,
+): AsyncIterableIterator<{ method: string; params?: unknown }> {
+  const queue: Array<{ method: string; params?: unknown }> = [];
+  let pending:
+    | { resolve: (r: IteratorResult<{ method: string; params?: unknown }>) => void; reject: (e: unknown) => void }
+    | undefined;
+  let ended = false;
+  let failure: unknown;
+  let hasFailure = false;
+
+  const done = () => {
+    if (ended) return;
+    ended = true;
+    if (pending) {
+      const p = pending;
+      pending = undefined;
+      p.resolve({ value: undefined, done: true });
+    }
+  };
+  const fail = (err: unknown) => {
+    if (ended) return;
+    ended = true;
+    hasFailure = true;
+    failure = err;
+    if (pending) {
+      const p = pending;
+      pending = undefined;
+      p.reject(err);
+    }
+  };
+
+  register(params => {
+    if (ended) return;
+    const item = { method: "Page.screencastFrame", params };
+    if (pending) {
+      const p = pending;
+      pending = undefined;
+      p.resolve({ value: item, done: false });
+    } else {
+      queue.push(item);
+    }
+  });
+
+  if (signal) {
+    if (signal.aborted) fail(signal.reason);
+    else signal.addEventListener("abort", () => fail(signal.reason), { once: true });
+  }
+  void closed.then(done, fail);
+
+  const iter: AsyncIterableIterator<{ method: string; params?: unknown }> = {
+    [Symbol.asyncIterator]() {
+      return iter;
+    },
+    next() {
+      if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false });
+      if (hasFailure) return Promise.reject(failure);
+      if (ended) return Promise.resolve({ value: undefined, done: true });
+      return new Promise((resolve, reject) => {
+        pending = { resolve, reject };
+      });
+    },
+    return() {
+      done();
+      return Promise.resolve({ value: undefined, done: true });
+    },
+  };
+  return iter;
+}
+
+interface ScreenshotSessionHarness {
   connector: Connector;
   opened: Promise<void>;
   acknowledgementStarted: Promise<void>;
-  inputClosed: Promise<void>;
+  closed: Promise<void>;
   methods: string[];
-  streamSignal: () => AbortSignal;
+  sessionSignal: () => AbortSignal;
   emitFrame(data: string): void;
-  closeOutput(): void;
+  closePeer(): void;
   releaseAcknowledgement(): void;
 }
 
-function createScreenshotStreamHarness(
+function createScreenshotSessionHarness(
   harnessOptions: { blockAcknowledgement?: boolean } = {},
-): ScreenshotStreamHarness {
+): ScreenshotSessionHarness {
   const opened = deferred<void>();
   const acknowledgementStarted = deferred<void>();
   const acknowledgementReleased = deferred<void>();
-  const inputClosed = deferred<void>();
+  const closed = deferred<void>();
+  const peerClosed = deferred<void>();
   const methods: string[] = [];
-  let outputController!: ReadableStreamDefaultController<unknown>;
-  let outputClosed = false;
+  let pushFrame: ((params: unknown) => void) | undefined;
   let signal!: AbortSignal;
 
   const connector = {
-    async sendCDPStream(
+    async openCDPSession(
       _clientId: string,
       _sessionId: number,
-      input: ReadableStream<unknown>,
-      options: { signal: AbortSignal },
-    ) {
-      signal = options.signal;
+      options: { signal?: AbortSignal } = {},
+    ): Promise<CDPSession> {
+      signal = options.signal!;
       signal.addEventListener("abort", () => acknowledgementReleased.resolve(), { once: true });
-      void (async () => {
-        try {
-          for await (const message of input) {
-            const method = (message as { method: string }).method;
-            methods.push(method);
-            if (method === "Page.screencastFrameAck") {
-              acknowledgementStarted.resolve();
-              if (harnessOptions.blockAcknowledgement) await acknowledgementReleased.promise;
-              if (!signal.aborted && !outputClosed) {
-                outputController.enqueue({ id: (message as { id: number }).id, result: {} });
-              }
-            }
+      opened.resolve();
+      const close = async () => {
+        closed.resolve();
+      };
+      return {
+        closed: peerClosed.promise,
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        async waitForEvent() {
+          return undefined as never;
+        },
+        events(_method?: unknown, streamOpts?: { signal?: AbortSignal }) {
+          return makeFrameEvents(peerClosed.promise, streamOpts?.signal ?? signal, push => {
+            pushFrame = push;
+          }) as never;
+        },
+        send(method: string) {
+          methods.push(method);
+        },
+        async call(method: string) {
+          methods.push(method);
+          if (method === "Page.screencastFrameAck") {
+            acknowledgementStarted.resolve();
+            if (harnessOptions.blockAcknowledgement) await acknowledgementReleased.promise;
+            signal.throwIfAborted();
           }
-        } finally {
-          inputClosed.resolve();
-        }
-      })();
-
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-          signal.addEventListener("abort", () => {
-            if (outputClosed) return;
-            outputClosed = true;
-            controller.error(signal.reason);
-          }, { once: true });
-          opened.resolve();
+          return {} as never;
         },
-      }) as ReadableStream<unknown> & AsyncDisposable & { inputClosed: Promise<void> };
-      Object.assign(output, {
-        inputClosed: inputClosed.promise,
-        async [Symbol.asyncDispose]() {
-          await inputClosed.promise;
-        },
-      });
-      return output;
+        close,
+        [Symbol.asyncDispose]: close,
+      };
     },
     async sendCDPMessage(_clientId: string, _sessionId: number, method: string) {
       methods.push(method);
@@ -103,15 +173,14 @@ function createScreenshotStreamHarness(
     connector,
     opened: opened.promise,
     acknowledgementStarted: acknowledgementStarted.promise,
-    inputClosed: inputClosed.promise,
+    closed: closed.promise,
     methods,
-    streamSignal: () => signal,
+    sessionSignal: () => signal,
     emitFrame(data: string) {
-      outputController.enqueue({ method: "Page.screencastFrame", params: { data } });
+      pushFrame?.({ data });
     },
-    closeOutput() {
-      outputClosed = true;
-      outputController.close();
+    closePeer() {
+      peerClosed.resolve();
     },
     releaseAcknowledgement() {
       acknowledgementReleased.resolve();
@@ -120,7 +189,7 @@ function createScreenshotStreamHarness(
 }
 
 test("screenshot returns a normal frame after its CDP acknowledgement response", async () => {
-  const harness = createScreenshotStreamHarness();
+  const harness = createScreenshotSessionHarness();
   const capture = captureScreenshotFrame(harness.connector, "device:8901", 5, { timeoutMs: 200 });
   await harness.opened;
   harness.emitFrame("captured-frame");
@@ -133,8 +202,8 @@ test("screenshot returns a normal frame after its CDP acknowledgement response",
   ]);
 });
 
-test("screenshot times out while an open stream produces no frame", async () => {
-  const harness = createScreenshotStreamHarness();
+test("screenshot times out while an open session produces no frame", async () => {
+  const harness = createScreenshotSessionHarness();
   const capture = captureScreenshotFrame(harness.connector, "device:8901", 5, { timeoutMs: 20 });
   await harness.opened;
 
@@ -142,15 +211,15 @@ test("screenshot times out while an open stream produces no frame", async () => 
     capture,
     error => error instanceof ScreenshotTimeoutError && /no Page\.screencastFrame event received/u.test(error.message),
   );
-  assert.equal(harness.streamSignal().aborted, true);
+  assert.equal(harness.sessionSignal().aborted, true);
   assert.deepEqual(harness.methods, ["Page.startScreencast", "Page.stopScreencast"]);
 });
 
 test("screenshot reports a clean EOF without pretending it reached the frame timeout", async () => {
-  const harness = createScreenshotStreamHarness();
+  const harness = createScreenshotSessionHarness();
   const capture = captureScreenshotFrame(harness.connector, "device:8901", 5, { timeoutMs: 1_000 });
   await harness.opened;
-  harness.closeOutput();
+  harness.closePeer();
 
   await assert.rejects(
     capture,
@@ -163,7 +232,7 @@ test("screenshot reports a clean EOF without pretending it reached the frame tim
 });
 
 test("screenshot reports its acknowledgement phase when the original deadline expires", async () => {
-  const harness = createScreenshotStreamHarness({ blockAcknowledgement: true });
+  const harness = createScreenshotSessionHarness({ blockAcknowledgement: true });
   const capture = captureScreenshotFrame(harness.connector, "device:8901", 5, { timeoutMs: 20 });
   await harness.opened;
   harness.emitFrame("captured-frame");
@@ -173,8 +242,8 @@ test("screenshot reports its acknowledgement phase when the original deadline ex
     capture,
     error => error instanceof ScreenshotTimeoutError && /acknowledgement was not confirmed/u.test(error.message),
   );
-  assert.equal(harness.streamSignal().aborted, true);
-  await harness.inputClosed;
+  assert.equal(harness.sessionSignal().aborted, true);
+  await harness.closed;
   assert.deepEqual(harness.methods, [
     "Page.startScreencast",
     "Page.screencastFrameAck",
@@ -183,15 +252,17 @@ test("screenshot reports its acknowledgement phase when the original deadline ex
 });
 
 test("screenshot acknowledges empty frames and waits for screencast cleanup", async () => {
-  const inputMessages: unknown[] = [];
-  const acknowledgementResponses: number[] = [];
+  const methods: string[] = [];
   const cleanupMessages: string[] = [];
   const lifecycle: string[] = [];
-  const firstFrameAcknowledged = deferred<void>();
-  const inputClosed = deferred<void>();
   const cleanupStarted = deferred<void>();
   const cleanupReleased = deferred<void>();
-  let outputController!: ReadableStreamDefaultController<unknown>;
+  let pushFrame: ((params: unknown) => void) | undefined;
+  let emptyAckResolve!: () => void;
+  const emptyAckPromise = new Promise<void>(resolve => {
+    emptyAckResolve = resolve;
+  });
+
   const connector = {
     async sendCDPMessage(_clientId: string, _sessionId: number, method: string) {
       lifecycle.push("stop");
@@ -200,61 +271,49 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
       await cleanupReleased.promise;
       return {};
     },
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<unknown>,
-      { signal }: { signal: AbortSignal },
-    ) {
-      void (async () => {
-        try {
-          for await (const message of input) {
-            inputMessages.push(message);
-            const acknowledgements = inputMessages.filter(
-              entry => (entry as { method?: unknown }).method === "Page.screencastFrameAck",
-            );
-            if ((message as { method?: unknown }).method === "Page.screencastFrameAck") {
-              const id = (message as { id: number }).id;
-              if (acknowledgements.length === 1) {
-                firstFrameAcknowledged.resolve();
-              } else {
-                const emptyFrameAckId = (acknowledgements[0] as { id: number }).id;
-                acknowledgementResponses.push(emptyFrameAckId, id);
-                outputController.enqueue({ id: emptyFrameAckId, result: {} });
-                outputController.enqueue({ id, result: {} });
-                outputController.close();
-              }
-            }
+    async openCDPSession(): Promise<CDPSession> {
+      const peerClosed = new Promise<void>(() => {});
+      const close = async () => {
+        lifecycle.push("session-dispose");
+      };
+      return {
+        closed: peerClosed,
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        async waitForEvent() {
+          return undefined as never;
+        },
+        events() {
+          return makeFrameEvents(peerClosed, undefined, push => {
+            pushFrame = push;
+          }) as never;
+        },
+        send(method: string) {
+          methods.push(method);
+          if (method === "Page.startScreencast") {
+            queueMicrotask(() => pushFrame?.({ data: "" }));
           }
-        } finally {
-          inputClosed.resolve();
-        }
-      })();
-
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-          signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
-          controller.enqueue({
-            method: "Page.screencastFrame",
-            params: { data: "" },
-          });
-          void firstFrameAcknowledged.promise.then(() => {
-            controller.enqueue({
-              method: "Page.screencastFrame",
-              params: { data: "usable-frame" },
-            });
-          });
         },
-      }) as ReadableStream<unknown> & AsyncDisposable & { inputClosed: Promise<void> };
-      Object.assign(output, {
-        inputClosed: inputClosed.promise,
-        async [Symbol.asyncDispose]() {
-          lifecycle.push("stream-dispose");
-          await inputClosed.promise;
+        async call(method: string) {
+          methods.push(method);
+          if (method === "Page.screencastFrameAck") {
+            const ackCount = methods.filter(entry => entry === "Page.screencastFrameAck").length;
+            if (ackCount === 1) {
+              queueMicrotask(() => pushFrame?.({ data: "usable-frame" }));
+              await emptyAckPromise;
+              return {} as never;
+            }
+            emptyAckResolve();
+          }
+          return {} as never;
         },
-      });
-      return output;
+        close,
+        [Symbol.asyncDispose]: close,
+      };
     },
   } as unknown as Connector;
 
@@ -270,16 +329,9 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
   const result = await capture;
 
   assert.equal(result.data, "usable-frame");
-  assert.deepEqual(
-    inputMessages.map(message => (message as { method: string }).method),
-    ["Page.startScreencast", "Page.screencastFrameAck", "Page.screencastFrameAck"],
-  );
-  const acknowledgementIds = inputMessages
-    .filter(message => (message as { method: string }).method === "Page.screencastFrameAck")
-    .map(message => (message as { id: number }).id);
-  assert.deepEqual(acknowledgementResponses, [acknowledgementIds[0], acknowledgementIds[1]]);
+  assert.deepEqual(methods, ["Page.startScreencast", "Page.screencastFrameAck", "Page.screencastFrameAck"]);
   assert.deepEqual(cleanupMessages, ["Page.stopScreencast"]);
-  assert.deepEqual(lifecycle, ["stream-dispose", "stop"]);
+  assert.deepEqual(lifecycle, ["session-dispose", "stop"]);
 });
 
 class DelayedScreenshotTransport implements Transport {
@@ -339,9 +391,13 @@ class DelayedScreenshotTransport implements Transport {
     });
     const writable = new WritableStream<TInput>({
       write: async (chunk) => {
-        const { id, method } = (chunk as CDPRequest).data.data.message;
+        const rawMsg = (chunk as CDPRequest).data.data.message;
+        const { id, method } = typeof rawMsg === "string"
+          ? JSON.parse(rawMsg) as { id: number; method: string }
+          : rawMsg;
         this.methods.push(method);
         if (method === "Page.startScreencast") {
+          respond({ id, result: {} });
           respond({ method: "Page.screencastFrame", params: { data: "captured-frame" } });
         } else if (method === "Page.screencastFrameAck") {
           this.events.push("ack-started");
@@ -484,41 +540,43 @@ test(
   { timeout: 4_000 },
   async () => {
     let startCount = 0;
-    let outputController!: ReadableStreamDefaultController<unknown>;
-    const inputClosed = deferred<void>();
+    let pushFrame: ((params: unknown) => void) | undefined;
     const methods: string[] = [];
+    const peerClosed = new Promise<void>(() => {});
     const connector = {
-      async sendCDPStream(_clientId: string, _sessionId: number, input: ReadableStream<unknown>) {
-        void (async () => {
-          try {
-            for await (const message of input) {
-              const method = (message as { method: string }).method;
-              methods.push(method);
-              if (method === "Page.startScreencast") {
-                startCount += 1;
-                if (startCount === 2) {
-                  outputController.enqueue({ method: "Page.screencastFrame", params: { data: "woken-static-frame" } });
-                }
-              } else if (method === "Page.screencastFrameAck") {
-                outputController.enqueue({ id: (message as { id: number }).id, result: {} });
+      async openCDPSession(): Promise<CDPSession> {
+        return {
+          closed: peerClosed,
+          on() {
+            return () => {};
+          },
+          onAny() {
+            return () => {};
+          },
+          async waitForEvent() {
+            return undefined as never;
+          },
+          events() {
+            return makeFrameEvents(peerClosed, undefined, push => {
+              pushFrame = push;
+            }) as never;
+          },
+          send(method: string) {
+            methods.push(method);
+            if (method === "Page.startScreencast") {
+              startCount += 1;
+              if (startCount === 2) {
+                queueMicrotask(() => pushFrame?.({ data: "woken-static-frame" }));
               }
             }
-          } finally {
-            inputClosed.resolve();
-          }
-        })();
-        const output = new ReadableStream<unknown>({
-          start(controller) {
-            outputController = controller;
           },
-        }) as ReadableStream<unknown> & AsyncDisposable & { inputClosed: Promise<void> };
-        Object.assign(output, {
-          inputClosed: inputClosed.promise,
-          async [Symbol.asyncDispose]() {
-            await inputClosed.promise;
+          async call(method: string) {
+            methods.push(method);
+            return {} as never;
           },
-        });
-        return output;
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
       },
       async sendCDPMessage(_clientId: string, _sessionId: number, method: string) {
         methods.push(method);

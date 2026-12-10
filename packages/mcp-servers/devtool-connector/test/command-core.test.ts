@@ -135,40 +135,67 @@ function screenshotConnector(
   metadata?: { deviceWidth: number; deviceHeight: number },
 ): Connector {
   return Object.assign(base, {
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<unknown>,
-    ) {
-      let outputController!: ReadableStreamDefaultController<unknown>;
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-          controller.enqueue({
-            method: "Page.screencastFrame",
-            params: { data: jpegBase64, ...(metadata ? { metadata } : {}) },
-          });
+    async openCDPSession() {
+      let frameListener: ((params: unknown, event: unknown) => void) | undefined;
+      return {
+        closed: new Promise<void>(() => {}),
+        on(method: string, listener: (params: unknown, event: unknown) => void) {
+          if (method === "Page.screencastFrame") frameListener = listener;
+          return () => {};
         },
-      }) as ReadableStream<unknown> & AsyncDisposable & { inputClosed: Promise<void> };
-      const inputClosed = (async () => {
-        for await (const message of input) {
-          inputMessages.push(message);
-          const request = message as { id?: number; method: string };
-          timeline?.push(request.method);
-          if (request.method === "Page.screencastFrameAck") {
-            assert.ok(Number.isInteger(request.id), "screencast acknowledgements need a CDP request ID");
-            outputController.enqueue({ id: request.id, result: {} });
-            outputController.close();
+        onAny() {
+          return () => {};
+        },
+        async waitForEvent() {
+          return undefined as never;
+        },
+        events() {
+          let resolveNext!: (value: IteratorResult<{ method: string; params?: unknown }>) => void;
+          const queue: Array<{ method: string; params?: unknown }> = [];
+          frameListener = params => {
+            const event = { method: "Page.screencastFrame", params };
+            if (resolveNext) {
+              const r = resolveNext;
+              resolveNext = undefined!;
+              r({ value: event, done: false });
+            } else {
+              queue.push(event);
+            }
+          };
+          const iter: AsyncIterableIterator<{ method: string; params?: unknown }> = {
+            [Symbol.asyncIterator]() {
+              return iter;
+            },
+            next() {
+              if (queue.length > 0) return Promise.resolve({ value: queue.shift()!, done: false });
+              return new Promise(resolve => {
+                resolveNext = resolve;
+              });
+            },
+            return() {
+              return Promise.resolve({ value: undefined, done: true });
+            },
+          };
+          return iter as never;
+        },
+        send(method: string, params?: unknown) {
+          inputMessages.push({ method, params });
+          timeline?.push(method);
+          if (method === "Page.startScreencast") {
+            queueMicrotask(() => {
+              const payload = { data: jpegBase64, ...(metadata ? { metadata } : {}) };
+              frameListener?.(payload, { method: "Page.screencastFrame", params: payload });
+            });
           }
-        }
-      })();
-      Object.assign(output, {
-        inputClosed,
-        async [Symbol.asyncDispose]() {
-          await inputClosed;
         },
-      });
-      return output;
+        async call(method: string, params?: unknown) {
+          inputMessages.push({ method, params });
+          timeline?.push(method);
+          return {} as never;
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
   }) as Connector;
 }
@@ -534,7 +561,7 @@ describe("ActionCore", () => {
 
   test("a failed screenshot invalidates only the affected host's cached coordinates", async () => {
     const connector = fakeConnector();
-    connector.sendCDPStream = async () => {
+    connector.openCDPSession = async () => {
       throw new Error("capture failed after changing mode");
     };
     const core = new ActionCore();
