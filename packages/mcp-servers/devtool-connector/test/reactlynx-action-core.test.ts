@@ -2,7 +2,6 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import assert from "node:assert/strict";
-import { ReadableStream } from "node:stream/web";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CommandData } from "../src/command/contract.ts";
@@ -169,86 +168,95 @@ function createHarness(options: { refreshDelayMs?: number; respondToInspect?: bo
       if (method === "DOM.getDocumentWithBoxModel") return { root: domTree() };
       throw new Error(`Unexpected CDP method ${method}`);
     },
-    async sendCDPStream(
+    async openCDPSession(
       _clientId: string,
       _sessionId: number,
-      input: ReadableStream<{ method: string; params?: unknown }>,
       streamOptions?: { signal?: AbortSignal },
     ) {
       harness.streamCount += 1;
       activeStreams += 1;
       harness.maxActiveStreams = Math.max(harness.maxActiveStreams, activeStreams);
-      let outputController: ReadableStreamDefaultController<unknown> | undefined;
+      const anyListeners = new Set<(message: unknown) => void>();
       let disposed = false;
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-        },
+      let resolveClosed!: () => void;
+      let rejectClosed!: (reason: unknown) => void;
+      const closed = new Promise<void>((resolve, reject) => {
+        resolveClosed = resolve;
+        rejectClosed = reject;
       });
+      closed.catch(() => {});
 
+      const emit = (message: unknown) => {
+        for (const listener of [...anyListeners]) listener(message);
+      };
       const abort = () => {
-        try {
-          outputController?.error(streamOptions?.signal?.reason);
-        } catch {
-          // The session may already have cancelled this output stream.
-        }
+        rejectClosed(streamOptions?.signal?.reason);
       };
       streamOptions?.signal?.addEventListener("abort", abort, { once: true });
 
-      const inputClosed = (async () => {
-        try {
-          for await (const frame of input) {
-            const params = frame.params as { data?: string } | undefined;
-            const envelope = JSON.parse(params?.data ?? "null") as OutboundEnvelope;
-            harness.outbound.push(envelope);
-            if (envelope.type === "refresh") {
-              harness.refreshCount += 1;
-              if (options.refreshDelayMs) await delay(options.refreshDelayMs);
-              outputController?.enqueue(vmEvent("operation_v2", componentTree()));
-              outputController?.enqueue(vmEvent("root-order", [1]));
-              outputController?.close();
-            } else if (envelope.type === "inspect" && options.respondToInspect !== false) {
-              const id = envelope.data as number;
-              outputController?.enqueue(vmEvent("inspect-result", inspectResult(id)));
-            } else if (envelope.type.startsWith("update-") && options.respondToInspect !== false) {
-              const payload = envelope.data as { id: number; path: string; value: unknown };
-              outputController?.enqueue(
-                vmEvent("inspect-result", inspectResult(payload.id, { [payload.path]: payload.value })),
-              );
-            } else if (envelope.type === "element-picked") {
-              const uniqueId = (envelope.data as { uniqueId?: number } | null)?.uniqueId;
-              if (uniqueId === 104) {
-                outputController?.enqueue(vmEvent("element-picked-vnode-id", { id: 4 }));
-              } else {
-                outputController?.close();
-              }
-            } else if (envelope.type === "highlight") {
-              const id = envelope.data as number;
-              if (id === 4) {
-                outputController?.enqueue(vmEvent("preact-devtools-highlight", { snapshotId: 44, uniqueId: 104 }));
-              }
-            }
-          }
-        } catch {
-          // Cancellation is the normal way a short-lived command closes input.
-        }
-      })();
+      const close = async () => {
+        if (disposed) return;
+        disposed = true;
+        streamOptions?.signal?.removeEventListener("abort", abort);
+        resolveClosed();
+        activeStreams -= 1;
+      };
 
-      return Object.assign(output, {
-        inputClosed,
-        async [Symbol.asyncDispose]() {
-          if (disposed) return;
-          disposed = true;
-          streamOptions?.signal?.removeEventListener("abort", abort);
-          try {
-            outputController?.close();
-          } catch {
-            // The output can already be closed or errored.
-          }
-          await inputClosed;
-          activeStreams -= 1;
+      return {
+        closed,
+        on(method: string, listener: (params: unknown) => void) {
+          const wrapped = (msg: unknown) => {
+            const record = msg as { method?: string; params?: unknown };
+            if (record.method === method) listener(record.params);
+          };
+          anyListeners.add(wrapped);
+          return () => anyListeners.delete(wrapped);
         },
-      });
+        onAny(listener: (message: unknown) => void) {
+          anyListeners.add(listener);
+          return () => anyListeners.delete(listener);
+        },
+        send() {},
+        async call(_method: string, params?: unknown) {
+          const payloadParams = params as { data?: string } | undefined;
+          const envelope = JSON.parse(payloadParams?.data ?? "null") as OutboundEnvelope;
+          harness.outbound.push(envelope);
+          queueMicrotask(() => {
+            void (async () => {
+              if (envelope.type === "refresh") {
+                harness.refreshCount += 1;
+                if (options.refreshDelayMs) await delay(options.refreshDelayMs);
+                emit(vmEvent("operation_v2", componentTree()));
+                emit(vmEvent("root-order", [1]));
+                resolveClosed();
+              } else if (envelope.type === "inspect" && options.respondToInspect !== false) {
+                const id = envelope.data as number;
+                emit(vmEvent("inspect-result", inspectResult(id)));
+              } else if (envelope.type.startsWith("update-") && options.respondToInspect !== false) {
+                const payload = envelope.data as { id: number; path: string; value: unknown };
+                emit(
+                  vmEvent("inspect-result", inspectResult(payload.id, { [payload.path]: payload.value })),
+                );
+              } else if (envelope.type === "element-picked") {
+                const uniqueId = (envelope.data as { uniqueId?: number } | null)?.uniqueId;
+                if (uniqueId === 104) {
+                  emit(vmEvent("element-picked-vnode-id", { id: 4 }));
+                } else {
+                  resolveClosed();
+                }
+              } else if (envelope.type === "highlight") {
+                const id = envelope.data as number;
+                if (id === 4) {
+                  emit(vmEvent("preact-devtools-highlight", { snapshotId: 44, uniqueId: 104 }));
+                }
+              }
+            })();
+          });
+          return {} as never;
+        },
+        close,
+        [Symbol.asyncDispose]: close,
+      } as never;
     },
   } as unknown as Connector;
   return harness;
@@ -648,53 +656,62 @@ function createStreamConnector(options: {
       if (method === "DOM.getDocumentWithBoxModel") return { root: options.dom ?? domTree() };
       throw new Error(`Unexpected CDP method ${method}`);
     },
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<{ id?: number; method: string; params?: unknown }>,
-    ) {
+    async openCDPSession() {
       streams += 1;
-      let outputController: ReadableStreamDefaultController<unknown> | undefined;
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-        },
+      const anyListeners = new Set<(message: unknown) => void>();
+      const pending = new Map<number, () => void>();
+      let nextId = 1;
+      let resolveClosed!: () => void;
+      const closed = new Promise<void>(resolve => {
+        resolveClosed = resolve;
       });
       const emit = (event: unknown) => {
-        try {
-          outputController?.enqueue(event);
-        } catch {
-          // Output stream may already be closed by consumer.
+        const record = event as { id?: unknown };
+        if (typeof record.id === "number") {
+          const done = pending.get(record.id);
+          if (done) {
+            pending.delete(record.id);
+            done();
+          }
         }
+        for (const listener of [...anyListeners]) listener(event);
       };
-      const close = () => {
-        try {
-          outputController?.close();
-        } catch {
-          // Output stream may already be closed.
-        }
+      const closePeer = () => {
+        resolveClosed();
       };
       const cleanup = options.onStream?.(emit);
-      const inputClosed = (async () => {
-        try {
-          for await (const frame of input) {
-            const params = frame.params as { data?: string } | undefined;
-            const envelope = JSON.parse(params?.data ?? "null") as OutboundEnvelope;
-            outbound.push(envelope);
-            options.onEnvelope(envelope, emit, close, frame.id);
-          }
-        } catch {
-          // Consumer closes stream when done.
-        }
-      })();
-      return Object.assign(output, {
-        inputClosed,
-        async [Symbol.asyncDispose]() {
-          cleanup?.();
-          close();
-          await inputClosed;
+      const close = async () => {
+        cleanup?.();
+        closePeer();
+      };
+      return {
+        closed,
+        on(method: string, listener: (params: unknown) => void) {
+          const wrapped = (msg: unknown) => {
+            const record = msg as { method?: string; params?: unknown };
+            if (record.method === method) listener(record.params);
+          };
+          anyListeners.add(wrapped);
+          return () => anyListeners.delete(wrapped);
         },
-      });
+        onAny(listener: (message: unknown) => void) {
+          anyListeners.add(listener);
+          return () => anyListeners.delete(listener);
+        },
+        send() {},
+        call(_method: string, params?: unknown) {
+          const id = nextId++;
+          const payloadParams = params as { data?: string } | undefined;
+          const envelope = JSON.parse(payloadParams?.data ?? "null") as OutboundEnvelope;
+          outbound.push(envelope);
+          return new Promise(resolve => {
+            pending.set(id, () => resolve({} as never));
+            queueMicrotask(() => options.onEnvelope(envelope, emit, closePeer, id));
+          });
+        },
+        close,
+        [Symbol.asyncDispose]: close,
+      } as never;
     },
   } as unknown as Connector;
   return { connector, outbound, streamCount: () => streams };

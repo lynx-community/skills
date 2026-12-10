@@ -1,10 +1,9 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { ReadableStream, type ReadableStreamReadResult, TransformStream } from "node:stream/web";
+import { ReadableStream, type ReadableStreamReadResult } from "node:stream/web";
 import { createDebug } from "obug";
-import type { Connector } from "../../index.ts";
-import { nextRequestId } from "../../request-id.ts";
+import type { CDPSessionMessage, Connector } from "../../index.ts";
 import { applyOperationV2, applyRootOrder, createRendererState, type RendererState } from "./protocol.ts";
 
 const debug = createDebug("devtool-mcp-server:reactlynx");
@@ -112,31 +111,22 @@ const CONTEXT_CREATED_METHODS = new Set([
   "Target.targetCreated",
 ]);
 
-function isMainTargetEvent(value: unknown): boolean {
-  const params = (value as { params?: { targetId?: unknown; targetInfo?: { targetId?: unknown } } }).params;
+function isMainTargetEvent(value: CDPSessionMessage): boolean {
+  const params = value.params as { targetId?: unknown; targetInfo?: { targetId?: unknown } } | undefined;
   return (params?.targetId ?? params?.targetInfo?.targetId) === "Main";
 }
 
-function parseSessionStreamEvent(
-  value: unknown,
-  pendingAckIds: Set<number>,
-): SessionStreamEvent | null {
-  if (typeof value !== "object" || value === null) return null;
-  const responseId = (value as { id?: unknown }).id;
-  if (typeof responseId === "number" && pendingAckIds.delete(responseId)) {
-    return pendingAckIds.size === 0 ? { kind: "outbound-acked" } : null;
-  }
-  const method = (value as { method?: unknown }).method;
-  if (typeof method !== "string") return null;
-  if (CONTEXT_CLEARED_METHODS.has(method)) {
+function parseSessionMessage(value: CDPSessionMessage): SessionStreamEvent | null {
+  if (typeof value.method !== "string") return null;
+  if (CONTEXT_CLEARED_METHODS.has(value.method)) {
     return isMainTargetEvent(value) ? null : { kind: "context-cleared" };
   }
-  if (CONTEXT_CREATED_METHODS.has(method)) {
+  if (CONTEXT_CREATED_METHODS.has(value.method)) {
     return isMainTargetEvent(value) ? null : { kind: "context-created" };
   }
-  if (method !== "Lynx.onVMEvent") return null;
+  if (value.method !== "Lynx.onVMEvent") return null;
 
-  const params = (value as { params?: LynxOnVMEventParams }).params ?? {};
+  const params = (value.params as LynxOnVMEventParams | undefined) ?? {};
   if (params.event !== PREACT_EVENT) return null;
   try {
     const parsed: unknown = JSON.parse(params.data ?? "null");
@@ -236,66 +226,98 @@ export async function runReactLynxSession(
   } = options;
   const initialTreeIdleMs = typeof options.idleMs === "number" ? options.idleMs : INITIAL_TREE_IDLE_MS;
 
+  await using session = await connector.openCDPSession(
+    clientId,
+    sessionId,
+    signal ? { signal } : undefined,
+  );
+
   let stopRequested = false;
-  let cancelInput: () => void = () => {};
-  let inputTerminated = false;
-  let inputTerminalReason: unknown;
-  let assertInputWritable: () => void = () => {
-    throw new Error("ReactLynx input stream is not ready");
+  let sessionTerminated = false;
+  let sessionTerminalReason: unknown;
+  let pendingAckTokens = new Set<symbol>();
+
+  let eventController!: ReadableStreamDefaultController<SessionStreamEvent>;
+  let eventsEnded = false;
+  const closeEvents = () => {
+    if (eventsEnded) return;
+    eventsEnded = true;
+    offAny();
+    try {
+      eventController.close();
+    } catch {
+      // Already closed or cancelled.
+    }
   };
-  let sendInput: (frame: ReactLynxOutboundFrame) => void = () => {
-    throw new Error("ReactLynx input stream is not ready");
-  };
-  const pendingAckIds = new Set<number>();
-  const trackOutbound = (frame: ReactLynxOutboundFrame): ReactLynxOutboundFrame => {
-    const id = frame.id ?? nextRequestId();
-    pendingAckIds.add(id);
-    return { ...frame, id };
+  const failEvents = (err: unknown) => {
+    if (eventsEnded) return;
+    eventsEnded = true;
+    offAny();
+    eventController.error(err);
   };
 
-  const input = new ReadableStream<ReactLynxOutboundFrame>({
+  const eventStream = new ReadableStream<SessionStreamEvent>({
     start(controller) {
-      if (sendInit) controller.enqueue(trackOutbound(buildReactLynxOutboundFrame("init")));
-      for (const frame of outbound) controller.enqueue(trackOutbound(frame));
-      assertInputWritable = () => {
-        if (!inputTerminated) return;
-        if (inputTerminalReason !== undefined) throw inputTerminalReason;
-        throw new Error("ReactLynx input stream is no longer writable");
-      };
-      sendInput = frame => {
-        assertInputWritable();
-        const tracked = trackOutbound(frame);
-        try {
-          controller.enqueue(tracked);
-        } catch (error) {
-          pendingAckIds.delete(tracked.id!);
-          inputTerminated = true;
-          inputTerminalReason = error;
-          throw error;
-        }
-      };
-      cancelInput = () => {
-        if (inputTerminated) return;
-        inputTerminated = true;
-        try {
-          controller.close();
-        } catch (error) {
-          inputTerminalReason = error;
-        }
-      };
+      eventController = controller;
     },
-    cancel(reason) {
-      inputTerminated = true;
-      inputTerminalReason = reason;
+    cancel() {
+      eventsEnded = true;
+      offAny();
     },
   });
 
-  await using stream = await connector.sendCDPStream(
-    clientId,
-    sessionId,
-    input as ReadableStream<{ id?: number; method: string; params?: unknown }>,
-    signal ? { signal } : undefined,
+  const offAny = session.onAny(message => {
+    if (eventsEnded) return;
+    const event = parseSessionMessage(message);
+    if (event !== null) eventController.enqueue(event);
+  });
+
+  void session.closed.then(
+    () => {
+      sessionTerminated = true;
+      closeEvents();
+    },
+    err => {
+      sessionTerminated = true;
+      sessionTerminalReason = err;
+      failEvents(err);
+    },
   );
+
+  const assertWritable = () => {
+    if (!sessionTerminated) return;
+    if (sessionTerminalReason !== undefined) throw sessionTerminalReason;
+    throw new Error("ReactLynx CDP session is no longer writable");
+  };
+
+  const sendInput = (frame: ReactLynxOutboundFrame): void => {
+    assertWritable();
+    const token = Symbol("reactlynx-ack");
+    pendingAckTokens.add(token);
+    void session
+      .call(frame.method, frame.params, signal ? { signal } : undefined)
+      .then(
+        () => {
+          if (pendingAckTokens.delete(token) && pendingAckTokens.size === 0 && !eventsEnded) {
+            eventController.enqueue({ kind: "outbound-acked" });
+          }
+        },
+        err => {
+          pendingAckTokens.delete(token);
+          if (sessionTerminated) return;
+          // CDP protocol errors on fire-and-forget VM events do not terminate the session,
+          // whereas transport/write errors reject `session.closed` and fail the stream.
+          if (err instanceof Error && err.message.startsWith("CDP request error:")) {
+            if (pendingAckTokens.size === 0 && !eventsEnded) {
+              eventController.enqueue({ kind: "outbound-acked" });
+            }
+          }
+        },
+      );
+  };
+
+  if (sendInit) sendInput(buildReactLynxOutboundFrame("init"));
+  for (const frame of outbound) sendInput(frame);
 
   const state = createRendererState();
   let framesSeen = 0;
@@ -313,104 +335,91 @@ export async function runReactLynxSession(
     }
   });
 
-  const filteredStream = (stream as ReadableStream<unknown>).pipeThrough(
-    new TransformStream<unknown, SessionStreamEvent>({
-      transform(chunk, controller) {
-        const event = parseSessionStreamEvent(chunk, pendingAckIds);
-        if (event !== null) controller.enqueue(event);
+  for await (
+    const event of readUntilIdle(eventStream, {
+      idleMs: () => {
+        if (snapshotPending) return snapshotIdleMs;
+        if (framesSeen === 0 && wantsTree) return initialTreeIdleMs;
+        return typeof idleMs === "function" ? idleMs() : idleMs;
       },
-    }),
-  );
-
-  try {
-    for await (
-      const event of readUntilIdle(filteredStream, {
-        idleMs: () => {
-          if (snapshotPending) return snapshotIdleMs;
-          if (framesSeen === 0 && wantsTree) return initialTreeIdleMs;
-          return typeof idleMs === "function" ? idleMs() : idleMs;
-        },
-        maxMs,
-        onIdle: () => {
-          if (awaitingNewContext) return true;
-          if (
-            wantsTree
-            && (operationFrames > 0
-              ? state.tree.size === 0 || rootOrderFrames === 0
-              : envelopeTypes.has("attach") || envelopeTypes.has("init")
-              ? rootOrderFrames === 0
-              : !snapshotPending && framesSeen === 0 && pendingAckIds.size > 0)
-          ) {
-            return true;
-          }
-          if (!snapshotPending || !afterSnapshot) {
-            return typeof awaitEnvelope === "function" ? awaitEnvelope() : awaitEnvelope;
-          }
-          snapshotPending = false;
-          assertInputWritable();
-          const followUp = afterSnapshot(state);
-          if (!followUp) {
-            stopRequested = true;
-            return false;
-          }
-          sendInput(buildReactLynxOutboundFrame(followUp[0], followUp[1]));
+      maxMs,
+      onIdle: () => {
+        if (awaitingNewContext) return true;
+        if (
+          wantsTree
+          && (operationFrames > 0
+            ? state.tree.size === 0 || rootOrderFrames === 0
+            : envelopeTypes.has("attach") || envelopeTypes.has("init")
+            ? rootOrderFrames === 0
+            : !snapshotPending && framesSeen === 0 && pendingAckTokens.size > 0)
+        ) {
           return true;
-        },
-      })
-    ) {
-      if (event.kind === "outbound-acked") continue;
-      if (event.kind === "context-cleared") {
-        debug("execution context cleared mid-session; discarding pre-reload state");
-        state.tree.clear();
-        state.roots.length = 0;
-        framesSeen = 0;
-        operationFrames = 0;
-        rootOrderFrames = 0;
-        envelopeTypes.clear();
-        pendingAckIds.clear();
-        awaitingNewContext = true;
-        continue;
-      }
-      if (event.kind === "context-created") {
-        const shouldReplay = awaitingNewContext || framesSeen === 0;
-        awaitingNewContext = false;
-        if (shouldReplay && !inputTerminated) {
-          debug("execution context created mid-session; re-sending outbound frames");
-          if (sendInit) sendInput(buildReactLynxOutboundFrame("init"));
-          for (const frame of outbound) sendInput(frame);
         }
-        continue;
-      }
-
-      awaitingNewContext = false;
-      const { envelope } = event;
-      framesSeen += 1;
-      envelopeTypes.add(envelope.type);
-      debug(
-        "frame %d: type=%s dataSize=%s",
-        framesSeen,
-        envelope.type,
-        Array.isArray(envelope.data) ? envelope.data.length : typeof envelope.data,
-      );
-
-      if (envelope.type === "init") {
-        state.tree.clear();
-        state.roots.length = 0;
-      } else if (envelope.type === "operation_v2" && Array.isArray(envelope.data)) {
-        operationFrames += 1;
-        applyOperationV2(state, envelope.data as number[]);
-      } else if (envelope.type === "root-order" && Array.isArray(envelope.data)) {
-        rootOrderFrames += 1;
-        applyRootOrder(state, envelope.data as number[]);
-      }
-
-      if (onEnvelope(envelope) === "stop") {
-        stopRequested = true;
-        break;
-      }
+        if (!snapshotPending || !afterSnapshot) {
+          return typeof awaitEnvelope === "function" ? awaitEnvelope() : awaitEnvelope;
+        }
+        snapshotPending = false;
+        assertWritable();
+        const followUp = afterSnapshot(state);
+        if (!followUp) {
+          stopRequested = true;
+          return false;
+        }
+        sendInput(buildReactLynxOutboundFrame(followUp[0], followUp[1]));
+        return true;
+      },
+    })
+  ) {
+    if (event.kind === "outbound-acked") continue;
+    if (event.kind === "context-cleared") {
+      debug("execution context cleared mid-session; discarding pre-reload state");
+      state.tree.clear();
+      state.roots.length = 0;
+      framesSeen = 0;
+      operationFrames = 0;
+      rootOrderFrames = 0;
+      envelopeTypes.clear();
+      pendingAckTokens = new Set<symbol>();
+      awaitingNewContext = true;
+      continue;
     }
-  } finally {
-    cancelInput();
+    if (event.kind === "context-created") {
+      const shouldReplay = awaitingNewContext || framesSeen === 0;
+      awaitingNewContext = false;
+      if (shouldReplay && !sessionTerminated) {
+        debug("execution context created mid-session; re-sending outbound frames");
+        if (sendInit) sendInput(buildReactLynxOutboundFrame("init"));
+        for (const frame of outbound) sendInput(frame);
+      }
+      continue;
+    }
+
+    awaitingNewContext = false;
+    const { envelope } = event;
+    framesSeen += 1;
+    envelopeTypes.add(envelope.type);
+    debug(
+      "frame %d: type=%s dataSize=%s",
+      framesSeen,
+      envelope.type,
+      Array.isArray(envelope.data) ? envelope.data.length : typeof envelope.data,
+    );
+
+    if (envelope.type === "init") {
+      state.tree.clear();
+      state.roots.length = 0;
+    } else if (envelope.type === "operation_v2" && Array.isArray(envelope.data)) {
+      operationFrames += 1;
+      applyOperationV2(state, envelope.data as number[]);
+    } else if (envelope.type === "root-order" && Array.isArray(envelope.data)) {
+      rootOrderFrames += 1;
+      applyRootOrder(state, envelope.data as number[]);
+    }
+
+    if (onEnvelope(envelope) === "stop") {
+      stopRequested = true;
+      break;
+    }
   }
 
   debug(
