@@ -6,7 +6,6 @@ import type { Connector } from '@lynx-js/devtool-connector';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ReadableStream } from 'node:stream/web';
 // eslint-disable-next-line n/no-unsupported-features/node-builtins
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { runRecordingEnd } from '../src/commands/recorder-end.ts';
@@ -16,44 +15,58 @@ function createMockConnector(opts: {
   streamData: Map<number, { data: string; base64Encoded?: boolean; }[]>;
 }): Connector {
   return {
-    sendCDPStream() {
-      const events = [{
-        method: 'Recording.recordingComplete',
-        params: opts.recordingComplete,
-      }];
-      const stream = new ReadableStream({
-        start(controller) {
-          for (const event of events) controller.enqueue(event);
-          controller.close();
+    async openCDPSession() {
+      let resolveComplete!: (params: Record<string, unknown>) => void;
+      const completePromise = new Promise<Record<string, unknown>>(
+        (resolve) => {
+          resolveComplete = resolve;
         },
-      });
-      Object.assign(stream, { [Symbol.asyncDispose]: async () => {} });
-      return Promise.resolve(stream);
-    },
-    sendCDPMessage(
-      _clientId: string,
-      _sessionId: number,
-      method: string,
-      params: unknown,
-    ) {
-      if (method === 'IO.read') {
-        const p = params as { handle: number; };
-        const chunks = opts.streamData.get(p.handle) ?? [];
-        const chunk = chunks.shift();
-        if (!chunk || chunks.length === 0) {
-          return Promise.resolve({
-            data: chunk?.data ?? '',
-            base64Encoded: false,
-            eof: true,
-          });
-        }
-        return Promise.resolve({
-          data: chunk.data,
-          base64Encoded: chunk.base64Encoded ?? false,
-          eof: false,
-        });
-      }
-      return Promise.resolve({});
+      );
+      return {
+        closed: new Promise<void>(() => {}),
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        waitForEvent(method: string) {
+          if (method === 'Recording.recordingComplete') {
+            return completePromise as never;
+          }
+          return new Promise(() => {}) as never;
+        },
+        events() {
+          throw new Error('unexpected events() call');
+        },
+        send() {},
+        async call(method: string, params?: unknown) {
+          if (method === 'Recording.end') {
+            resolveComplete(opts.recordingComplete);
+            return {} as never;
+          }
+          if (method === 'IO.read') {
+            const p = params as { handle: number; };
+            const chunks = opts.streamData.get(p.handle) ?? [];
+            const chunk = chunks.shift();
+            if (!chunk || chunks.length === 0) {
+              return {
+                data: chunk?.data ?? '',
+                base64Encoded: false,
+                eof: true,
+              } as never;
+            }
+            return {
+              data: chunk.data,
+              base64Encoded: chunk.base64Encoded ?? false,
+              eof: false,
+            } as never;
+          }
+          return {} as never;
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
   } as unknown as Connector;
 }
