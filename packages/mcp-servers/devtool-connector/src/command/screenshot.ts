@@ -1,24 +1,8 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { ReadableStream } from "node:stream/web";
 import type { Connector } from "../index.ts";
-import { nextRequestId } from "../request-id.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve(value: T): void;
-}
-
-/** Node 18-compatible equivalent of Promise.withResolvers for this published package. */
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>(done => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 interface CombinedAbortSignal {
   signal: AbortSignal;
@@ -106,107 +90,61 @@ export async function captureScreenshotFrame(
   }, timeoutMs);
   timeout.unref();
 
-  let frame = deferred<boolean>();
-  let ack = deferred<number | undefined>();
-  const acknowledgements = new Map<number, CapturedScreenshot | undefined>();
-  let anyFrameReceived = false;
-  let usableFrameReceived = false;
+  const screencastParams = {
+    format: "jpeg",
+    quality: options.quality ?? 80,
+    mode: options.fullscreen === true ? "fullscreen" : "lynxview",
+  };
+
   let result: CapturedScreenshot | undefined;
   let screencastStarted = false;
   let primaryFailed = false;
   let primaryError: unknown;
   let cleanupFailed = false;
   let cleanupError: unknown;
-  const startScreencastMessage = {
-    method: "Page.startScreencast",
-    params: {
-      format: "jpeg",
-      quality: options.quality ?? 80,
-      mode: options.fullscreen === true ? "fullscreen" : "lynxview",
-    },
-  };
   let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    await using stream = await connector.sendCDPStream(
-      clientId,
-      sessionId,
-      new ReadableStream({
-        async start(controller) {
-          try {
-            controller.enqueue(startScreencastMessage);
-            screencastStarted = true;
-            if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
-              // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
-              // initial startScreencast on a static page if <1s elapsed since the
-              // previous capture. Re-request once on the open stream past 1s.
-              wakeupTimer = setTimeout(() => {
-                if (anyFrameReceived || signal.aborted) return;
-                try {
-                  controller.enqueue(startScreencastMessage);
-                } catch {
-                  // Stream already closed.
-                }
-              }, STATIC_FRAME_WAKEUP_MS);
-              wakeupTimer.unref();
-            }
-            while (true) {
-              const usable = await withAbortSignal(frame.promise, signal);
-              const id = nextRequestId();
-              controller.enqueue({ id, method: "Page.screencastFrameAck" });
-              ack.resolve(id);
-              if (usable) break;
-              frame = deferred<boolean>();
-              ack = deferred<number | undefined>();
-            }
-          } finally {
-            if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
-            controller.close();
-            ack.resolve(undefined);
-          }
-        },
-      }),
-      { signal },
-    );
+    await using session = await connector.openCDPSession(clientId, sessionId, { signal });
+    const frames = session.events<{ data?: unknown; metadata?: unknown }>("Page.screencastFrame", { signal });
+    let anyFrameReceived = false;
+    const pendingAcks: Promise<unknown>[] = [];
 
     try {
-      for await (const message of stream) {
-        const { method, params } = message;
-        if (method === "Page.screencastFrame") {
-          anyFrameReceived = true;
-          if (wakeupTimer !== undefined) {
-            clearTimeout(wakeupTimer);
-            wakeupTimer = undefined;
-          }
-          if (usableFrameReceived) continue;
-          const { data, metadata } = params as { data?: unknown; metadata?: unknown };
-          const usable = typeof data === "string" && data.length > 0;
-          if (usable) timeoutPhase = "acknowledgement";
-          frame.resolve(usable);
-          const acknowledgementId = await ack.promise;
-          if (acknowledgementId === undefined) continue;
-          const captured = usable
-            ? metadata !== null && typeof metadata === "object"
-              ? { data, metadata: metadata as ScreencastFrameMetadata }
-              : { data }
-            : undefined;
-          acknowledgements.set(acknowledgementId, captured);
-          if (usable) {
-            await stream.inputClosed;
-            usableFrameReceived = true;
-          }
-          continue;
+      screencastStarted = true;
+      session.send("Page.startScreencast", screencastParams, { signal });
+
+      if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
+        // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
+        // initial startScreencast on a static page if <1s elapsed since the
+        // previous capture. Re-request once on the open session past 1s.
+        wakeupTimer = setTimeout(() => {
+          if (anyFrameReceived || signal.aborted) return;
+          session.send("Page.startScreencast", screencastParams, { signal });
+        }, STATIC_FRAME_WAKEUP_MS);
+        wakeupTimer.unref();
+      }
+
+      for await (const { params } of frames) {
+        anyFrameReceived = true;
+        if (wakeupTimer !== undefined) {
+          clearTimeout(wakeupTimer);
+          wakeupTimer = undefined;
         }
 
-        const response = message as { id?: number; error?: { message?: string } };
-        if (response.id === undefined || !acknowledgements.has(response.id)) continue;
-        const captured = acknowledgements.get(response.id);
-        acknowledgements.delete(response.id);
-        if (response.error) {
-          throw new Error(`CDP request error: ${response.error.message ?? "Unknown error"}`, { cause: message });
-        }
-        if (captured !== undefined) {
-          result = captured;
+        const { data, metadata } = params ?? {};
+        const usable = typeof data === "string" && data.length > 0;
+        if (usable) timeoutPhase = "acknowledgement";
+
+        const ackPromise = session.call("Page.screencastFrameAck", undefined, { signal });
+        void ackPromise.catch(() => {});
+        pendingAcks.push(ackPromise);
+
+        if (usable) {
+          await withAbortSignal(Promise.all(pendingAcks), signal);
+          result = metadata !== null && typeof metadata === "object"
+            ? { data, metadata: metadata as ScreencastFrameMetadata }
+            : { data };
           break;
         }
       }
@@ -222,6 +160,8 @@ export async function captureScreenshotFrame(
     } catch (error) {
       if (!timeoutController.signal.aborted) timeoutController.abort(error);
       throw error;
+    } finally {
+      if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
     }
   } catch (error) {
     primaryFailed = true;
