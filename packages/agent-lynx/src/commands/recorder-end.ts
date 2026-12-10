@@ -2,13 +2,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { type CDPResponseMessage, Connector } from '@lynx-js/devtool-connector';
+import { type CDPSession, Connector } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-
-import { ReadableStream } from 'node:stream/web';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
   analyzeRecordingBuffer,
@@ -62,52 +60,53 @@ export async function runRecordingEnd(
 > {
   logMonitor(MonitorCode.COMMAND_RECORDING_END);
 
-  const recordingComplete = await readRecordingCompleteEvent(
-    connector,
-    clientId,
-  );
-
   const savedFiles: string[] = [];
   const diagnostics: FileDiagnostic[] = [];
-  const baseOutputPath = await resolveRecordingBaseOutputPath(output, clientId);
+  let recordingComplete!: Record<string, unknown>;
+  let streams!: number[] | undefined;
+  let sessionIDs!: number[] | undefined;
 
-  const streams = recordingComplete['stream'] as number[] | undefined;
-  const sessionIDs = recordingComplete['sessionIDs'] as number[] | undefined;
+  {
+    await using session = await connector.openCDPSession(clientId, -1);
+    recordingComplete = await readRecordingCompleteEvent(session);
 
-  if (!Array.isArray(streams) || streams.length === 0) {
-    throw new Error(
-      'Recording.recordingComplete did not include any streams. '
-        + 'If recording was never started, run `recorder start` first.',
+    const baseOutputPath = await resolveRecordingBaseOutputPath(
+      output,
+      clientId,
     );
-  }
+    streams = recordingComplete['stream'] as number[] | undefined;
+    sessionIDs = recordingComplete['sessionIDs'] as number[] | undefined;
 
-  for (const [index, streamHandle] of streams.entries()) {
-    const sessionId = sessionIDs?.[index];
-    if (sessionId === undefined) {
+    if (!Array.isArray(streams) || streams.length === 0) {
       throw new Error(
-        'Recording.recordingComplete returned mismatched `stream` and `sessionIDs` lengths. '
-          + 'Reconnect and retry `recorder end`.',
+        'Recording.recordingComplete did not include any streams. '
+          + 'If recording was never started, run `recorder start` first.',
       );
     }
-    if (sessionId === -1) continue;
 
-    // Per-stream timeout so a slow earlier stream cannot starve later ones.
-    const signal = AbortSignal.timeout(RECORDING_END_TIMEOUT_MS);
-    const data = await readStreamFully(
-      connector,
-      clientId,
-      streamHandle,
-      signal,
-    );
-    const filePath = recordingOutputPath(
-      baseOutputPath,
-      sessionId,
-      savedFiles.length,
-    );
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, data);
-    savedFiles.push(filePath);
-    diagnostics.push(analyzeRecordingBuffer(filePath, data));
+    for (const [index, streamHandle] of streams.entries()) {
+      const sessionId = sessionIDs?.[index];
+      if (sessionId === undefined) {
+        throw new Error(
+          'Recording.recordingComplete returned mismatched `stream` and `sessionIDs` lengths. '
+            + 'Reconnect and retry `recorder end`.',
+        );
+      }
+      if (sessionId === -1) continue;
+
+      // Per-stream timeout so a slow earlier stream cannot starve later ones.
+      const signal = AbortSignal.timeout(RECORDING_END_TIMEOUT_MS);
+      const data = await readStreamFully(session, streamHandle, signal);
+      const filePath = recordingOutputPath(
+        baseOutputPath,
+        sessionId,
+        savedFiles.length,
+      );
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, data);
+      savedFiles.push(filePath);
+      diagnostics.push(analyzeRecordingBuffer(filePath, data));
+    }
   }
 
   if (savedFiles.length === 0) {
@@ -171,59 +170,57 @@ function buildNoPageRecordingMessage(
 }
 
 async function readRecordingCompleteEvent(
-  connector: Connector,
-  clientId: string,
+  session: CDPSession,
 ): Promise<Record<string, unknown>> {
   const timeoutSignal = AbortSignal.timeout(RECORDING_END_TIMEOUT_MS);
   const isTimeoutError = (err: unknown) =>
     isAbortError(err) || (err instanceof Error && err.name === 'TimeoutError');
 
-  try {
-    await using stream = await connector.sendCDPStream(
-      clientId,
-      -1,
-      // eslint-disable-next-line n/no-unsupported-features/node-builtins
-      ReadableStream.from([{ method: 'Recording.end', params: {} }]),
-      { signal: timeoutSignal },
-    );
-
-    for await (
-      const value of stream as unknown as AsyncIterable<
-        CDPResponseMessage & {
-          method?: string;
-          params?: Record<string, unknown>;
-          error?: { message: string; };
-        }
-      >
-    ) {
-      if (value.method === 'Recording.recordingComplete') {
-        return value.params ?? {};
-      }
-      if (value.error) {
-        throw new Error(
-          `Recording.end failed: ${value.error.message}. `
-            + 'If recording was never started, run `recorder start` first.',
-        );
-      }
-    }
-  } catch (err) {
-    if (!isTimeoutError(err)) throw err;
-    throw new Error(
-      'Recording.end timed out before receiving Recording.recordingComplete. '
-        + 'Make sure recording was started with `recorder start` and the device is still connected.',
-      { cause: err },
-    );
-  }
-
-  throw new Error(
-    'Recording.end stream closed before Recording.recordingComplete was received. '
-      + 'Make sure recording was started with `recorder start` and the device is still connected.',
+  const completePromise = session.waitForEvent<
+    Record<string, unknown> | undefined
+  >(
+    'Recording.recordingComplete',
+    { signal: timeoutSignal },
   );
+  void completePromise.catch(() => {});
+
+  try {
+    await session.call('Recording.end', {}, { signal: timeoutSignal }).catch(
+      (err: unknown) => {
+        const raw = (err as { cause?: { error?: { message?: string; }; }; })
+          ?.cause?.error?.message;
+        if (raw) {
+          throw new Error(
+            `Recording.end failed: ${raw}. `
+              + 'If recording was never started, run `recorder start` first.',
+            { cause: err },
+          );
+        }
+        throw err;
+      },
+    );
+    return (await completePromise) ?? {};
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new Error(
+        'Recording.end timed out before receiving Recording.recordingComplete. '
+          + 'Make sure recording was started with `recorder start` and the device is still connected.',
+        { cause: err },
+      );
+    }
+    if (err instanceof Error && err.message.includes('ended cleanly (EOF)')) {
+      throw new Error(
+        'Recording.end stream closed before Recording.recordingComplete was received. '
+          + 'Make sure recording was started with `recorder start` and the device is still connected.',
+        { cause: err },
+      );
+    }
+    throw err;
+  }
 }
 
 async function readStreamFully(
-  connector: Connector,
-  clientId: string,
+  session: CDPSession,
   handle: number,
   signal: AbortSignal,
 ): Promise<Buffer> {
@@ -231,10 +228,10 @@ async function readStreamFully(
   try {
     while (true) {
       const chunk = await waitForStreamIO(
-        connector.sendCDPMessage<
+        session.call<
           { data?: string; base64Encoded?: boolean; eof?: boolean; },
           Record<string, unknown>
-        >(clientId, -1, 'IO.read', { handle, size: IO_READ_CHUNK_SIZE }),
+        >('IO.read', { handle, size: IO_READ_CHUNK_SIZE }, { signal }),
         signal,
         `IO.read timed out reading recording stream handle ${handle}. `
           + 'The device may have stalled; reconnect and retry `recorder end`.',
@@ -248,9 +245,10 @@ async function readStreamFully(
     }
     return Buffer.concat(chunks);
   } finally {
+    const closeSignal = AbortSignal.timeout(5_000);
     await waitForStreamIO(
-      connector.sendCDPMessage(clientId, -1, 'IO.close', { handle }),
-      AbortSignal.timeout(5_000),
+      session.call('IO.close', { handle }, { signal: closeSignal }),
+      closeSignal,
       `IO.close timed out closing recording stream handle ${handle}. Proceeding with local cleanup.`,
     ).catch(() => {});
   }
