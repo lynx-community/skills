@@ -9,19 +9,13 @@ import {
   CDPResponseTransformStream,
   decompressCDPResult,
 } from "./streams/cdp.ts";
-import {
-  AppResponseTransformStream,
-  CustomizedClientIdTransformStream,
-  CustomizedRequestTransformStream,
-  CustomizedResponseTransformStream,
-  GlobalSwitchRequestTransformStream,
-} from "./streams/customized.ts";
-import { FilterTransformStream, InspectStream, SessionGuardTransformStream } from "./streams/utils.ts";
+import { CustomizedClientIdTransformStream } from "./streams/customized.ts";
+import { InspectStream, SessionGuardTransformStream } from "./streams/utils.ts";
 
 export { CDPOutputTransformStream, CDPRequestTransformStream, CDPResponseTransformStream, decompressCDPResult };
 
 import { throwClientDiscoveryFailures } from "./client-discovery-errors.ts";
-import { ClientId } from "./client-id.ts";
+import { ClientId, type ClientTarget } from "./client-id.ts";
 import { isDaemonLifecycleError } from "./daemon/manager.ts";
 import { nextRequestId } from "./request-id.ts";
 import { DaemonTransport } from "./transport/daemon.ts";
@@ -41,16 +35,15 @@ import {
 } from "./transport/transport.ts";
 import {
   type AppInfo,
+  type AppResponseMessage,
   type CDPRequestMessage,
   createCorrelatedFilter,
-  type GetGlobalSwitchResponse,
   type GlobalKeys,
   type InitializeRequest,
   isGetGlobalSwitchResponse,
   isInitializeResponse,
   isListSessionResponse,
   isSetGlobalSwitchResponse,
-  type ListSessionRequest,
   type ListSessionResponse,
   type Response,
   type Session,
@@ -58,6 +51,7 @@ import {
 
 const debug = createDebug("devtool-mcp-server:connector");
 const openAppClientWaitTimeoutMs = 55_000;
+const MAIN_THREAD_SUPPORTED_DOMAINS = ["Debugger", "Runtime", "HeapProfiler", "Profiler"] as const;
 const clientSetupSwitches = [
   { key: "enable_devtool", value: true, required: true },
   // `enable_quickjs_debug` is required for `Runtime.*` and `HeapProfiler.*` to work,
@@ -76,6 +70,117 @@ interface OutputStream<O> extends AsyncDisposable, ReadableStream<O> {
 
 export { ClientId, Platform };
 export type { ListAvailableAppsOptions, OpenAppOptions };
+
+export interface CDPSessionOptions {
+  signal?: AbortSignal | undefined;
+}
+
+export interface CDPSendOptions {
+  isMainThread?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface CDPEventMessage<Params = unknown> {
+  method: string;
+  params?: Params;
+  sessionId?: string;
+}
+
+export interface CDPSessionMessage {
+  id?: number;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code: number; message: string };
+  sessionId?: string;
+}
+
+export interface CDPSessionStreamOptions {
+  idleMs?: number | undefined;
+  maxMs?: number | undefined;
+  onIdle?: (() => boolean) | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+export interface CDPWaitForEventOptions<Params = unknown> {
+  filter?: ((params: Params, event: CDPEventMessage<Params>) => boolean) | undefined;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+}
+
+export interface CDPSession extends AsyncDisposable {
+  readonly closed: Promise<void>;
+  send<Params = never>(
+    method: string,
+    params?: Params,
+    options?: CDPSendOptions,
+  ): void;
+  call<Output = unknown, Params = never>(
+    method: string,
+    params?: Params,
+    options?: CDPSendOptions,
+  ): Promise<Output>;
+  waitForEvent<Params = unknown>(
+    method: string,
+    options?: CDPWaitForEventOptions<Params>,
+  ): Promise<Params>;
+  events<Params = unknown>(
+    method: string,
+    options?: CDPSessionStreamOptions,
+  ): AsyncIterableIterator<CDPEventMessage<Params>>;
+  events(options?: CDPSessionStreamOptions): AsyncIterableIterator<CDPSessionMessage>;
+  on<Params = unknown>(
+    method: string,
+    listener: (params: Params, event: CDPEventMessage<Params>) => void,
+    options?: { signal?: AbortSignal | undefined },
+  ): () => void;
+  onAny(
+    listener: (message: CDPSessionMessage) => void,
+    options?: { signal?: AbortSignal | undefined },
+  ): () => void;
+  close(): Promise<void>;
+}
+
+interface InternalClientSession extends AsyncDisposable {
+  readonly closed: Promise<void>;
+  readonly writesSettled: Promise<void>;
+  readonly clientId: string;
+  readonly transportName: string;
+  send(envelope: unknown): void;
+  sendCustomized(type: string, message: unknown, sessionId?: number, id?: number): void;
+  waitForMessage<T extends Response>(
+    predicate: (message: Response) => message is T,
+    options?: {
+      description?: string | undefined;
+      signal?: AbortSignal | undefined;
+      timeoutMs?: number | undefined;
+    },
+  ): Promise<T>;
+  waitForMessage<T = Response>(
+    predicate?: (message: Response) => boolean,
+    options?: {
+      description?: string | undefined;
+      signal?: AbortSignal | undefined;
+      timeoutMs?: number | undefined;
+    },
+  ): Promise<T>;
+  waitForCustomized<T = unknown>(
+    type: string,
+    options?: {
+      sessionId?: number | undefined;
+      id?: number | undefined;
+      filter?: ((message: T) => boolean) | undefined;
+      description?: string | undefined;
+      signal?: AbortSignal | undefined;
+      timeoutMs?: number | undefined;
+    },
+  ): Promise<T>;
+  onMessage(
+    listener: (message: Response) => void,
+    options?: { signal?: AbortSignal | undefined },
+  ): () => void;
+  close(): Promise<void>;
+}
 
 type Pipeline = {
   input: TransformStream[];
@@ -105,6 +210,237 @@ function describeRequest(input: unknown): string {
 
 function isNonEmptyListSessionResponse(response: Response): response is ListSessionResponse {
   return isListSessionResponse(response) && response.data.data.length > 0;
+}
+
+function injectPortClientId(envelope: unknown, port: ClientTarget): unknown {
+  if (typeof envelope !== "object" || envelope === null || !("event" in envelope)) {
+    return envelope;
+  }
+  const eventRecord = envelope as Record<string, unknown>;
+  if (eventRecord["event"] !== "Customized") {
+    return envelope;
+  }
+  const outerData = eventRecord["data"];
+  if (typeof outerData !== "object" || outerData === null) {
+    return envelope;
+  }
+  const outerRecord = outerData as Record<string, unknown>;
+  const innerData = outerRecord["data"];
+  return {
+    ...eventRecord,
+    data: {
+      ...outerRecord,
+      data: typeof innerData === "object" && innerData !== null
+        ? { ...(innerData as Record<string, unknown>), client_id: port }
+        : innerData,
+      sender: port,
+    },
+  };
+}
+
+function extractCustomizedEnvelope(
+  raw: unknown,
+  expectedType: string,
+  expectedId?: number,
+  expectedSessionId?: number,
+): unknown {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const envelope = raw as {
+    event?: unknown;
+    data?: {
+      type?: unknown;
+      data?: {
+        session_id?: unknown;
+        message?: unknown;
+      };
+    };
+  };
+  if (envelope.event !== "Customized" || envelope.data?.type !== expectedType) {
+    return undefined;
+  }
+  const payload = envelope.data.data;
+  if (!payload || typeof payload.message !== "string") {
+    return undefined;
+  }
+  const responseSessionId = payload.session_id;
+  if (
+    expectedSessionId !== undefined
+    && expectedSessionId >= 0
+    && typeof responseSessionId === "number"
+    && responseSessionId >= 0
+    && responseSessionId !== expectedSessionId
+  ) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload.message);
+  } catch (err) {
+    throw new Error(`Failed to parse response for type ${expectedType}`, { cause: err });
+  }
+  if (expectedId !== undefined) {
+    if (
+      typeof parsed !== "object"
+      || parsed === null
+      || (parsed as { id?: unknown }).id !== expectedId
+    ) {
+      return undefined;
+    }
+  }
+  return parsed;
+}
+
+function combineSignals(
+  signal?: AbortSignal,
+  timeoutMs?: number,
+): AbortSignal | undefined {
+  const timeoutSignal = timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined;
+  if (signal && timeoutSignal) return AbortSignal.any([signal, timeoutSignal]);
+  return signal ?? timeoutSignal;
+}
+
+function createManagedEventStream<T>(options: {
+  closed: Promise<void>;
+  subscribe: (push: (item: T) => void) => () => void;
+  streamOptions?: CDPSessionStreamOptions | undefined;
+}): AsyncIterableIterator<T> {
+  const { closed, subscribe, streamOptions } = options;
+  const signal = streamOptions?.signal;
+  const idleMs = streamOptions?.idleMs;
+  const maxMs = streamOptions?.maxMs;
+  const onIdle = streamOptions?.onIdle;
+
+  const queue: T[] = [];
+  let pendingNext:
+    | {
+      resolve: (result: IteratorResult<T>) => void;
+      reject: (reason: unknown) => void;
+    }
+    | undefined;
+  let ended = false;
+  let failure: unknown;
+  let hasFailure = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let maxTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearTimers = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+    if (maxTimer !== undefined) {
+      clearTimeout(maxTimer);
+      maxTimer = undefined;
+    }
+  };
+
+  const cleanup = () => {
+    clearTimers();
+    unsubscribe();
+    signal?.removeEventListener("abort", onAbort);
+  };
+
+  const finishDone = () => {
+    if (ended) return;
+    ended = true;
+    cleanup();
+    if (pendingNext) {
+      const waiter = pendingNext;
+      pendingNext = undefined;
+      waiter.resolve({ value: undefined, done: true });
+    }
+  };
+
+  const finishError = (err: unknown) => {
+    if (ended) return;
+    ended = true;
+    hasFailure = true;
+    failure = err;
+    cleanup();
+    if (pendingNext) {
+      const waiter = pendingNext;
+      pendingNext = undefined;
+      waiter.reject(err);
+    }
+  };
+
+  const scheduleIdle = () => {
+    if (ended || idleMs === undefined) return;
+    if (idleTimer !== undefined) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (ended) return;
+      if (onIdle?.() === true) {
+        scheduleIdle();
+        return;
+      }
+      finishDone();
+    }, idleMs);
+  };
+
+  const onAbort = () => {
+    finishError(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
+  };
+
+  const unsubscribe = subscribe((item) => {
+    if (ended) return;
+    scheduleIdle();
+    if (pendingNext) {
+      const waiter = pendingNext;
+      pendingNext = undefined;
+      waiter.resolve({ value: item, done: false });
+      return;
+    }
+    queue.push(item);
+  });
+
+  if (signal) {
+    if (signal.aborted) {
+      finishError(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+    } else {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  }
+
+  if (!ended) {
+    if (maxMs !== undefined) {
+      maxTimer = setTimeout(finishDone, maxMs);
+    }
+    scheduleIdle();
+    void closed.then(finishDone, finishError);
+  }
+
+  const iterator: AsyncIterableIterator<T> = {
+    [Symbol.asyncIterator]() {
+      return iterator;
+    },
+    next(): Promise<IteratorResult<T>> {
+      if (queue.length > 0) {
+        return Promise.resolve({ value: queue.shift()!, done: false });
+      }
+      if (hasFailure) {
+        return Promise.reject(failure);
+      }
+      if (ended) {
+        return Promise.resolve({ value: undefined, done: true });
+      }
+      return new Promise<IteratorResult<T>>((resolve, reject) => {
+        pendingNext = { resolve, reject };
+      });
+    },
+    return(): Promise<IteratorResult<T>> {
+      finishDone();
+      queue.length = 0;
+      return Promise.resolve({ value: undefined, done: true });
+    },
+    throw(err?: unknown): Promise<IteratorResult<T>> {
+      finishDone();
+      queue.length = 0;
+      return Promise.reject(err);
+    },
+  };
+
+  return iterator;
 }
 
 function attachAbortSignalToStream<T>(
@@ -393,6 +729,17 @@ export class Connector<TPlatform extends string = Platform> {
     message: T,
     pipeline: Pipeline = { input: [], output: [] },
   ): Promise<R> {
+    if (pipeline.input.length === 0 && pipeline.output.length === 0) {
+      const signal = AbortSignal.timeout(10_000);
+      await using session = await this.#openClientSession(clientId, { signal });
+      const responsePromise = session.waitForMessage<R>(
+        undefined,
+        { description: describeRequest(message), signal },
+      );
+      session.send(message);
+      const [response] = await Promise.all([responsePromise, session.writesSettled]);
+      return response as unknown as R;
+    }
     return this.#sendMessage(clientId, message, pipeline);
   }
 
@@ -402,30 +749,48 @@ export class Connector<TPlatform extends string = Platform> {
     params?: Params,
   ): Promise<Output> {
     const id = nextRequestId();
-
-    return await this.#sendMessage<Record<string, unknown>, Output>(clientId, {
-      method,
-      params: /** App message requires params to be an object */ { ...params },
-    }, {
-      input: [
-        new CustomizedRequestTransformStream({
-          type: "App",
-          sessionId: -1,
-          messageBuilder: (message) => ({ id, ...message }),
-        }),
-      ],
-      output: [
-        new CustomizedResponseTransformStream("App", id),
-        new AppResponseTransformStream(method),
-      ],
+    const signal = AbortSignal.timeout(10_000);
+    await using session = await this.#openClientSession(clientId, { signal });
+    const responsePromise = session.waitForCustomized<AppResponseMessage>("App", {
+      id,
+      description: `Customized App`,
+      signal,
     });
+    session.sendCustomized(
+      "App",
+      {
+        id,
+        method,
+        params: /** App message requires params to be an object */ { ...params },
+      },
+      -1,
+    );
+    const [message] = await Promise.all([responsePromise, session.writesSettled]);
+    let parsed: { code: number | string; message: string };
+    try {
+      parsed = JSON.parse(message.result) as { code: number | string; message: string };
+    } catch (err) {
+      throw new Error("Failed to parse App response message", { cause: err });
+    }
+    if (/** Android */ parsed.code !== 0 && /** iOS */ parsed.code !== "0") {
+      throw new Error(`App request ${method} error: ${parsed.message}`, { cause: message });
+    }
+    return parsed as unknown as Output;
   }
 
   /**
    * Open a page on the given client by sending an `OpenCard` Customized event.
    */
   async openPage(clientId: string, url: string, signal?: AbortSignal): Promise<ListSessionResponse> {
-    return await this.#sendMessage<Record<string, unknown>, ListSessionResponse>(clientId, {
+    const effectiveSignal = signal ?? AbortSignal.timeout(10_000);
+    await using session = await this.#openClientSession(clientId, { signal: effectiveSignal });
+    // Pulling an old page and plugging the requested page both broadcast an
+    // uncorrelated SessionList. An empty list cannot mean OpenCard succeeded.
+    const responsePromise = session.waitForMessage(isNonEmptyListSessionResponse, {
+      description: "Customized OpenCard",
+      signal: effectiveSignal,
+    });
+    session.send({
       event: "Customized",
       data: {
         type: "OpenCard",
@@ -436,14 +801,9 @@ export class Connector<TPlatform extends string = Platform> {
         sender: -1,
       },
       from: -1,
-    }, {
-      input: [],
-      output: [
-        // Pulling an old page and plugging the requested page both broadcast an
-        // uncorrelated SessionList. An empty list cannot mean OpenCard succeeded.
-        new FilterTransformStream(isNonEmptyListSessionResponse),
-      ],
-    }, signal);
+    });
+    const [response] = await Promise.all([responsePromise, session.writesSettled]);
+    return response;
   }
 
   async sendCDPMessage<Output, Params = never>(
@@ -454,31 +814,20 @@ export class Connector<TPlatform extends string = Platform> {
     isMainThread = false,
     signal?: AbortSignal,
   ): Promise<Output> {
-    const id = nextRequestId();
-
-    const SUPPORTED_DOMAIN = ["Debugger", "Runtime", "HeapProfiler", "Profiler"];
-
-    if (isMainThread && !SUPPORTED_DOMAIN.some(domain => method.startsWith(domain + "."))) {
+    if (isMainThread && !MAIN_THREAD_SUPPORTED_DOMAINS.some(domain => method.startsWith(`${domain}.`))) {
       throw new Error(
-        `Method ${method} is not supported for main thread. Supported domains: ${SUPPORTED_DOMAIN.join(", ")}`,
+        `Method ${method} is not supported for main thread. Supported domains: ${
+          MAIN_THREAD_SUPPORTED_DOMAINS.join(", ")
+        }`,
       );
     }
 
-    const result = await this.#sendMessage<Record<string, unknown>, Output>(clientId, {
-      method,
-      params,
-      sessionId: isMainThread ? "Main" : undefined,
-    }, {
-      input: [
-        new CDPRequestTransformStream(sessionId, id),
-      ],
-      output: [
-        new CDPResponseTransformStream(id, sessionId),
-        new CDPOutputTransformStream(),
-      ],
-    }, signal);
-
-    return await decompressCDPResult(method, result);
+    const effectiveSignal = signal ?? AbortSignal.timeout(10_000);
+    await using session = await this.openCDPSession(clientId, sessionId, { signal: effectiveSignal });
+    return await session.call<Output, Params>(method, params, {
+      isMainThread,
+      signal: effectiveSignal,
+    });
   }
 
   async sendListSessionMessage(
@@ -493,28 +842,25 @@ export class Connector<TPlatform extends string = Platform> {
     signal?: AbortSignal,
   ): Promise<Session[]> {
     const id = nextRequestId();
-    const { data: { data: sessions } } = await this.#sendMessage<ListSessionRequest, ListSessionResponse>(
-      clientId,
-      {
-        event: "Customized",
-        data: {
-          type: "ListSession",
-          data: {},
-          id,
-        },
-      },
-      {
-        input: [],
-        output: [
-          new FilterTransformStream(createCorrelatedFilter(isListSessionResponse, id)),
-        ],
-      },
-      signal,
+    const effectiveSignal = signal ?? AbortSignal.timeout(10_000);
+    await using session = await this.#openClientSession(clientId, { signal: effectiveSignal });
+    const responsePromise = session.waitForMessage(
+      createCorrelatedFilter(isListSessionResponse, id),
+      { description: "Customized ListSession", signal: effectiveSignal },
     );
+    session.send({
+      event: "Customized",
+      data: {
+        type: "ListSession",
+        data: {},
+        id,
+      },
+    });
+    const [{ data: { data: sessions } }] = await Promise.all([responsePromise, session.writesSettled]);
 
-    return sessions.map(session => ({
-      ...session,
-      type: session.type === "" ? "lynx" : session.type,
+    return sessions.map(item => ({
+      ...item,
+      type: item.type === "" ? "lynx" : item.type,
     }));
   }
 
@@ -522,16 +868,14 @@ export class Connector<TPlatform extends string = Platform> {
     clientId: string,
     key: GlobalKeys,
   ): Promise<boolean> {
-    const {
-      data: { data: { message } },
-    } = await this.#sendMessage<{ key: GlobalKeys }, GetGlobalSwitchResponse>(clientId, { key }, {
-      input: [
-        new GlobalSwitchRequestTransformStream("GetGlobalSwitch"),
-      ],
-      output: [
-        new FilterTransformStream(isGetGlobalSwitchResponse),
-      ],
+    const signal = AbortSignal.timeout(10_000);
+    await using session = await this.#openClientSession(clientId, { signal });
+    const responsePromise = session.waitForMessage(isGetGlobalSwitchResponse, {
+      description: "Customized GetGlobalSwitch",
+      signal,
     });
+    session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1);
+    const [{ data: { data: { message } } }] = await Promise.all([responsePromise, session.writesSettled]);
 
     if (typeof message === "object") {
       return message?.global_value === "true" || message?.global_value === true;
@@ -545,14 +889,367 @@ export class Connector<TPlatform extends string = Platform> {
     key: GlobalKeys,
     value: boolean,
   ): Promise<void> {
-    await this.#sendMessage(clientId, { key, value }, {
-      input: [
-        new GlobalSwitchRequestTransformStream("SetGlobalSwitch"),
-      ],
-      output: [
-        new FilterTransformStream(isSetGlobalSwitchResponse),
-      ],
+    const signal = AbortSignal.timeout(10_000);
+    await using session = await this.#openClientSession(clientId, { signal });
+    const responsePromise = session.waitForMessage(isSetGlobalSwitchResponse, {
+      description: "Customized SetGlobalSwitch",
+      signal,
     });
+    session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1);
+    await Promise.all([responsePromise, session.writesSettled]);
+  }
+
+  async openCDPSession(
+    clientId: string,
+    sessionId: number,
+    options: CDPSessionOptions = {},
+  ): Promise<CDPSession> {
+    options.signal?.throwIfAborted();
+    const clientSession = await this.#openClientSession(clientId, options);
+
+    interface PendingRequest {
+      method: string;
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+      cleanupAbort?: () => void;
+    }
+
+    const pending = new Map<number, PendingRequest>();
+    const methodListeners = new Map<string, Set<(params: unknown, event: CDPEventMessage) => void>>();
+    const anyListeners = new Set<(message: CDPSessionMessage) => void>();
+
+    let ended = false;
+    let closeReason: unknown;
+    let hasCloseError = false;
+    let resolveClosed!: () => void;
+    let rejectClosed!: (reason: unknown) => void;
+    const closed = new Promise<void>((res, rej) => {
+      resolveClosed = res;
+      rejectClosed = rej;
+    });
+    void closed.catch(() => {});
+
+    const finishCdp = (err?: unknown, hasError = false) => {
+      if (ended) return;
+      ended = true;
+      offRaw();
+      if (hasError) {
+        hasCloseError = true;
+        closeReason = err;
+        for (const req of pending.values()) {
+          req.cleanupAbort?.();
+          req.reject(err);
+        }
+        pending.clear();
+        rejectClosed(err);
+      } else {
+        for (const req of pending.values()) {
+          req.cleanupAbort?.();
+          req.reject(
+            new Error(
+              `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for a response to method ${req.method} on clientId: ${clientSession.clientId}.`,
+            ),
+          );
+        }
+        pending.clear();
+        resolveClosed();
+      }
+      methodListeners.clear();
+      anyListeners.clear();
+    };
+
+    const offRaw = clientSession.onMessage((raw) => {
+      if (ended) return;
+      if (isListSessionResponse(raw)) {
+        const sessions = raw.data.data;
+        if (Array.isArray(sessions) && !sessions.some(s => s?.session_id === sessionId)) {
+          finishCdp();
+          void clientSession.close().catch(() => {});
+          return;
+        }
+      }
+
+      let message: CDPSessionMessage | undefined;
+      try {
+        message = extractCustomizedEnvelope(raw, "CDP", undefined, sessionId) as CDPSessionMessage | undefined;
+      } catch (err) {
+        finishCdp(err, true);
+        void clientSession.close().catch(() => {});
+        return;
+      }
+      if (!message) return;
+
+      for (const listener of [...anyListeners]) {
+        try {
+          listener(message);
+        } catch {
+          // Listener errors must not break the pump.
+        }
+      }
+
+      if (typeof message.id === "number") {
+        const req = pending.get(message.id);
+        if (req) {
+          pending.delete(message.id);
+          req.cleanupAbort?.();
+          if (message.error !== undefined) {
+            req.reject(
+              new Error(`CDP request error: ${message.error.message}`, {
+                cause: message,
+              }),
+            );
+          } else if ("result" in message) {
+            req.resolve(message.result);
+          } else {
+            req.reject(new Error("No result in CDP response message", { cause: message }));
+          }
+        }
+      }
+
+      if (typeof message.method === "string") {
+        const event: CDPEventMessage = {
+          method: message.method,
+          ...(message.params === undefined ? {} : { params: message.params }),
+          ...(message.sessionId === undefined ? {} : { sessionId: message.sessionId }),
+        };
+        const listeners = methodListeners.get(message.method);
+        if (listeners) {
+          for (const listener of [...listeners]) {
+            try {
+              listener(message.params, event);
+            } catch {
+              // Listener errors must not break the pump.
+            }
+          }
+        }
+      }
+    });
+
+    void clientSession.closed.then(
+      () => finishCdp(),
+      (err) => finishCdp(err, true),
+    );
+
+    const close = async (): Promise<void> => {
+      finishCdp(new Error("CDPSession closed"), true);
+      await clientSession.close();
+    };
+
+    const on = <Params = unknown>(
+      method: string,
+      listener: (params: Params, event: CDPEventMessage<Params>) => void,
+      listenerOptions?: { signal?: AbortSignal | undefined },
+    ): () => void => {
+      if (ended || listenerOptions?.signal?.aborted) {
+        return () => {};
+      }
+      let set = methodListeners.get(method);
+      if (!set) {
+        set = new Set();
+        methodListeners.set(method, set);
+      }
+      const wrapped = listener as (params: unknown, event: CDPEventMessage) => void;
+      set.add(wrapped);
+
+      const unsubscribe = () => {
+        set?.delete(wrapped);
+        if (set?.size === 0) {
+          methodListeners.delete(method);
+        }
+        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+      };
+      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      return unsubscribe;
+    };
+
+    const onAny = (
+      listener: (message: CDPSessionMessage) => void,
+      listenerOptions?: { signal?: AbortSignal | undefined },
+    ): () => void => {
+      if (ended || listenerOptions?.signal?.aborted) {
+        return () => {};
+      }
+      anyListeners.add(listener);
+      const unsubscribe = () => {
+        anyListeners.delete(listener);
+        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+      };
+      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      return unsubscribe;
+    };
+
+    const waitForEvent = <Params = unknown>(
+      method: string,
+      waitOptions: CDPWaitForEventOptions<Params> = {},
+    ): Promise<Params> => {
+      const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
+      if (callSignal?.aborted) {
+        return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+      }
+      if (ended) {
+        if (hasCloseError) return Promise.reject(closeReason);
+        return Promise.reject(
+          new Error(
+            `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for event ${method} on clientId: ${clientSession.clientId}.`,
+          ),
+        );
+      }
+
+      return new Promise<Params>((resolve, reject) => {
+        let settled = false;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          offEvent();
+          callSignal?.removeEventListener("abort", onAbort);
+          fn();
+        };
+        const onAbort = () => {
+          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
+        };
+        if (callSignal) {
+          callSignal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        const offEvent = on<Params>(method, (params, event) => {
+          try {
+            if (waitOptions.filter && !waitOptions.filter(params, event)) {
+              return;
+            }
+          } catch (err) {
+            finish(() => reject(err));
+            return;
+          }
+          finish(() => resolve(params));
+        });
+
+        void closed.then(
+          () => {
+            finish(() =>
+              reject(
+                new Error(
+                  `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for event ${method} on clientId: ${clientSession.clientId}.`,
+                ),
+              )
+            );
+          },
+          (err) => finish(() => reject(err)),
+        );
+      });
+    };
+
+    function events<Params = unknown>(
+      method: string,
+      streamOptions?: CDPSessionStreamOptions,
+    ): AsyncIterableIterator<CDPEventMessage<Params>>;
+    function events(streamOptions?: CDPSessionStreamOptions): AsyncIterableIterator<CDPSessionMessage>;
+    function events<Params = unknown>(
+      methodOrOptions?: string | CDPSessionStreamOptions,
+      maybeOptions?: CDPSessionStreamOptions,
+    ): AsyncIterableIterator<CDPEventMessage<Params>> | AsyncIterableIterator<CDPSessionMessage> {
+      if (typeof methodOrOptions === "string") {
+        return createManagedEventStream<CDPEventMessage<Params>>({
+          closed,
+          streamOptions: maybeOptions,
+          subscribe: (push) => on<Params>(methodOrOptions, (_params, event) => push(event)),
+        });
+      }
+      return createManagedEventStream<CDPSessionMessage>({
+        closed,
+        streamOptions: methodOrOptions,
+        subscribe: (push) => onAny(push),
+      });
+    }
+
+    const validateSend = (method: string, sendOptions: CDPSendOptions): boolean => {
+      const { isMainThread = false, signal } = sendOptions;
+      if (isMainThread && !MAIN_THREAD_SUPPORTED_DOMAINS.some(domain => method.startsWith(`${domain}.`))) {
+        throw new Error(
+          `Method ${method} is not supported for main thread. Supported domains: ${
+            MAIN_THREAD_SUPPORTED_DOMAINS.join(", ")
+          }`,
+        );
+      }
+      signal?.throwIfAborted();
+      options.signal?.throwIfAborted();
+      if (ended) {
+        if (hasCloseError) throw closeReason;
+        throw new Error(`CDPSession for clientId: ${clientId} sessionId: ${sessionId} is already closed.`);
+      }
+      return isMainThread;
+    };
+
+    return {
+      closed,
+      send<Params = never>(
+        method: string,
+        params?: Params,
+        sendOptions: CDPSendOptions = {},
+      ): void {
+        const isMainThread = validateSend(method, sendOptions);
+        clientSession.sendCustomized(
+          "CDP",
+          {
+            id: nextRequestId(),
+            method,
+            ...(params === undefined ? {} : { params }),
+            ...(isMainThread ? { sessionId: "Main" } : {}),
+          },
+          sessionId,
+        );
+      },
+      async call<Output = unknown, Params = never>(
+        method: string,
+        params?: Params,
+        sendOptions: CDPSendOptions = {},
+      ): Promise<Output> {
+        const isMainThread = validateSend(method, sendOptions);
+        const { signal } = sendOptions;
+
+        const id = nextRequestId();
+        const rawResult = await new Promise<unknown>((resolve, reject) => {
+          const entry: PendingRequest = { method, resolve, reject };
+          if (signal) {
+            const onAbort = () => {
+              if (!pending.delete(id)) return;
+              reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+            entry.cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+          }
+          pending.set(id, entry);
+
+          try {
+            clientSession.sendCustomized(
+              "CDP",
+              {
+                id,
+                method,
+                ...(params === undefined ? {} : { params }),
+                ...(isMainThread ? { sessionId: "Main" } : {}),
+              },
+              sessionId,
+            );
+          } catch (err) {
+            if (pending.delete(id)) {
+              entry.cleanupAbort?.();
+            }
+            reject(err);
+          }
+        });
+
+        await clientSession.writesSettled;
+        return await decompressCDPResult(method, rawResult as Output);
+      },
+      waitForEvent,
+      events,
+      on,
+      onAny,
+      close,
+      async [Symbol.asyncDispose]() {
+        await close();
+      },
+    };
   }
 
   async sendStream<I, O>(
@@ -589,6 +1286,372 @@ export class Connector<TPlatform extends string = Platform> {
         ],
       },
     });
+  }
+
+  async #openClientSession(
+    clientId: string,
+    options: { signal?: AbortSignal | undefined } = {},
+    explicitTransport?: Transport,
+  ): Promise<InternalClientSession> {
+    options.signal?.throwIfAborted();
+    const { transportId, deviceId, port } = this.#resolveClientId(clientId);
+    const transport = explicitTransport ?? await this.#findTransportWithDeviceId(deviceId, transportId);
+    options.signal?.throwIfAborted();
+
+    const conn = transport instanceof DaemonTransport
+      ? await transport.connect<unknown, Response>({
+        transportId,
+        deviceId,
+        port,
+        signal: options.signal,
+      })
+      : await transport.connect<unknown, Response>({
+        deviceId,
+        port,
+        signal: options.signal,
+      });
+
+    const canonicalClientId = ClientId.serialize(transportId, deviceId, port);
+    const transportName = transport.constructor.name;
+    const listeners = new Set<(message: Response) => void>();
+
+    let ended = false;
+    let closeError: unknown;
+    let hasCloseError = false;
+    let resolveClosed!: () => void;
+    let rejectClosed!: (reason: unknown) => void;
+    const closed = new Promise<void>((res, rej) => {
+      resolveClosed = res;
+      rejectClosed = rej;
+    });
+    void closed.catch(() => {});
+
+    let writeChain: Promise<void> = Promise.resolve();
+    let disposePromise: Promise<void> | undefined;
+
+    const reader = conn.readable.getReader();
+
+    const disposeConn = (): Promise<void> => {
+      disposePromise ??= (async () => {
+        debug(`connect ${deviceId}:${port} close connection`);
+        await writeChain.catch(() => {});
+        await conn[Symbol.asyncDispose]();
+      })();
+      void disposePromise.catch(() => {});
+      return disposePromise;
+    };
+
+    const finishSession = (err?: unknown, isError = false) => {
+      if (ended) return;
+      ended = true;
+      options.signal?.removeEventListener("abort", onSessionAbort);
+      listeners.clear();
+      if (isError) {
+        hasCloseError = true;
+        closeError = err;
+        rejectClosed(err);
+      } else {
+        resolveClosed();
+      }
+    };
+
+    const onSessionAbort = () => {
+      const reason = options.signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
+      finishSession(reason, true);
+      void reader.cancel(reason).catch(() => {});
+      void disposeConn();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onSessionAbort();
+      } else {
+        options.signal.addEventListener("abort", onSessionAbort, { once: true });
+      }
+    }
+
+    void (async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (!ended) {
+              if (options.signal?.aborted) {
+                finishSession(
+                  options.signal.reason ?? new DOMException("The operation was aborted", "AbortError"),
+                  true,
+                );
+              } else {
+                finishSession();
+              }
+            }
+            break;
+          }
+          debug(`connect ${deviceId}:${port} output stream receive %O`, value);
+          for (const listener of [...listeners]) {
+            try {
+              listener(value);
+            } catch {
+              // Listener errors must not break the pump.
+            }
+          }
+        }
+      } catch (err) {
+        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
+        finishSession(failure, true);
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore if already released.
+        }
+      }
+    })();
+
+    const send = (envelope: unknown): void => {
+      options.signal?.throwIfAborted();
+      if (ended) {
+        if (hasCloseError) throw closeError;
+        throw new Error(`ClientSession for clientId: ${canonicalClientId} is already closed.`);
+      }
+      const transformed = injectPortClientId(envelope, port);
+      writeChain = writeChain.then(async () => {
+        if (ended) return;
+        const writer = conn.writable.getWriter();
+        try {
+          debug(`connect ${deviceId}:${port} input stream send %o`, JSON.stringify(transformed));
+          await writer.write(transformed);
+        } finally {
+          writer.releaseLock();
+        }
+      });
+      void writeChain.catch((err) => {
+        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
+        debug(`connect ${deviceId}:${port} input stream err %O`, failure);
+        finishSession(failure, true);
+        void reader.cancel(failure).catch(() => {});
+      });
+    };
+
+    const sendCustomized = (
+      type: string,
+      message: unknown,
+      sessionId = -1,
+      id?: number,
+    ): void => {
+      send({
+        event: "Customized",
+        data: {
+          type,
+          ...(id === undefined ? {} : { id }),
+          data: {
+            client_id: -1,
+            session_id: sessionId,
+            message,
+          },
+          sender: -1,
+        },
+        from: -1,
+      });
+    };
+
+    const onMessage = (
+      listener: (message: Response) => void,
+      listenerOptions?: { signal?: AbortSignal | undefined },
+    ): () => void => {
+      if (ended || listenerOptions?.signal?.aborted) {
+        return () => {};
+      }
+      listeners.add(listener);
+      const unsubscribe = () => {
+        listeners.delete(listener);
+        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+      };
+      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      return unsubscribe;
+    };
+
+    function waitForMessage<T extends Response>(
+      predicate: (message: Response) => message is T,
+      waitOptions?: {
+        description?: string | undefined;
+        signal?: AbortSignal | undefined;
+        timeoutMs?: number | undefined;
+      },
+    ): Promise<T>;
+    function waitForMessage<T = Response>(
+      predicate?: (message: Response) => boolean,
+      waitOptions?: {
+        description?: string | undefined;
+        signal?: AbortSignal | undefined;
+        timeoutMs?: number | undefined;
+      },
+    ): Promise<T>;
+    function waitForMessage<T = Response>(
+      predicate: (message: Response) => boolean = () => true,
+      waitOptions: {
+        description?: string | undefined;
+        signal?: AbortSignal | undefined;
+        timeoutMs?: number | undefined;
+      } = {},
+    ): Promise<T> {
+      const description = waitOptions.description ?? "request";
+      const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
+      if (callSignal?.aborted) {
+        return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+      }
+      if (ended) {
+        if (hasCloseError) return Promise.reject(closeError);
+        return Promise.reject(
+          new Error(
+            `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+          ),
+        );
+      }
+
+      return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          off();
+          callSignal?.removeEventListener("abort", onAbort);
+          fn();
+        };
+        const onAbort = () => {
+          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
+        };
+        if (callSignal) {
+          callSignal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        const off = onMessage((msg) => {
+          try {
+            if (!predicate(msg)) return;
+          } catch (err) {
+            finish(() => reject(err));
+            return;
+          }
+          finish(() => resolve(msg as unknown as T));
+        });
+
+        void closed.then(
+          () => {
+            finish(() =>
+              reject(
+                new Error(
+                  `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+                ),
+              )
+            );
+          },
+          (err) => finish(() => reject(err)),
+        );
+      });
+    }
+
+    const waitForCustomized = <T = unknown>(
+      type: string,
+      waitOptions: {
+        sessionId?: number | undefined;
+        id?: number | undefined;
+        filter?: ((message: T) => boolean) | undefined;
+        description?: string | undefined;
+        signal?: AbortSignal | undefined;
+        timeoutMs?: number | undefined;
+      } = {},
+    ): Promise<T> => {
+      const description = waitOptions.description ?? `Customized ${type}`;
+      const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
+      if (callSignal?.aborted) {
+        return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+      }
+      if (ended) {
+        if (hasCloseError) return Promise.reject(closeError);
+        return Promise.reject(
+          new Error(
+            `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+          ),
+        );
+      }
+
+      return new Promise<T>((resolve, reject) => {
+        let settled = false;
+        const finish = (fn: () => void) => {
+          if (settled) return;
+          settled = true;
+          off();
+          callSignal?.removeEventListener("abort", onAbort);
+          fn();
+        };
+        const onAbort = () => {
+          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
+        };
+        if (callSignal) {
+          callSignal.addEventListener("abort", onAbort, { once: true });
+        }
+
+        const off = onMessage((raw) => {
+          let parsed: T | undefined;
+          try {
+            parsed = extractCustomizedEnvelope(raw, type, waitOptions.id, waitOptions.sessionId) as T | undefined;
+            if (parsed === undefined) return;
+            if (waitOptions.filter && !waitOptions.filter(parsed)) return;
+          } catch (err) {
+            finish(() => reject(err));
+            return;
+          }
+          finish(() => resolve(parsed));
+        });
+
+        void closed.then(
+          () => {
+            finish(() =>
+              reject(
+                new Error(
+                  `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+                ),
+              )
+            );
+          },
+          (err) => finish(() => reject(err)),
+        );
+      });
+    };
+
+    const close = async (): Promise<void> => {
+      const hadError = hasCloseError;
+      const priorError = closeError;
+      const disposeReason = new Error("ClientSession closed");
+      finishSession(disposeReason, true);
+      await reader.cancel(hadError ? priorError : disposeReason).catch(() => {});
+      try {
+        await disposeConn();
+      } catch (err) {
+        if (!hadError) {
+          throw err;
+        }
+        debug("connection cleanup suppressed after request failure %O", err);
+      }
+    };
+
+    return {
+      closed,
+      get writesSettled() {
+        return writeChain;
+      },
+      clientId: canonicalClientId,
+      transportName,
+      send,
+      sendCustomized,
+      waitForMessage,
+      waitForCustomized,
+      onMessage,
+      close,
+      async [Symbol.asyncDispose]() {
+        await close();
+      },
+    };
   }
 
   #resolveClientId(clientId: string): ClientId {
@@ -731,26 +1794,10 @@ export class Connector<TPlatform extends string = Platform> {
     const { transportId, deviceId, port } = this.#resolveClientId(clientId);
     const transport = await this.#findTransportWithDeviceId(deviceId, transportId);
 
-    return this.#sendMessageWithTransport(
-      transport,
-      { transportId, deviceId, port, signal: signal ?? AbortSignal.timeout(10_000) },
-      input,
-      pipeline,
-      describeRequest(input),
-    );
-  }
-
-  async #sendMessageWithTransport<I, O>(
-    transport: Transport,
-    options: TransportConnectOptions & { transportId: string },
-    input: I,
-    pipeline: Pipeline,
-    request = "request",
-  ): Promise<O> {
+    const effectiveSignal = signal ?? AbortSignal.timeout(10_000);
     const outputStream = await this.#connect<I, O>(
       transport,
-      options,
-      // We have polyfill for this
+      { transportId, deviceId, port, signal: effectiveSignal },
       ReadableStream.from([input]),
       pipeline,
     );
@@ -766,10 +1813,11 @@ export class Connector<TPlatform extends string = Platform> {
       if (!response.done) {
         result = response.value;
       } else {
-        options.signal?.throwIfAborted();
-        const clientId = ClientId.serialize(options.transportId, options.deviceId, options.port);
+        effectiveSignal.throwIfAborted();
         throw new Error(
-          `Transport ${transport.constructor.name} ended cleanly (EOF) while waiting for a response to ${request} on clientId: ${clientId}.`,
+          `Transport ${transport.constructor.name} ended cleanly (EOF) while waiting for a response to ${
+            describeRequest(input)
+          } on clientId: ${ClientId.serialize(transportId, deviceId, port)}.`,
         );
       }
     } catch (err) {
@@ -909,22 +1957,17 @@ export class Connector<TPlatform extends string = Platform> {
   }
 
   async #setupClient(transport: Transport, clientId: string): Promise<void> {
-    const { transportId, deviceId, port } = this.#resolveClientId(clientId);
+    const { deviceId, port } = this.#resolveClientId(clientId);
     for (const { key, value } of clientSetupSwitches) {
       try {
-        await this.#sendMessageWithTransport<{ key: GlobalKeys; value: boolean }, never>(
-          transport,
-          { transportId, deviceId, port, signal: AbortSignal.timeout(3_000) },
-          { key, value },
-          {
-            input: [
-              new GlobalSwitchRequestTransformStream("SetGlobalSwitch"),
-            ],
-            output: [
-              new FilterTransformStream(isSetGlobalSwitchResponse),
-            ],
-          },
-        );
+        const signal = AbortSignal.timeout(3_000);
+        await using session = await this.#openClientSession(clientId, { signal }, transport);
+        const responsePromise = session.waitForMessage(isSetGlobalSwitchResponse, {
+          description: "Customized SetGlobalSwitch",
+          signal,
+        });
+        session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1);
+        await Promise.all([responsePromise, session.writesSettled]);
       } catch (err) {
         debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
       }
@@ -934,5 +1977,5 @@ export class Connector<TPlatform extends string = Platform> {
 
 export * from "./types.ts";
 
-export type { ClientTarget } from "./client-id.ts";
+export type { ClientTarget };
 export { nextRequestId } from "./request-id.ts";
