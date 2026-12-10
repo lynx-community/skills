@@ -141,45 +141,72 @@ export interface CDPSession extends AsyncDisposable {
   close(): Promise<void>;
 }
 
-interface InternalClientSession extends AsyncDisposable {
+export interface ClientSessionOptions {
+  signal?: AbortSignal | undefined;
+}
+
+export interface CustomizedEventEnvelope<TMessage = unknown> {
+  sessionId?: number | undefined;
+  message: TMessage;
+  raw: Response;
+}
+
+export interface ClientWaitForMessageOptions {
+  description?: string | undefined;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+}
+
+export interface ClientWaitForCustomizedOptions<T = unknown> {
+  sessionId?: number | undefined;
+  id?: number | undefined;
+  filter?: ((message: T, envelope: CustomizedEventEnvelope<T>) => boolean) | undefined;
+  description?: string | undefined;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+}
+
+export interface ClientCustomizedStreamOptions extends CDPSessionStreamOptions {
+  sessionId?: number | undefined;
+}
+
+export interface ClientSession extends AsyncDisposable {
   readonly closed: Promise<void>;
   readonly writesSettled: Promise<void>;
-  readonly clientId: string;
-  readonly transportName: string;
   send(envelope: unknown): void;
   sendCustomized(type: string, message: unknown, sessionId?: number, id?: number): void;
   waitForMessage<T extends Response>(
     predicate: (message: Response) => message is T,
-    options?: {
-      description?: string | undefined;
-      signal?: AbortSignal | undefined;
-      timeoutMs?: number | undefined;
-    },
+    options?: ClientWaitForMessageOptions,
   ): Promise<T>;
   waitForMessage<T = Response>(
     predicate?: (message: Response) => boolean,
-    options?: {
-      description?: string | undefined;
-      signal?: AbortSignal | undefined;
-      timeoutMs?: number | undefined;
-    },
+    options?: ClientWaitForMessageOptions,
   ): Promise<T>;
   waitForCustomized<T = unknown>(
     type: string,
-    options?: {
-      sessionId?: number | undefined;
-      id?: number | undefined;
-      filter?: ((message: T) => boolean) | undefined;
-      description?: string | undefined;
-      signal?: AbortSignal | undefined;
-      timeoutMs?: number | undefined;
-    },
+    options?: ClientWaitForCustomizedOptions<T>,
   ): Promise<T>;
+  messages(options?: CDPSessionStreamOptions): AsyncIterableIterator<Response>;
+  customized<T = unknown>(
+    type: string,
+    options?: ClientCustomizedStreamOptions,
+  ): AsyncIterableIterator<CustomizedEventEnvelope<T>>;
   onMessage(
     listener: (message: Response) => void,
     options?: { signal?: AbortSignal | undefined },
   ): () => void;
+  onCustomized<T = unknown>(
+    type: string,
+    listener: (message: T, envelope: CustomizedEventEnvelope<T>) => void,
+    options?: { sessionId?: number | undefined; signal?: AbortSignal | undefined },
+  ): () => void;
   close(): Promise<void>;
+}
+
+interface InternalClientSession extends ClientSession {
+  readonly clientId: string;
+  readonly transportName: string;
 }
 
 type Pipeline = {
@@ -238,12 +265,12 @@ function injectPortClientId(envelope: unknown, port: ClientTarget): unknown {
   };
 }
 
-function extractCustomizedEnvelope(
-  raw: unknown,
+function extractCustomizedEnvelopeDetail<T = unknown>(
+  raw: Response,
   expectedType: string,
   expectedId?: number,
   expectedSessionId?: number,
-): unknown {
+): CustomizedEventEnvelope<T> | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const envelope = raw as {
     event?: unknown;
@@ -259,7 +286,7 @@ function extractCustomizedEnvelope(
     return undefined;
   }
   const payload = envelope.data.data;
-  if (!payload || typeof payload.message !== "string") {
+  if (!payload || !("message" in payload) || payload.message === undefined) {
     return undefined;
   }
   const responseSessionId = payload.session_id;
@@ -273,10 +300,14 @@ function extractCustomizedEnvelope(
     return undefined;
   }
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(payload.message);
-  } catch (err) {
-    throw new Error(`Failed to parse response for type ${expectedType}`, { cause: err });
+  if (typeof payload.message === "string") {
+    try {
+      parsed = JSON.parse(payload.message);
+    } catch (err) {
+      throw new Error(`Failed to parse response for type ${expectedType}`, { cause: err });
+    }
+  } else {
+    parsed = payload.message;
   }
   if (expectedId !== undefined) {
     if (
@@ -287,7 +318,20 @@ function extractCustomizedEnvelope(
       return undefined;
     }
   }
-  return parsed;
+  return {
+    sessionId: typeof responseSessionId === "number" ? responseSessionId : undefined,
+    message: parsed as T,
+    raw,
+  };
+}
+
+function extractCustomizedEnvelope(
+  raw: Response,
+  expectedType: string,
+  expectedId?: number,
+  expectedSessionId?: number,
+): unknown {
+  return extractCustomizedEnvelopeDetail(raw, expectedType, expectedId, expectedSessionId)?.message;
 }
 
 function combineSignals(
@@ -897,6 +941,13 @@ export class Connector<TPlatform extends string = Platform> {
     });
     session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1);
     await Promise.all([responsePromise, session.writesSettled]);
+  }
+
+  async openClientSession(
+    clientId: string,
+    options: ClientSessionOptions = {},
+  ): Promise<ClientSession> {
+    return await this.#openClientSession(clientId, options);
   }
 
   async openCDPSession(
@@ -1550,16 +1601,32 @@ export class Connector<TPlatform extends string = Platform> {
       });
     }
 
+    const onCustomized = <T = unknown>(
+      type: string,
+      listener: (message: T, envelope: CustomizedEventEnvelope<T>) => void,
+      customizedOptions?: { sessionId?: number | undefined; signal?: AbortSignal | undefined },
+    ): () => void => {
+      return onMessage(
+        (raw) => {
+          let detail: CustomizedEventEnvelope<T> | undefined;
+          try {
+            detail = extractCustomizedEnvelopeDetail<T>(raw, type, undefined, customizedOptions?.sessionId);
+          } catch (err) {
+            finishSession(err, true);
+            void reader.cancel(err).catch(() => {});
+            void disposeConn();
+            return;
+          }
+          if (!detail) return;
+          listener(detail.message, detail);
+        },
+        customizedOptions?.signal === undefined ? undefined : { signal: customizedOptions.signal },
+      );
+    };
+
     const waitForCustomized = <T = unknown>(
       type: string,
-      waitOptions: {
-        sessionId?: number | undefined;
-        id?: number | undefined;
-        filter?: ((message: T) => boolean) | undefined;
-        description?: string | undefined;
-        signal?: AbortSignal | undefined;
-        timeoutMs?: number | undefined;
-      } = {},
+      waitOptions: ClientWaitForCustomizedOptions<T> = {},
     ): Promise<T> => {
       const description = waitOptions.description ?? `Customized ${type}`;
       const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
@@ -1592,16 +1659,16 @@ export class Connector<TPlatform extends string = Platform> {
         }
 
         const off = onMessage((raw) => {
-          let parsed: T | undefined;
+          let detail: CustomizedEventEnvelope<T> | undefined;
           try {
-            parsed = extractCustomizedEnvelope(raw, type, waitOptions.id, waitOptions.sessionId) as T | undefined;
-            if (parsed === undefined) return;
-            if (waitOptions.filter && !waitOptions.filter(parsed)) return;
+            detail = extractCustomizedEnvelopeDetail<T>(raw, type, waitOptions.id, waitOptions.sessionId);
+            if (!detail) return;
+            if (waitOptions.filter && !waitOptions.filter(detail.message, detail)) return;
           } catch (err) {
             finish(() => reject(err));
             return;
           }
-          finish(() => resolve(parsed));
+          finish(() => resolve(detail.message));
         });
 
         void closed.then(
@@ -1616,6 +1683,30 @@ export class Connector<TPlatform extends string = Platform> {
           },
           (err) => finish(() => reject(err)),
         );
+      });
+    };
+
+    const messages = (streamOptions?: CDPSessionStreamOptions): AsyncIterableIterator<Response> => {
+      return createManagedEventStream<Response>({
+        closed,
+        streamOptions,
+        subscribe: (push) => onMessage(push),
+      });
+    };
+
+    const customized = <T = unknown>(
+      type: string,
+      streamOptions?: ClientCustomizedStreamOptions,
+    ): AsyncIterableIterator<CustomizedEventEnvelope<T>> => {
+      return createManagedEventStream<CustomizedEventEnvelope<T>>({
+        closed,
+        streamOptions,
+        subscribe: (push) =>
+          onCustomized<T>(
+            type,
+            (_message, envelope) => push(envelope),
+            streamOptions?.sessionId === undefined ? undefined : { sessionId: streamOptions.sessionId },
+          ),
       });
     };
 
@@ -1646,7 +1737,10 @@ export class Connector<TPlatform extends string = Platform> {
       sendCustomized,
       waitForMessage,
       waitForCustomized,
+      messages,
+      customized,
       onMessage,
+      onCustomized,
       close,
       async [Symbol.asyncDispose]() {
         await close();
