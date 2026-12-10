@@ -1,6 +1,6 @@
 # Programmatic Touch: Click and Double Click
 
-This example uses the Connector API directly (no CLI command chaining) and sends multiple `Input.emulateTouchFromMouseEvent` messages via `connector.sendCDPStream`.
+This example uses the Connector API directly (no CLI command chaining) and sends multiple `Input.emulateTouchFromMouseEvent` messages on one session via `connector.openCDPSession`.
 
 It demonstrates:
 
@@ -10,7 +10,6 @@ It demonstrates:
 
 ```js
 import { createDefaultConnector } from "agent-lynx/connector";
-import { ReadableStream } from "node:stream/web";
 
 const connector = createDefaultConnector();
 
@@ -29,16 +28,10 @@ if (!session) {
 const clientId = client.id;
 const sessionId = session.session_id;
 
-async function sendInputStream(messages) {
-  await using outputStream = await connector.sendCDPStream(
-    clientId,
-    sessionId,
-    ReadableStream.from(messages),
-  );
-
-  // Drain stream to ensure requests are delivered and responses/events are consumed.
-  for await (const _ of outputStream) {
-    // No-op
+async function sendInputSequence(messages) {
+  await using cdpSession = await connector.openCDPSession(clientId, sessionId);
+  for (const message of messages) {
+    await cdpSession.call(message.method, message.params);
   }
 }
 
@@ -109,7 +102,7 @@ async function run() {
   const { x, y } = await getPointFromDom("[lynx-test-tag='target']");
 
   // Single click: 2 Input CDP messages in one stream
-  await sendInputStream([
+  await sendInputSequence([
     {
       method: "Input.emulateTouchFromMouseEvent",
       params: {
@@ -135,7 +128,7 @@ async function run() {
   ]);
 
   // Double click: 4 Input CDP messages in one stream
-  await sendInputStream([
+  await sendInputSequence([
     {
       method: "Input.emulateTouchFromMouseEvent",
       params: {
@@ -183,7 +176,7 @@ async function run() {
   ]);
 
   // Multi-event sequence example (press -> move -> release) in one stream
-  await sendInputStream([
+  await sendInputSequence([
     {
       method: "Input.emulateTouchFromMouseEvent",
       params: {
@@ -225,7 +218,7 @@ await run();
 
 ## Notes
 
-- `sendCDPStream` is useful when you want to enqueue multiple CDP input messages as one operation.
+- `openCDPSession` keeps multiple CDP input messages ordered on one connection.
 - Message order in the stream controls gesture order.
 - Use CDP DOM methods for click coordinates; do not pick points from screenshots.
 - Points computed from `DOM.getBoxModel` can be passed directly to `Input.emulateTouchFromMouseEvent`.
