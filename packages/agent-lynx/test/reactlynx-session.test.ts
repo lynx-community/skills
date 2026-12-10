@@ -2,9 +2,8 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import type { Connector } from '@lynx-js/devtool-connector';
+import type { CDPSessionMessage, Connector } from '@lynx-js/devtool-connector';
 import assert from 'node:assert/strict';
-import { ReadableStream } from 'node:stream/web';
 import test from 'node:test';
 import {
   buildReactLynxOutboundFrame as buildOutboundFrame,
@@ -15,37 +14,27 @@ import {
 test('does not send a snapshot follow-up after the hard deadline', async () => {
   const outboundTypes: string[] = [];
   let afterSnapshotCalls = 0;
-  let outputController: ReadableStreamDefaultController<unknown> | undefined;
   const connector = {
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<unknown>,
-    ) {
-      const inputClosed = (async () => {
-        for await (const frame of input) {
+    async openCDPSession() {
+      return {
+        closed: new Promise<void>(() => {}),
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        send() {},
+        call(_method: string, params?: unknown) {
           const envelope = JSON.parse(
-            (frame as { params: { data: string; }; }).params.data,
+            (params as { data: string; }).data,
           ) as PreactEnvelope;
           outboundTypes.push(envelope.type);
-        }
-      })();
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
+          return new Promise(() => {});
         },
-      });
-      return Object.assign(output, {
-        inputClosed,
-        async [Symbol.asyncDispose]() {
-          try {
-            outputController?.close();
-          } catch {
-            // The consumer may already have cancelled the output stream.
-          }
-          await inputClosed;
-        },
-      });
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
   } as unknown as Connector;
 
@@ -66,42 +55,39 @@ test('does not send a snapshot follow-up after the hard deadline', async () => {
   assert.deepEqual(outboundTypes, ['init', 'refresh']);
 });
 
-test('preserves the input cancellation reason instead of enqueueing a follow-up', async () => {
+test('preserves the session failure reason instead of enqueueing a follow-up', async () => {
   const cancellation = new Error('device stream stopped accepting input');
   const outboundTypes: string[] = [];
   let afterSnapshotCalls = 0;
-  let outputController: ReadableStreamDefaultController<unknown> | undefined;
   const connector = {
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<unknown>,
-    ) {
-      const reader = input.getReader();
-      for (let index = 0; index < 2; index += 1) {
-        const { value } = await reader.read();
-        const envelope = JSON.parse(
-          (value as { params: { data: string; }; }).params.data,
-        ) as PreactEnvelope;
-        outboundTypes.push(envelope.type);
-      }
-      await reader.cancel(cancellation);
-      reader.releaseLock();
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
-        },
+    async openCDPSession() {
+      let rejectClosed!: (reason: unknown) => void;
+      const closed = new Promise<void>((_resolve, reject) => {
+        rejectClosed = reject;
       });
-      return Object.assign(output, {
-        inputClosed: Promise.resolve(),
-        async [Symbol.asyncDispose]() {
-          try {
-            outputController?.close();
-          } catch {
-            // The consumer may already have cancelled the output stream.
+      closed.catch(() => {});
+      return {
+        closed,
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        send() {},
+        call(_method: string, params?: unknown) {
+          const envelope = JSON.parse(
+            (params as { data: string; }).data,
+          ) as PreactEnvelope;
+          outboundTypes.push(envelope.type);
+          if (outboundTypes.length === 2) {
+            queueMicrotask(() => rejectClosed(cancellation));
           }
+          return new Promise(() => {});
         },
-      });
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
   } as unknown as Connector;
 
@@ -129,25 +115,34 @@ test('preserves the input cancellation reason instead of enqueueing a follow-up'
 
 test('keeps the pending read after follow-up idle while awaiting an explicit envelope', async () => {
   const outboundTypes: string[] = [];
-  let outputController: ReadableStreamDefaultController<unknown> | undefined;
-  let outputCancelled = false;
+  let closed = false;
   let replyTimer: NodeJS.Timeout | undefined;
   const connector = {
-    async sendCDPStream(
-      _clientId: string,
-      _sessionId: number,
-      input: ReadableStream<unknown>,
-    ) {
-      const inputClosed = (async () => {
-        for await (const frame of input) {
+    async openCDPSession() {
+      const anyListeners = new Set<(message: CDPSessionMessage) => void>();
+      const close = async () => {
+        closed = true;
+        if (replyTimer) clearTimeout(replyTimer);
+      };
+      return {
+        closed: new Promise<void>(() => {}),
+        on() {
+          return () => {};
+        },
+        onAny(listener: (message: CDPSessionMessage) => void) {
+          anyListeners.add(listener);
+          return () => anyListeners.delete(listener);
+        },
+        send() {},
+        call(_method: string, params?: unknown) {
           const envelope = JSON.parse(
-            (frame as { params: { data: string; }; }).params.data,
+            (params as { data: string; }).data,
           ) as PreactEnvelope;
           outboundTypes.push(envelope.type);
           if (envelope.type === 'inspect') {
             replyTimer = setTimeout(() => {
-              if (outputCancelled) return;
-              outputController?.enqueue({
+              if (closed) return;
+              const event: CDPSessionMessage = {
                 method: 'Lynx.onVMEvent',
                 params: {
                   event: 'PreactDevtools',
@@ -157,31 +152,15 @@ test('keeps the pending read after follow-up idle while awaiting an explicit env
                     data: { id: 84 },
                   }),
                 },
-              });
+              };
+              for (const listener of [...anyListeners]) listener(event);
             }, 25);
           }
-        }
-      })();
-      const output = new ReadableStream<unknown>({
-        start(controller) {
-          outputController = controller;
+          return new Promise(() => {});
         },
-        cancel() {
-          outputCancelled = true;
-        },
-      });
-      return Object.assign(output, {
-        inputClosed,
-        async [Symbol.asyncDispose]() {
-          if (replyTimer) clearTimeout(replyTimer);
-          try {
-            outputController?.close();
-          } catch {
-            // The consumer may already have cancelled the output stream.
-          }
-          await inputClosed;
-        },
-      });
+        close,
+        [Symbol.asyncDispose]: close,
+      };
     },
   } as unknown as Connector;
 
