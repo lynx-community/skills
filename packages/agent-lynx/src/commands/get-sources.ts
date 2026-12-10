@@ -3,14 +3,11 @@
 // LICENSE file in the root directory of this source tree.
 
 /* eslint-disable */
-import { nextRequestId } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
-import { ReadableStream } from 'node:stream/web';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
   type Context,
-  readUntilIdle,
   resolveClientAndSession,
   SESSION_OPTION,
 } from './utils.ts';
@@ -21,66 +18,67 @@ interface ScriptParsedEvent {
   [key: string]: unknown;
 }
 
+const IDLE_TIMEOUT_MS = 2_000;
+const MAX_TOTAL_TIME_MS = 15_000;
+
 export function registerGetSourcesCommand(program: Command, context: Context) {
   program
     .command('get-sources')
-    .description('List all parsed scripts.')
+    .description('Get JavaScript source scripts in a Lynx session')
     .option(...CLIENT_OPTION)
     .option(...SESSION_OPTION)
-    .action(async (options: {
-      client?: string;
-      session?: string;
-    }) => {
+    .action(async (options) => {
+      logMonitor(MonitorCode.COMMAND_GET_SOURCES);
+
       const { connector, clientId, sessionId } = await resolveClientAndSession(
         context,
         options,
       );
-      logMonitor(MonitorCode.COMMAND_GET_SOURCES, {});
 
       const numericSessionId = Number(sessionId);
 
-      const barrierId = nextRequestId();
-      const messages: { id?: number; method: string; }[] = [
-        { method: 'Debugger.disable' },
-        { method: 'Debugger.enable' },
-        // Lynx emits the initial script events before this enable response.
-        { id: barrierId, method: 'Debugger.enable' },
-      ];
-
-      await using stream = await connector.sendCDPStream(
+      await using session = await connector.openCDPSession(
         clientId,
         numericSessionId,
-        ReadableStream.from(messages),
       );
 
       const scripts: ScriptParsedEvent[] = [];
-      let didReceiveBarrierResponse = false;
+      let receivedScripts = 0;
+      let scriptsAtLastResponse = 0;
+      const barrier: { state: 'pending' | 'ok' | 'failed'; } = {
+        state: 'pending',
+      };
 
-      for await (
-        const value of readUntilIdle(stream, {
-          idleMs: 2000,
-          maxMs: 15_000,
-          onIdle: () => !didReceiveBarrierResponse,
-        })
-      ) {
-        if (value.method === 'Debugger.scriptParsed') {
-          scripts.push(value.params as ScriptParsedEvent);
+      session.onAny((message) => {
+        if (message.method === 'Debugger.scriptParsed') {
+          receivedScripts++;
+        } else if (typeof message.id === 'number') {
+          scriptsAtLastResponse = receivedScripts;
         }
-        const response = value as unknown as {
-          id?: unknown;
-          result?: unknown;
-          error?: unknown;
-        };
-        if (response.id === barrierId) {
-          didReceiveBarrierResponse = true;
-        }
-        if (
-          response.id === barrierId
-          && response.result !== undefined
-          && response.error === undefined
-          && scripts.length > 0
-        ) {
-          break;
+      });
+
+      const stream = session.events({
+        idleMs: IDLE_TIMEOUT_MS,
+        maxMs: MAX_TOTAL_TIME_MS,
+        onIdle: () => barrier.state === 'pending',
+      });
+
+      session.send('Debugger.disable');
+      session.send('Debugger.enable');
+      // Lynx emits the initial script events before this enable response.
+      void session.call('Debugger.enable').then(
+        () => {
+          barrier.state = 'ok';
+          if (scriptsAtLastResponse > 0) void stream.return?.();
+        },
+        () => {
+          barrier.state = 'failed';
+        },
+      );
+
+      for await (const message of stream) {
+        if (message.method === 'Debugger.scriptParsed') {
+          scripts.push(message.params as ScriptParsedEvent);
         }
       }
 
