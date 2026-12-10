@@ -54,10 +54,38 @@ description: |
 
 ```bash
 agent-lynx tasm encode -i <input.json> -o <output.tasm>
-agent-lynx tasm decode -i <input.tasm> -o <output.json>
+agent-lynx tasm decode -i <input.tasm> -o <output.json> [--with-debug-info]
 ```
 
 始终显式传入输入输出参数 `-i` 和 `-o`。
+
+仅当任务需要一并获取模板引用的远端调试元数据（`debugMetadataUrl`，含 `artifacts`、SourceMap、字节码调试信息、`uiSourceMap` 和 `buildInfo`）时，给 `decode` 加上 `--with-debug-info`；仅需查看模板结构时不加该参数以保持纯离线解码：
+
+```bash
+agent-lynx tasm decode -i <input.tasm> -o <output.json> --with-debug-info
+```
+
+启用 `--with-debug-info` 后，输出 JSON 在保留原有解码字段的同时，会在顶层新增 `debug-info` 字段（`@lynx-js/debug-metadata` 的 `DebugMetadataAsset` 结构）：
+
+```json
+{
+  "debug-info": {
+    "artifacts": [
+      {
+        "kind": "main-thread",
+        "filename": "main-thread.js",
+        "path": ".lynx/main/main-thread.js",
+        "debugSources": [
+          { "kind": "source-map", "filename": "main-thread.js", "path": ".lynx/main/main-thread.js.map", "key": "...", "map": { "version": 3, "sources": ["..."], "sourcesContent": ["..."], "names": [], "mappings": "..." } },
+          { "kind": "bytecode-debug-info", "debugInfo": { "lepusNG_debug_info": { "function_source": "...", "function_number": 0, "end_line_num": 0, "function_info": [] } } }
+        ]
+      }
+    ],
+    "uiSourceMap": { "version": 1, "sources": [], "mappings": [], "uiMaps": [] },
+    "buildInfo": {}
+  }
+}
+```
 
 如果用户指定版本，使用 `--codec-version`；只接受精确版本，不接受 `latest` 或范围：
 
@@ -82,7 +110,7 @@ agent-lynx tasm decode -i <input.tasm> -o <output.json>
 3. 优先使用绝对路径；如果用户给的是相对路径，基于当前工作目录解释
 4. 选择最小影响的执行方式
 5. 执行命令，并保留原始报错
-6. 成功后明确告知输出文件路径
+6. 成功后明确告知输出文件路径；若启用了 `--with-debug-info`，结合 `stderr` 与输出 JSON 的 `debug-info` 说明调试元数据是否成功拉取（若 `stderr` 提示无 `debugMetadataUrl`，需明确说明模板本身不含该链接、`debug-info` 为空结构）
 
 如果输入或输出路径缺失，不要猜测文件名；先补齐路径再执行。
 
@@ -162,6 +190,10 @@ agent-lynx tasm --help
   通常是子命令和输入文件类型不匹配：`encode` 读 JSON，`decode` 读 `.tasm`
 - 用户要求固定版本复现问题
   使用 `agent-lynx tasm --codec-version <version>`，不要用未固定版本的全局命令
+- `decode --with-debug-info` 在 `stderr` 输出 `Warning: No debugMetadataUrl found in decoded template.`
+  说明模板未携带 `debugMetadataUrl`；命令仍以退出码 `0` 写出 `<output.json>`，其中 `debug-info` 为空 `DebugMetadataAsset`（`artifacts: []`、`buildInfo: {}`）。直接交付已解码的 `<output.json>`，并告知用户该模板不含远端调试元数据链接
+- `decode --with-debug-info` 因远端拉取失败（HTTP 404/5xx、超时、响应非合法对象）或网络禁用（`network access is disabled`）报错退出
+  此时命令返回非零退出码且**不会写出 `<output.json>`**。保留并报告原始报错；若仍需先拿到模板本身的解码 JSON，去掉 `--with-debug-info` 重新执行 `agent-lynx tasm decode -i <input.tasm> -o <output.json>` 做离线降级解码，并向用户说明 `debug-info` 未能拉取及原因
 
 ## 示例
 
@@ -175,4 +207,10 @@ agent-lynx tasm encode \
 agent-lynx tasm decode \
   -i /abs/path/output.tasm \
   -o /abs/path/output.json
+
+# 解码并附带调试元数据与 SourceMap
+agent-lynx tasm decode \
+  -i /abs/path/template.js \
+  -o /abs/path/output.json \
+  --with-debug-info
 ```
