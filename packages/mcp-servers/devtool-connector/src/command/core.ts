@@ -30,8 +30,10 @@ import {
   buildSnapshotStructure,
   enrichSnapshot,
   filterSnapshotRefs,
+  openScopedSessionConnector,
   type Point,
   type SnapshotRef,
+  withSessionConnector,
 } from "./snapshot.ts";
 import { type DebugMetadataLoader, fetchDebugMetadata, getOriginalNodeSourceInfo } from "./source-info.ts";
 import { resolveTarget, type TargetRequirement } from "./targets.ts";
@@ -876,16 +878,18 @@ export class ActionCore {
 
     const resolved = this.#resolveRef("tap", clientId, sessionId, rawRef);
     if ("ok" in resolved) return resolved;
-    const validation = await validateRef("tap", ctx.connector, clientId, sessionId, resolved.ref, {}, signal);
-    if (!validation.ok) return validation;
+    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+      const validation = await validateRef("tap", connector, clientId, sessionId, resolved.ref, {}, signal);
+      if (!validation.ok) return validation;
 
-    await touchTap(ctx.connector, clientId, sessionId, resolved.ref.center, signal);
-    return this.#withSnapshotAfter("tap", params, ctx, clientId, sessionId, {
-      clientId,
-      sessionId,
-      ref: resolved.ref.ref,
-      point: resolved.ref.center,
-    }, signal);
+      await touchTap(connector, clientId, sessionId, resolved.ref.center, signal);
+      return await this.#withSnapshotAfter("tap", params, { ...ctx, connector }, clientId, sessionId, {
+        clientId,
+        sessionId,
+        ref: resolved.ref.ref,
+        point: resolved.ref.center,
+      }, signal);
+    });
   }
 
   async #longPress(
@@ -907,17 +911,19 @@ export class ActionCore {
 
     const resolved = this.#resolveRef("long-press", clientId, sessionId, rawRef);
     if ("ok" in resolved) return resolved;
-    const validation = await validateRef("long-press", ctx.connector, clientId, sessionId, resolved.ref, {}, signal);
-    if (!validation.ok) return validation;
+    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+      const validation = await validateRef("long-press", connector, clientId, sessionId, resolved.ref, {}, signal);
+      if (!validation.ok) return validation;
 
-    await touchLongPress(ctx.connector, clientId, sessionId, resolved.ref.center, duration, signal);
-    return this.#withSnapshotAfter("long-press", params, ctx, clientId, sessionId, {
-      clientId,
-      sessionId,
-      ref: resolved.ref.ref,
-      point: resolved.ref.center,
-      longPress: true,
-    }, signal);
+      await touchLongPress(connector, clientId, sessionId, resolved.ref.center, duration, signal);
+      return await this.#withSnapshotAfter("long-press", params, { ...ctx, connector }, clientId, sessionId, {
+        clientId,
+        sessionId,
+        ref: resolved.ref.ref,
+        point: resolved.ref.center,
+        longPress: true,
+      }, signal);
+    });
   }
 
   async #fillOrClear<Action extends "fill" | "clear">(
@@ -936,27 +942,29 @@ export class ActionCore {
 
     const resolved = this.#resolveRef(action, clientId, sessionId, rawRef);
     if ("ok" in resolved) return resolved;
-    const validation = await validateRef(action, ctx.connector, clientId, sessionId, resolved.ref, {
-      requireEditable: true,
-    }, signal);
-    if (!validation.ok) return validation;
+    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+      const validation = await validateRef(action, connector, clientId, sessionId, resolved.ref, {
+        requireEditable: true,
+      }, signal);
+      if (!validation.ok) return validation;
 
-    await touchTap(ctx.connector, clientId, sessionId, resolved.ref.center, signal);
-    await setValue(
-      ctx.connector,
-      clientId,
-      sessionId,
-      validation.nodeId,
-      value,
-      signal,
-      resolved.ref.attributes["value"],
-    );
-    return this.#withSnapshotAfter(action, params, ctx, clientId, sessionId, {
-      clientId,
-      sessionId,
-      ref: resolved.ref.ref,
-      value,
-    }, signal);
+      await touchTap(connector, clientId, sessionId, resolved.ref.center, signal);
+      await setValue(
+        connector,
+        clientId,
+        sessionId,
+        validation.nodeId,
+        value,
+        signal,
+        resolved.ref.attributes["value"],
+      );
+      return await this.#withSnapshotAfter(action, params, { ...ctx, connector }, clientId, sessionId, {
+        clientId,
+        sessionId,
+        ref: resolved.ref.ref,
+        value,
+      }, signal);
+    });
   }
 
   async #fill(
@@ -997,19 +1005,21 @@ export class ActionCore {
 
     const resolved = this.#resolveRef("scroll", clientId, sessionId, rawRef);
     if ("ok" in resolved) return resolved;
-    const validation = await validateRef("scroll", ctx.connector, clientId, sessionId, resolved.ref, {}, signal);
-    if (!validation.ok) return validation;
+    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+      const validation = await validateRef("scroll", connector, clientId, sessionId, resolved.ref, {}, signal);
+      if (!validation.ok) return validation;
 
-    const { from, to } = swipeForDirection(resolved.ref.box, direction, resolved.snapshot.viewport);
-    await touchSwipe(ctx.connector, clientId, sessionId, from, to, signal, 30);
-    return this.#withSnapshotAfter("scroll", params, ctx, clientId, sessionId, {
-      clientId,
-      sessionId,
-      ref: resolved.ref.ref,
-      direction,
-      from,
-      to,
-    }, signal);
+      const { from, to } = swipeForDirection(resolved.ref.box, direction, resolved.snapshot.viewport);
+      await touchSwipe(connector, clientId, sessionId, from, to, signal, 30);
+      return await this.#withSnapshotAfter("scroll", params, { ...ctx, connector }, clientId, sessionId, {
+        clientId,
+        sessionId,
+        ref: resolved.ref.ref,
+        direction,
+        from,
+        to,
+      }, signal);
+    });
   }
 
   async #getText(
@@ -1162,6 +1172,9 @@ export class ActionCore {
         nextActions: ["agent-lynx snapshot"],
       });
 
+    await using scopedSession = await openScopedSessionConnector(ctx.connector, clientId, sessionId, signal);
+    const pollConnector = scopedSession.connector;
+
     for (;;) {
       signal.throwIfAborted();
       // Text and ref identity are both available in the DOM structure. Avoid
@@ -1169,7 +1182,7 @@ export class ActionCore {
       const snapshot = await runBeforeDeadline(
         deadline,
         signal,
-        operationSignal => buildSnapshotStructure(ctx.connector, clientId, sessionId, operationSignal),
+        operationSignal => buildSnapshotStructure(pollConnector, clientId, sessionId, operationSignal),
       );
       if (snapshot === WAIT_DEADLINE) {
         yield timeoutResult();
@@ -1189,7 +1202,7 @@ export class ActionCore {
           const enriched = await runBeforeDeadline(
             deadline,
             signal,
-            operationSignal => enrichSnapshot(ctx.connector, clientId, sessionId, snapshot, operationSignal),
+            operationSignal => enrichSnapshot(pollConnector, clientId, sessionId, snapshot, operationSignal),
           );
           if (enriched !== WAIT_DEADLINE) {
             this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });

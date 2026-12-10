@@ -1683,4 +1683,108 @@ describe("ActionCore", () => {
     assert.equal(inputRef?.flags.visible, false);
     assert.equal(inputRef?.flags.offscreen, true);
   });
+
+  test("reuses one CDP session per ref action (including snapshotAfter) and across wait polls", async () => {
+    const roots = [
+      page({ text: "Initial" }),
+      page({ text: "Initial" }),
+      page({ text: "Ready" }),
+      page({ text: "Ready" }),
+    ];
+    let connectCount = 0;
+    const connector = new Connector([{
+      id: "android",
+      async close() {},
+      async listDevices() {
+        return [{ id: "device", os: "Android" as const }];
+      },
+      async listAvailableApps() {
+        return [];
+      },
+      async openApp() {},
+      async connect() {
+        connectCount += 1;
+        let outputController!: ReadableStreamDefaultController<unknown>;
+        const readable = new ReadableStream<unknown>({
+          start(controller) {
+            outputController = controller;
+          },
+        });
+        const writable = new WritableStream<unknown>({
+          write(chunk) {
+            const raw = chunk as {
+              data?: { data?: { session_id?: number; message?: { id: number; method: string; params?: unknown } } };
+            };
+            const message = raw.data?.data?.message;
+            if (!message) return;
+            const result = message.method === "DOM.getDocumentWithBoxModel"
+              ? { root: roots.shift() ?? page({ text: "Ready" }), compress: false }
+              : message.method === "DOM.getNodeForLocation"
+              ? {
+                nodeId: (message.params as { y: number }).y <= 50
+                  ? 2
+                  : (message.params as { y: number }).y <= 280
+                  ? 3
+                  : 4,
+              }
+              : message.method === "UITree.getUIInfoForNode"
+              ? { view: { readonlyProps: { mText: "Old" } } }
+              : message.method === "Runtime.evaluate"
+              ? { result: { type: "boolean", value: true } }
+              : {};
+            outputController.enqueue({
+              event: "Customized",
+              data: {
+                type: "CDP",
+                data: {
+                  session_id: raw.data?.data?.session_id ?? 3,
+                  message: JSON.stringify({ id: message.id, result }),
+                },
+              },
+            });
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {
+            try {
+              outputController.close();
+            } catch {
+              // Already closed.
+            }
+          },
+        };
+      },
+    }]);
+
+    const core = new ActionCore();
+    const target = { clientId: "android:device:8901", sessionId: 3 };
+
+    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+    assert.equal(connectCount, 1);
+
+    const waitResult = await core.execute(
+      "wait",
+      { ...target, text: "Ready", timeout: 500, interval: 5 },
+      { connector },
+    );
+    assert.equal(waitResult.ok, true, waitResult.error?.message);
+    assert.equal(connectCount, 2, "multiple wait polls should reuse one openCDPSession");
+
+    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+    assert.equal(connectCount, 3);
+
+    const fillResult = await core.execute(
+      "fill",
+      { ...target, ref: "@e1", text: "Updated", snapshotAfter: true },
+      { connector },
+    );
+    assert.equal(fillResult.ok, true, fillResult.error?.message);
+    assert.equal(
+      connectCount,
+      4,
+      "fill + validateRef + touchTap + setValue + snapshotAfter should share one openCDPSession",
+    );
+  });
 });
