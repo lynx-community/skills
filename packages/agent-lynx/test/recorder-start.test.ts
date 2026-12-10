@@ -116,4 +116,97 @@ describe('runRecordingStart', () => {
       /ENABLE_TESTBENCH_RECORDER|dev\/recorder/,
     );
   });
+
+  test('reuses one ClientSession across switch checks and Recording.start', async (t) => {
+    const { Connector } = await import('@lynx-js/devtool-connector');
+    const { ReadableStream, WritableStream } = await import('node:stream/web');
+    let connectCount = 0;
+    const types: string[] = [];
+    const connector = new Connector([{
+      id: 'rec',
+      async close() {},
+      async listDevices() {
+        return [{ id: 'dev', os: 'Android' as const }];
+      },
+      async listAvailableApps() {
+        return [];
+      },
+      async openApp() {},
+      async connect() {
+        connectCount += 1;
+        let enqueue!: (value: unknown) => void;
+        const readable = new ReadableStream<unknown>({
+          start(controller) {
+            enqueue = value => controller.enqueue(value);
+          },
+        });
+        const writable = new WritableStream<unknown>({
+          write(chunk) {
+            const msg = chunk as {
+              data?: {
+                id?: number;
+                type?: string;
+                data?: { message?: { id?: number; method?: string; }; };
+              };
+            };
+            const type = msg.data?.type ?? '';
+            types.push(type);
+            if (type === 'GetGlobalSwitch') {
+              enqueue({
+                event: 'Customized',
+                data: {
+                  type: 'GetGlobalSwitch',
+                  ...(msg.data?.id === undefined ? {} : { id: msg.data.id }),
+                  data: {
+                    client_id: 8901,
+                    session_id: -1,
+                    message: { global_value: false },
+                  },
+                },
+              });
+            } else if (type === 'SetGlobalSwitch') {
+              enqueue({
+                event: 'Customized',
+                data: {
+                  type: 'SetGlobalSwitch',
+                  ...(msg.data?.id === undefined ? {} : { id: msg.data.id }),
+                  data: { client_id: 8901, session_id: -1, message: 'ok' },
+                },
+              });
+            } else if (type === 'CDP') {
+              enqueue({
+                event: 'Customized',
+                data: {
+                  type: 'CDP',
+                  data: {
+                    client_id: 8901,
+                    session_id: -1,
+                    message: JSON.stringify({
+                      id: msg.data?.data?.message?.id,
+                      result: {},
+                    }),
+                  },
+                },
+              });
+            }
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {},
+        };
+      },
+    }]);
+
+    const result = await runRecordingStart(connector, 'rec:dev:8901');
+    t.assert.equal(result.started, true);
+    t.assert.equal(connectCount, 1);
+    t.assert.deepEqual(types, [
+      'GetGlobalSwitch',
+      'SetGlobalSwitch',
+      'GetGlobalSwitch',
+      'CDP',
+    ]);
+  });
 });

@@ -2,7 +2,14 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { Connector } from '@lynx-js/devtool-connector';
+import {
+  type ClientSession,
+  Connector,
+  createCorrelatedFilter,
+  isGetGlobalSwitchResponse,
+  isSetGlobalSwitchResponse,
+  nextRequestId,
+} from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -76,14 +83,16 @@ export interface TraceReadDataResult {
   bytesWritten: number;
 }
 
-type TraceConnector = Pick<
-  Connector,
-  | 'getGlobalSwitch'
-  | 'listClients'
-  | 'openCDPSession'
-  | 'sendCDPMessage'
-  | 'setGlobalSwitch'
->;
+type TraceConnector =
+  & Pick<
+    Connector,
+    | 'getGlobalSwitch'
+    | 'listClients'
+    | 'openCDPSession'
+    | 'sendCDPMessage'
+    | 'setGlobalSwitch'
+  >
+  & Partial<Pick<Connector, 'openClientSession'>>;
 
 interface TraceIOReadResult {
   data?: string;
@@ -158,26 +167,82 @@ function normalizeTraceStartError(error: unknown): Error {
   return error;
 }
 
-async function ensureTraceDebugMode(
-  connector: TraceConnector,
-  clientId: string,
+function parseTraceSwitchValue(message: unknown): boolean {
+  if (typeof message === 'object' && message !== null) {
+    const globalValue = (message as { global_value?: unknown; }).global_value;
+    return globalValue === 'true' || globalValue === true;
+  }
+  return message === 'true' || message === true;
+}
+
+async function getTraceSwitchOnSession(
+  session: ClientSession,
+  key: typeof DEBUG_MODE_KEY,
 ): Promise<boolean> {
-  const clients = await connector.listClients();
-  const client = clients.find(candidate => candidate.id === clientId);
+  const id = nextRequestId();
+  const signal = AbortSignal.timeout(10_000);
+  const responsePromise = session.waitForMessage(
+    createCorrelatedFilter(isGetGlobalSwitchResponse, id),
+    {
+      description: 'Customized GetGlobalSwitch',
+      signal,
+    },
+  );
+  session.sendCustomized('GetGlobalSwitch', { global_key: key }, -1, id);
+  const [{ data: { data: { message } } }] = await Promise.all([
+    responsePromise,
+    session.writesSettled,
+  ]);
+  return parseTraceSwitchValue(message);
+}
 
-  // The original trace recorder only toggles this app-level switch for
-  // Android-style clients. iOS/Profile clients do not expose AppProcessName.
-  if (!client?.info.AppProcessName) return false;
+async function setTraceSwitchOnSession(
+  session: ClientSession,
+  key: typeof DEBUG_MODE_KEY,
+  value: boolean,
+): Promise<void> {
+  const id = nextRequestId();
+  const signal = AbortSignal.timeout(10_000);
+  const responsePromise = session.waitForMessage(
+    createCorrelatedFilter(isSetGlobalSwitchResponse, id),
+    {
+      description: 'Customized SetGlobalSwitch',
+      signal,
+    },
+  );
+  session.sendCustomized(
+    'SetGlobalSwitch',
+    { global_key: key, global_value: value },
+    -1,
+    id,
+  );
+  await Promise.all([responsePromise, session.writesSettled]);
+}
 
-  const enabled = await connector.getGlobalSwitch(clientId, DEBUG_MODE_KEY);
-  if (enabled) return false;
-
-  logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE, { d1: clientId });
-  await connector.setGlobalSwitch(clientId, DEBUG_MODE_KEY, true);
-  logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE_SUCCESS, {
-    d1: clientId,
+async function callTraceSessionlessCdp(
+  session: ClientSession,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<void> {
+  const id = nextRequestId();
+  const signal = AbortSignal.timeout(10_000);
+  const responsePromise = session.waitForCustomized<{
+    error?: { message?: string; };
+  }>('CDP', {
+    id,
+    sessionId: -1,
+    signal,
   });
-  return true;
+  session.sendCustomized('CDP', { id, method, params }, -1);
+  const [parsed] = await Promise.all([responsePromise, session.writesSettled]);
+  if (parsed.error) {
+    throw new Error(
+      `CDP request error: ${
+        parsed.error.message ?? JSON.stringify(parsed.error)
+      }`,
+      { cause: parsed },
+    );
+  }
 }
 
 export async function runTraceStart(
@@ -186,17 +251,42 @@ export async function runTraceStart(
   options: TraceStartOptions,
   commandName = DEFAULT_CLI_PLACEHOLDER,
 ): Promise<TraceStartResult> {
+  let session: ClientSession | undefined;
   try {
-    if (await ensureTraceDebugMode(connector, clientId)) {
-      return {
-        started: false,
-        restartRequired: true,
-        message:
-          `\`enable_debug_mode\` has been enabled. Restart the app and run \`${commandName} trace start\` again.`,
-      };
+    const clients = await connector.listClients();
+    const client = clients.find(candidate => candidate.id === clientId);
+
+    // The original trace recorder only toggles this app-level switch for
+    // Android-style clients. iOS/Profile clients do not expose AppProcessName.
+    if (client?.info.AppProcessName) {
+      session = typeof connector.openClientSession === 'function'
+        ? await connector.openClientSession(clientId)
+        : undefined;
+      const enabled = session
+        ? await getTraceSwitchOnSession(session, DEBUG_MODE_KEY)
+        : await connector.getGlobalSwitch(clientId, DEBUG_MODE_KEY);
+      if (!enabled) {
+        logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE, {
+          d1: clientId,
+        });
+        if (session) {
+          await setTraceSwitchOnSession(session, DEBUG_MODE_KEY, true);
+        } else {
+          await connector.setGlobalSwitch(clientId, DEBUG_MODE_KEY, true);
+        }
+        logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE_SUCCESS, {
+          d1: clientId,
+        });
+        return {
+          started: false,
+          restartRequired: true,
+          message:
+            `\`enable_debug_mode\` has been enabled. Restart the app and run \`${commandName} trace start\` again.`,
+        };
+      }
     }
 
-    await connector.sendCDPMessage(clientId, -1, 'Tracing.start', {
+    const startParams = {
       traceConfig: {
         recordMode: 'recordContinuously',
         includedCategories: options.includedCategories,
@@ -211,7 +301,17 @@ export async function runTraceStart(
         JSProfileType: options.jsProfileType,
         enableCompress: true,
       },
-    });
+    };
+    if (session) {
+      await callTraceSessionlessCdp(session, 'Tracing.start', startParams);
+    } else {
+      await connector.sendCDPMessage(
+        clientId,
+        -1,
+        'Tracing.start',
+        startParams,
+      );
+    }
 
     return {
       started: true,
@@ -221,6 +321,8 @@ export async function runTraceStart(
     };
   } catch (error) {
     throw normalizeTraceStartError(error);
+  } finally {
+    await session?.close();
   }
 }
 
