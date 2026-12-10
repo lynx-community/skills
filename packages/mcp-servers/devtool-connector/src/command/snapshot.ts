@@ -598,51 +598,72 @@ export async function buildSnapshotStructure(
   sessionId: number,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
-  signal?.throwIfAborted();
-  await connector.sendCDPMessage<unknown, { useCompression: boolean }>(
-    clientId,
-    sessionId,
-    "DOM.enable",
-    { useCompression: true },
-    false,
-    signal,
-  );
-  signal?.throwIfAborted();
-  const rawResult = await connector.sendCDPMessage<{ root: DomNode | string; compress?: boolean }>(
-    clientId,
-    sessionId,
-    "DOM.getDocumentWithBoxModel",
-    undefined,
-    false,
-    signal,
-  );
-  signal?.throwIfAborted();
-  const result = await decompressCDPResult("DOM.getDocumentWithBoxModel", rawResult);
-  signal?.throwIfAborted();
-
-  if (typeof result.root === "string") {
-    throw new Error(
-      "DOM.getDocumentWithBoxModel returned a string root without compress:true.",
+  return await withSessionConnector(connector, clientId, sessionId, signal, async scoped => {
+    signal?.throwIfAborted();
+    await scoped.sendCDPMessage<unknown, { useCompression: boolean }>(
+      clientId,
+      sessionId,
+      "DOM.enable",
+      { useCompression: true },
+      false,
+      signal,
     );
-  }
+    signal?.throwIfAborted();
+    const rawResult = await scoped.sendCDPMessage<{ root: DomNode | string; compress?: boolean }>(
+      clientId,
+      sessionId,
+      "DOM.getDocumentWithBoxModel",
+      undefined,
+      false,
+      signal,
+    );
+    signal?.throwIfAborted();
+    const result = await decompressCDPResult("DOM.getDocumentWithBoxModel", rawResult);
+    signal?.throwIfAborted();
 
-  const viewport = deriveViewport(result.root);
-  const refs = buildRefs(result.root, viewport);
-  return { viewport, refs };
+    if (typeof result.root === "string") {
+      throw new Error(
+        "DOM.getDocumentWithBoxModel returned a string root without compress:true.",
+      );
+    }
+
+    const viewport = deriveViewport(result.root);
+    const refs = buildRefs(result.root, viewport);
+    return { viewport, refs };
+  });
 }
 
-async function withSessionConnector<T>(
+const SCOPED_CDP_SESSION: unique symbol = Symbol("scopedCDPSession");
+
+interface ScopedSessionTarget {
+  clientId: string;
+  sessionId: number;
+}
+
+export async function openScopedSessionConnector(
   connector: Connector,
   clientId: string,
   sessionId: number,
   signal: AbortSignal | undefined,
-  run: (scoped: Connector) => Promise<T>,
-): Promise<T> {
+): Promise<{ connector: Connector } & AsyncDisposable> {
   if (!(connector instanceof Connector)) {
-    return await run(connector);
+    return {
+      connector,
+      async [Symbol.asyncDispose]() {},
+    };
   }
-  await using session = await connector.openCDPSession(clientId, sessionId, { signal });
+  const existing = (connector as Connector & { [SCOPED_CDP_SESSION]?: ScopedSessionTarget })[SCOPED_CDP_SESSION];
+  if (existing && existing.clientId === clientId && existing.sessionId === sessionId) {
+    return {
+      connector,
+      async [Symbol.asyncDispose]() {},
+    };
+  }
+  const session = await connector.openCDPSession(clientId, sessionId, { signal });
   const scoped = Object.create(connector, {
+    [SCOPED_CDP_SESSION]: {
+      value: { clientId, sessionId } satisfies ScopedSessionTarget,
+    },
     sendCDPMessage: {
       value: <Output, Params = never>(
         targetClientId: string,
@@ -652,7 +673,7 @@ async function withSessionConnector<T>(
         isMainThread = false,
         requestSignal?: AbortSignal,
       ): Promise<Output> => {
-        if (targetClientId !== clientId || targetSessionId !== sessionId) {
+        if (targetClientId !== clientId || targetSessionId !== sessionId || signal?.aborted) {
           return connector.sendCDPMessage(
             targetClientId,
             targetSessionId,
@@ -666,7 +687,23 @@ async function withSessionConnector<T>(
       },
     },
   }) as Connector;
-  return await run(scoped);
+  return {
+    connector: scoped,
+    async [Symbol.asyncDispose]() {
+      await session[Symbol.asyncDispose]();
+    },
+  };
+}
+
+export async function withSessionConnector<T>(
+  connector: Connector,
+  clientId: string,
+  sessionId: number,
+  signal: AbortSignal | undefined,
+  run: (scoped: Connector) => Promise<T>,
+): Promise<T> {
+  await using scoped = await openScopedSessionConnector(connector, clientId, sessionId, signal);
+  return await run(scoped.connector);
 }
 
 /** Enrich a captured snapshot in place so its structure and live metadata stay from one DOM read. */
