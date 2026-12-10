@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ReadableStream } from 'node:stream/web';
 import { describe, test } from 'node:test';
 import {
   registerTraceCommand,
@@ -80,35 +79,80 @@ function createMockConnector(
       }
       return Promise.resolve({});
     },
-    async sendCDPStream(
-      _clientId: string,
-      sessionId: number,
-      input: ReadableStream<unknown>,
-    ) {
-      const requests: unknown[] = [];
-      for await (const request of input) requests.push(request);
-      calls.push({ method: 'sendCDPStream', args: [sessionId, requests] });
-
-      let controller: ReadableStreamDefaultController<unknown> | undefined;
-      const stream = new ReadableStream<unknown>({
-        start(currentController) {
-          controller = currentController;
-          for (const event of options.endEvents ?? []) {
-            currentController.enqueue(event);
-          }
-          currentController.close();
-        },
+    async openCDPSession(_clientId: string, sessionId: number) {
+      const requests: Array<{ method: string; params: unknown; }> = [];
+      calls.push({ method: 'openCDPSession', args: [sessionId, requests] });
+      let resolveComplete!: (params: unknown) => void;
+      let rejectComplete!: (reason: unknown) => void;
+      const completePromise = new Promise<unknown>((resolve, reject) => {
+        resolveComplete = resolve;
+        rejectComplete = reject;
       });
-      Object.assign(stream, {
-        async [Symbol.asyncDispose]() {
-          try {
-            controller?.close();
-          } catch {
-            // The fixture stream normally closes itself before disposal.
-          }
+      void completePromise.catch(() => {});
+      return {
+        closed: new Promise<void>(() => {}),
+        on() {
+          return () => {};
         },
-      });
-      return stream;
+        onAny() {
+          return () => {};
+        },
+        waitForEvent(method: string) {
+          if (method === 'Tracing.tracingComplete') {
+            return completePromise as never;
+          }
+          return new Promise(() => {}) as never;
+        },
+        events() {
+          throw new Error('unexpected events() call');
+        },
+        send() {},
+        async call(method: string, params?: unknown) {
+          requests.push({ method, params });
+          if (method === 'Tracing.end') {
+            let resolved = false;
+            for (const event of options.endEvents ?? []) {
+              const record = event as {
+                method?: string;
+                params?: unknown;
+                error?: { message?: string; };
+              };
+              if (record.error) {
+                throw new Error(
+                  `CDP request error: ${record.error.message ?? 'unknown'}`,
+                  { cause: record },
+                );
+              }
+              if (record.method === 'Tracing.tracingComplete') {
+                resolved = true;
+                resolveComplete(record.params);
+              }
+            }
+            if (!resolved) {
+              rejectComplete(
+                new Error(
+                  'Transport Mock ended cleanly (EOF) while waiting for event Tracing.tracingComplete',
+                ),
+              );
+            }
+            return {} as never;
+          }
+          calls.push({
+            method: 'sendCDPMessage',
+            args: [sessionId, method, params],
+          });
+          if (method === 'IO.read') {
+            ioReadCount++;
+            if (options.ioReadErrorAt === ioReadCount) {
+              throw new Error('IO.read failed');
+            }
+            return (options.ioChunks?.shift() ?? { eof: true }) as never;
+          }
+          return {} as never;
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
   } as unknown as MockTraceConnector;
 }
@@ -396,10 +440,10 @@ describe('runTraceEnd', () => {
     const result = await runTraceEnd(connector, 'test-client', 1_000);
 
     assert.deepEqual(result, { stream: '42', dataLossOccurred: false });
-    const streamCall = connector.calls.find(call =>
-      call.method === 'sendCDPStream'
+    const sessionCall = connector.calls.find(call =>
+      call.method === 'openCDPSession'
     );
-    assert.deepEqual(streamCall?.args, [-1, [{
+    assert.deepEqual(sessionCall?.args, [-1, [{
       method: 'Tracing.end',
       params: {},
     }]]);
@@ -531,8 +575,10 @@ describe('runTraceReadData', () => {
 
     assert.deepEqual(await fs.readdir(tempDir), []);
     assert.deepEqual(
-      connector.calls.map(call => call.args[1]),
-      ['IO.read', 'IO.close'],
+      connector.calls
+        .filter(call => call.method === 'sendCDPMessage')
+        .map(call => call.args[1]),
+      ['IO.close'],
     );
   });
 
