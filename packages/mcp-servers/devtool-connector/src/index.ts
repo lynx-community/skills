@@ -912,13 +912,17 @@ export class Connector<TPlatform extends string = Platform> {
     clientId: string,
     key: GlobalKeys,
   ): Promise<boolean> {
+    const id = nextRequestId();
     const signal = AbortSignal.timeout(10_000);
     await using session = await this.#openClientSession(clientId, { signal });
-    const responsePromise = session.waitForMessage(isGetGlobalSwitchResponse, {
-      description: "Customized GetGlobalSwitch",
-      signal,
-    });
-    session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1);
+    const responsePromise = session.waitForMessage(
+      createCorrelatedFilter(isGetGlobalSwitchResponse, id),
+      {
+        description: "Customized GetGlobalSwitch",
+        signal,
+      },
+    );
+    session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
     const [{ data: { data: { message } } }] = await Promise.all([responsePromise, session.writesSettled]);
 
     if (typeof message === "object") {
@@ -933,13 +937,17 @@ export class Connector<TPlatform extends string = Platform> {
     key: GlobalKeys,
     value: boolean,
   ): Promise<void> {
+    const id = nextRequestId();
     const signal = AbortSignal.timeout(10_000);
     await using session = await this.#openClientSession(clientId, { signal });
-    const responsePromise = session.waitForMessage(isSetGlobalSwitchResponse, {
-      description: "Customized SetGlobalSwitch",
-      signal,
-    });
-    session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1);
+    const responsePromise = session.waitForMessage(
+      createCorrelatedFilter(isSetGlobalSwitchResponse, id),
+      {
+        description: "Customized SetGlobalSwitch",
+        signal,
+      },
+    );
+    session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
     await Promise.all([responsePromise, session.writesSettled]);
   }
 
@@ -2024,12 +2032,14 @@ export class Connector<TPlatform extends string = Platform> {
 
     for (const { key, value, required } of clientSetupSwitches) {
       try {
+        const id = nextRequestId();
         await exchange(
           connection,
           {
             event: "Customized",
             data: {
               type: "SetGlobalSwitch",
+              id,
               data: {
                 client_id: port,
                 session_id: -1,
@@ -2038,7 +2048,7 @@ export class Connector<TPlatform extends string = Platform> {
               sender: port,
             },
           },
-          isSetGlobalSwitchResponse,
+          createCorrelatedFilter(isSetGlobalSwitchResponse, id),
           AbortSignal.timeout(3_000),
         );
       } catch (err) {
@@ -2052,19 +2062,40 @@ export class Connector<TPlatform extends string = Platform> {
 
   async #setupClient(transport: Transport, clientId: string): Promise<void> {
     const { deviceId, port } = this.#resolveClientId(clientId);
-    for (const { key, value } of clientSetupSwitches) {
-      try {
-        const signal = AbortSignal.timeout(3_000);
-        await using session = await this.#openClientSession(clientId, { signal }, transport);
-        const responsePromise = session.waitForMessage(isSetGlobalSwitchResponse, {
-          description: "Customized SetGlobalSwitch",
-          signal,
-        });
-        session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1);
-        await Promise.all([responsePromise, session.writesSettled]);
-      } catch (err) {
-        debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
+    let session: InternalClientSession | undefined;
+    const connectController = new AbortController();
+    const connectTimer = setTimeout(
+      () => connectController.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+      3_000,
+    );
+    connectTimer.unref();
+    try {
+      session = await this.#openClientSession(
+        clientId,
+        { signal: connectController.signal },
+        transport,
+      ).finally(() => clearTimeout(connectTimer));
+      for (const { key, value } of clientSetupSwitches) {
+        try {
+          const id = nextRequestId();
+          const signal = AbortSignal.timeout(3_000);
+          const responsePromise = session.waitForMessage(
+            createCorrelatedFilter(isSetGlobalSwitchResponse, id),
+            {
+              description: "Customized SetGlobalSwitch",
+              signal,
+            },
+          );
+          session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
+          await Promise.all([responsePromise, session.writesSettled]);
+        } catch (err) {
+          debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
+        }
       }
+    } catch (err) {
+      debug(`setupClient ${deviceId}:${port} session failed %O`, err);
+    } finally {
+      await session?.close().catch(() => {});
     }
   }
 }
