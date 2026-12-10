@@ -35,8 +35,8 @@
     "packages/tools/perfetto-trace-processor/vendor/**",
   ],
   "plugins": [
-    "npm:@dprint/typescript@0.104.0",
-    "npm:@dprint/json@0.28.2",
+    "npm:@dprint/typescript@0.104.1",
+    "npm:@dprint/json@0.28.3",
     "npm:dprint-plugin-malva@0.16.1",
     "npm:dprint-plugin-markup@0.27.6",
     "npm:dprint-plugin-yaml@0.6.0",
