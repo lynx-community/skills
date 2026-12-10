@@ -1079,19 +1079,28 @@ export class DevtoolDaemon {
 
     const MIN_PORT = 8901;
     const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
-    const existingKeys = new Set(
-      this.#deviceConnections.entries()
-        .filter(([, connection]) => !connection.isDisposed)
-        .map(([key]) => key),
-    );
-
+    const probedDeviceIds = new Set<string>();
     const probeResults = await Promise.allSettled(
       allDevices.flatMap(({ transport, devices }) =>
-        devices.flatMap((device) =>
-          PORTS
-            .filter((port) => !existingKeys.has(this.#deviceConnectionKey(transport, device.id, port)))
-            .map((port) => this.#getOrCreateDeviceConnection(transport, device.id, port))
-        )
+        devices.flatMap((device) => {
+          if (probedDeviceIds.has(device.id)) return [];
+          probedDeviceIds.add(device.id);
+          return PORTS.flatMap((port) => {
+            const active = this.#findActiveDeviceConnection(transport.id, device.id, port);
+            if (active) {
+              if (active.appInfo) {
+                const clientId = ClientId.serialize(transport.id, device.id, port);
+                if (!entries.some((e) => e.id === clientId)) {
+                  entries.push({ id: clientId, info: active.appInfo, type: "runtime" });
+                }
+              }
+              return [];
+            }
+            const exact = this.#deviceConnections.get(this.#deviceConnectionKey(transport, device.id, port));
+            if (exact && !exact.isDisposed) return [];
+            return [this.#getOrCreateDeviceConnection(transport, device.id, port)];
+          });
+        })
       ),
     );
 
@@ -1123,12 +1132,27 @@ export class DevtoolDaemon {
   }
 
   #findActiveDeviceConnection(
-    transportId: string,
+    transportId: string | undefined,
     deviceId: string,
     port: ClientTarget,
   ): DeviceConnection | undefined {
-    const conn = this.#deviceConnections.get(`${transportId}:${deviceId}:${port}`);
-    return conn && !conn.isDisposed ? conn : undefined;
+    if (!transportId) return undefined;
+    const exact = this.#deviceConnections.get(`${transportId}:${deviceId}:${port}`);
+    if (exact && !exact.isDisposed) return exact;
+
+    const requestedBaseId = ClientId.parseTransportId(transportId).baseId;
+    for (const conn of this.#deviceConnections.values()) {
+      if (
+        !conn.isDisposed
+        && conn.deviceId === deviceId
+        && conn.port === port
+        && conn.transport.id
+        && ClientId.parseTransportId(conn.transport.id).baseId === requestedBaseId
+      ) {
+        return conn;
+      }
+    }
+    return undefined;
   }
 
   async #getOrCreateDeviceConnection(
