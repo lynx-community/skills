@@ -194,7 +194,8 @@ test("screenshot returns a normal frame after its CDP acknowledgement response",
   await harness.opened;
   harness.emitFrame("captured-frame");
 
-  assert.equal((await capture).data, "captured-frame");
+  const capturedFrame = await capture;
+  assert.equal(capturedFrame.data, "captured-frame");
   assert.deepEqual(harness.methods, [
     "Page.startScreencast",
     "Page.screencastFrameAck",
@@ -443,7 +444,8 @@ test(
       await nextTurn();
       assert.equal(transport.events.includes("dispose"), false);
       transport.respondToAcknowledgement();
-      assert.equal((await capture).data, "captured-frame");
+      const capturedFrame = await capture;
+      assert.equal(capturedFrame.data, "captured-frame");
       assert.deepEqual(transport.events.filter(event => event !== "cancel"), [
         "ack-started",
         "ack-written",

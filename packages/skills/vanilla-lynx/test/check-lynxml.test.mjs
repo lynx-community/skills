@@ -18,9 +18,8 @@ const scriptPath = fileURLToPath(
 
 test('bundled example .lynxml artifacts pass static validation', async () => {
   const examplesDir = new URL('assets/examples/', packageRoot);
-  const entries = (await readdir(examplesDir)).filter((name) =>
-    name.endsWith('.lynxml')
-  );
+  const allEntries = await readdir(examplesDir);
+  const entries = allEntries.filter((name) => name.endsWith('.lynxml'));
   assert.ok(entries.length >= 3);
 
   for (const name of entries) {

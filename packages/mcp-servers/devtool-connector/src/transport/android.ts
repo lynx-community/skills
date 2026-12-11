@@ -183,7 +183,8 @@ export class AndroidTransport implements TargetTransport {
 
   async listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]> {
     options?.signal?.throwIfAborted();
-    const deviceIds = (await this.client.getDevices()).map(({ serial }) => serial);
+    const devices = await this.client.getDevices();
+    const deviceIds = devices.map(({ serial }) => serial);
     options?.signal?.throwIfAborted();
     if (deviceIds.length === 0) {
       return [];

@@ -88,7 +88,11 @@ program
   )
   .argument('<sql>', 'SQL query to execute, or "-" to read from stdin')
   .action(async (trace: string, sqlArg: string) => {
-    const sql = sqlArg === '-' ? (await text(process.stdin)).trim() : sqlArg;
+    let sql = sqlArg;
+    if (sqlArg === '-') {
+      const stdinText = await text(process.stdin);
+      sql = stdinText.trim();
+    }
     if (!sql) {
       process.exitCode = 1;
       throw new Error('empty SQL query');

@@ -63,9 +63,10 @@ test('the built package starts its bin and exposes the typed connector API', asy
 
   // The published command surface is an allow-list: anything not registered by
   // devtool.ts must not appear as a top-level command module in dist.
-  const commandModules = (
-    await fs.readdir(new URL('../dist/commands', import.meta.url))
-  )
+  const commandEntries = await fs.readdir(
+    new URL('../dist/commands', import.meta.url),
+  );
+  const commandModules = commandEntries
     .filter((name) => name.endsWith('.mjs'))
     .map((name) => name.replace(/\.mjs$/u, ''))
     .sort();

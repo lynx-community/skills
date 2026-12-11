@@ -57,7 +57,8 @@ test("failed metadata loads are evicted and retried", async () => {
   const first = await remapOriginalNodeSourceInfo(info, load);
   assert.equal(first.status, "unsupported");
   assert.match(first.reason ?? "", /temporary metadata failure/);
-  assert.equal((await remapOriginalNodeSourceInfo(info, load)).status, "mapped");
+  const second = await remapOriginalNodeSourceInfo(info, load);
+  assert.equal(second.status, "mapped");
   assert.equal(calls, 2);
 });
 
@@ -67,11 +68,11 @@ test("missing inputs never load, and missing wrapper mappings remain runtime-onl
     calls++;
     return metadata();
   };
-  assert.equal((await remapOriginalNodeSourceInfo({ nodeId: 1 }, load)).status, "unsupported");
+  const missingSource = await remapOriginalNodeSourceInfo({ nodeId: 1 }, load);
+  assert.equal(missingSource.status, "unsupported");
   assert.equal(calls, 0);
-  assert.equal(
-    (await remapOriginalNodeSourceInfo({ ...info, nodeIndex: 9, tag: "wrapper" }, load)).status,
-    "runtime_only",
-  );
-  assert.equal((await remapOriginalNodeSourceInfo({ ...info, nodeIndex: 9 }, load)).status, "unsupported");
+  const missingWrapper = await remapOriginalNodeSourceInfo({ ...info, nodeIndex: 9, tag: "wrapper" }, load);
+  assert.equal(missingWrapper.status, "runtime_only");
+  const missingNode = await remapOriginalNodeSourceInfo({ ...info, nodeIndex: 9 }, load);
+  assert.equal(missingNode.status, "unsupported");
 });

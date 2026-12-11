@@ -848,8 +848,10 @@ test("ReactLynx link walks snapshot parentRef ancestors via root-order-page sent
   });
 
   const core = new ActionCore();
-  assert.equal((await core.execute("snapshot", TARGET, { connector })).ok, true);
-  assert.equal((await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector })).ok, true);
+  const snapshotResult = await core.execute("snapshot", TARGET, { connector });
+  assert.equal(snapshotResult.ok, true);
+  const treeResult = await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector });
+  assert.equal(treeResult.ok, true);
 
   const startedAt = Date.now();
   const linked = await core.execute("reactlynx-link", { ...TARGET, ref: "@e3", showShells: true }, { connector });
@@ -900,8 +902,10 @@ test("ReactLynx link waits briefly after root-order when preact-devtools-highlig
   });
 
   const core = new ActionCore();
-  assert.equal((await core.execute("snapshot", TARGET, { connector })).ok, true);
-  assert.equal((await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector })).ok, true);
+  const snapshotResult = await core.execute("snapshot", TARGET, { connector });
+  assert.equal(snapshotResult.ok, true);
+  const treeResult = await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector });
+  assert.equal(treeResult.ok, true);
 
   const result = await core.execute("reactlynx-link", { ...TARGET, ref: "@c4", showShells: true }, { connector });
   assert.equal(result.ok, true, result.error?.message);
@@ -932,8 +936,10 @@ test("ReactLynx link retries once after async Lepus getUniqueIdListBySnapshotId 
   });
 
   const core = new ActionCore();
-  assert.equal((await core.execute("snapshot", TARGET, { connector })).ok, true);
-  assert.equal((await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector })).ok, true);
+  const snapshotResult = await core.execute("snapshot", TARGET, { connector });
+  assert.equal(snapshotResult.ok, true);
+  const treeResult = await core.execute("reactlynx-tree", { ...TARGET, showShells: true }, { connector });
+  assert.equal(treeResult.ok, true);
 
   const result = await core.execute("reactlynx-link", { ...TARGET, ref: "@c4", showShells: true }, { connector });
   assert.equal(result.ok, true, result.error?.message);

@@ -109,7 +109,8 @@ function hasLynx4Metadata(node: UITreeNode): node is UITreeNode & {
 testWithClient('Tools', async (suite, connector, client, target) => {
   await setTimeout(1000);
   const clientId = client.id;
-  const sessionId = (await getTestingSession(connector, clientId)).session_id;
+  const testingSession = await getTestingSession(connector, clientId);
+  const sessionId = testingSession.session_id;
   const createToolContext: typeof createUnboundToolContext = (
     tool,
     toolConnector,

@@ -60,9 +60,8 @@ test(
       cwd: packageRoot,
       timeout: 15_000,
     });
-    const archives = (await readdir(directory)).filter(name =>
-      name.endsWith('.tgz')
-    );
+    const entries = await readdir(directory);
+    const archives = entries.filter(name => name.endsWith('.tgz'));
     assert.equal(archives.length, 1);
     await exec('tar', ['-xzf', join(directory, archives[0]), '-C', directory]);
     const packed = join(directory, 'package');
@@ -156,7 +155,8 @@ async function checkApiCatalog(entry) {
   cleanup.defer(() => transport.close());
   cleanup.defer(() => client.close());
   await client.connect(transport, { timeout: 5000 });
-  const listed = (await client.listResources()).resources.map(r => r.uri)
+  const initialResources = await client.listResources();
+  const listed = initialResources.resources.map(r => r.uri)
     .sort();
   assert.deepEqual(listed, [
     'lynx-docs://api/llms.txt',
@@ -170,11 +170,11 @@ async function checkApiCatalog(entry) {
     client.getInstructions(),
     /API pages are omitted from resources\/list/u,
   );
-  assert.deepEqual((await client.listTools()).tools, []);
+  const listedTools = await client.listTools();
+  assert.deepEqual(listedTools.tools, []);
+  const listedTemplates = await client.listResourceTemplates();
   assert.deepEqual(
-    (await client.listResourceTemplates()).resourceTemplates.map(r =>
-      r.uriTemplate
-    ),
+    listedTemplates.resourceTemplates.map(r => r.uriTemplate),
     ['lynx-docs://{+path}'],
   );
   assert.deepEqual(requests, [
@@ -190,8 +190,9 @@ async function checkApiCatalog(entry) {
     ['api/llms.txt', api],
     ['nested/llms.txt', nested],
   ]) {
+    const resource = await client.readResource({ uri: 'lynx-docs://' + path });
     assert.deepEqual(
-      (await client.readResource({ uri: 'lynx-docs://' + path })).contents,
+      resource.contents,
       [
         { uri: 'lynx-docs://' + path, text: body, mimeType: 'text/markdown' },
       ],
@@ -208,17 +209,20 @@ async function checkApiCatalog(entry) {
     ['lynxtron/@scope/Page.md', '# Scoped API'],
     ['guide.md', '# Guide'],
   ].map(async ([path, body]) => {
+    const resource = await client.readResource({ uri: 'lynx-docs://' + path });
     assert.deepEqual(
-      (await client.readResource({ uri: 'lynx-docs://' + path })).contents,
+      resource.contents,
       [
         { uri: 'lynx-docs://' + path, text: body, mimeType: 'text/markdown' },
       ],
     );
   }));
   routes.set('/3.6/zh/api/shared.md', '# Updated');
+  const updatedShared = await client.readResource({
+    uri: 'lynx-docs://api/shared.md',
+  });
   assert.equal(
-    (await client.readResource({ uri: 'lynx-docs://api/shared.md' }))
-      .contents[0].text,
+    updatedShared.contents[0].text,
     '# Updated',
   );
   await assert.rejects(
@@ -239,8 +243,9 @@ async function checkApiCatalog(entry) {
     beforeInvalidReads,
     'Unindexed requests never trigger HTTP',
   );
+  const currentResources = await client.listResources();
   assert.deepEqual(
-    (await client.listResources()).resources.map(r => r.uri).sort(),
+    currentResources.resources.map(r => r.uri).sort(),
     listed,
   );
 
@@ -335,7 +340,8 @@ test(
     cleanup.defer(() => transport.close());
     cleanup.defer(() => client.close());
     await client.connect(transport, { timeout: 5000 });
-    const resources = (await client.listResources()).resources;
+    const listedResources = await client.listResources();
+    const resources = listedResources.resources;
     assert.deepEqual(resources.map(resource => resource.uri).sort(), [
       'lynx-docs://guide/typescript',
       'lynx-docs://llms.txt',
@@ -346,7 +352,8 @@ test(
     );
     assert.ok(pageMeta?.description && pageMeta.description.length <= 200);
     assert.ok(pageMeta.description.endsWith('…'));
-    assert.deepEqual((await client.listTools()).tools, []);
+    const listedTools = await client.listTools();
+    assert.deepEqual(listedTools.tools, []);
     const page = await client.readResource({ uri: 'lynx-docs://page.md' });
     assert.equal(page.contents[0].text, '# Native fetch documentation');
     const tsGuide = await client.readResource({
