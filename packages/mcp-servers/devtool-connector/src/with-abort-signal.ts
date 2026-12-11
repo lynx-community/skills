@@ -5,17 +5,13 @@ import { addAbortListener } from "node:events";
 
 /** Stop waiting on abort while continuing to observe an already-started operation. */
 export async function withAbortSignal<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return operation;
+  if (!signal) return await operation;
   if (signal.aborted) {
     void operation.catch(() => {});
     throw signal.reason;
   }
 
-  let onAbort!: () => void;
-  const result = new Promise<T>((resolve, reject) => {
-    onAbort = () => reject(signal.reason);
-    void operation.then(resolve, reject);
-  });
-  using _ = addAbortListener(signal, onAbort);
-  return await result;
+  const { promise, reject } = Promise.withResolvers<never>();
+  using _ = addAbortListener(signal, () => reject(signal.reason));
+  return await Promise.race([operation, promise]);
 }

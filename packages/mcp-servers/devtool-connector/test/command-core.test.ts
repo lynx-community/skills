@@ -581,48 +581,6 @@ describe("ActionCore", () => {
     assert.equal(tap.error?.reason, "no-snapshot");
   });
 
-  test("screenshot capture remains compatible when Promise.withResolvers is unavailable", async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(Promise, "withResolvers");
-    assert.ok(descriptor);
-    Object.defineProperty(Promise, "withResolvers", { ...descriptor, value: undefined });
-
-    try {
-      const sourceJpeg = whiteJpeg(20, 30);
-      const connector = screenshotConnector(fakeConnector(), sourceJpeg.toString("base64"), []);
-      const result = await new ActionCore().execute(
-        "screenshot",
-        { clientId: "device:8901", sessionId: 3 },
-        { connector },
-      );
-
-      assert.equal(result.ok, true, result.error?.message);
-      assert.equal((result.data as CommandData<"screenshot">).jpegBase64, sourceJpeg.toString("base64"));
-    } finally {
-      Object.defineProperty(Promise, "withResolvers", descriptor);
-    }
-  });
-
-  test("screenshot capture remains compatible when AbortSignal.any is unavailable", async () => {
-    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "any");
-    assert.ok(descriptor);
-    Object.defineProperty(AbortSignal, "any", { ...descriptor, value: undefined });
-
-    try {
-      const sourceJpeg = whiteJpeg(20, 30);
-      const connector = screenshotConnector(fakeConnector(), sourceJpeg.toString("base64"), []);
-      const result = await new ActionCore().execute(
-        "screenshot",
-        { clientId: "device:8901", sessionId: 3 },
-        { connector },
-      );
-
-      assert.equal(result.ok, true, result.error?.message);
-      assert.equal((result.data as CommandData<"screenshot">).jpegBase64, sourceJpeg.toString("base64"));
-    } finally {
-      Object.defineProperty(AbortSignal, "any", descriptor);
-    }
-  });
-
   test("annotated screenshot rejects fullscreen before capturing a frame", async () => {
     const inputMessages: unknown[] = [];
     const connector = screenshotConnector(fakeConnector(), whiteJpeg(20, 30).toString("base64"), inputMessages);

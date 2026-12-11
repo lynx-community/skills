@@ -1,36 +1,9 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { setTimeout } from "node:timers";
 import type { Connector } from "../index.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
-
-interface CombinedAbortSignal {
-  signal: AbortSignal;
-  dispose(): void;
-}
-
-/** Node 18-compatible equivalent of AbortSignal.any for this published package. */
-function combineSignals(signals: readonly AbortSignal[]): CombinedAbortSignal {
-  const controller = new AbortController();
-  const listeners: Array<{ signal: AbortSignal; listener: () => void }> = [];
-
-  for (const signal of signals) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-    const listener = () => controller.abort(signal.reason);
-    signal.addEventListener("abort", listener, { once: true });
-    listeners.push({ signal, listener });
-  }
-
-  return {
-    signal: controller.signal,
-    dispose() {
-      for (const entry of listeners) entry.signal.removeEventListener("abort", entry.listener);
-    },
-  };
-}
 
 export interface CaptureScreenshotOptions {
   fullscreen?: boolean;
@@ -80,12 +53,11 @@ export async function captureScreenshotFrame(
 ): Promise<CapturedScreenshot> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const timeoutController = new AbortController();
-  const combinedSignal = options.signal
-    ? combineSignals([options.signal, timeoutController.signal])
-    : undefined;
-  const signal = combinedSignal?.signal ?? timeoutController.signal;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeoutController.signal])
+    : timeoutController.signal;
   let timeoutPhase: "frame" | "acknowledgement" = "frame";
-  const timeout = setTimeout(() => {
+  using timeout = setTimeout(() => {
     timeoutController.abort(new ScreenshotTimeoutError(timeoutMs, timeoutPhase));
   }, timeoutMs);
   timeout.unref();
@@ -201,9 +173,6 @@ export async function captureScreenshotFrame(
   } catch (error) {
     cleanupFailed = true;
     cleanupError = error;
-  } finally {
-    combinedSignal?.dispose();
-    clearTimeout(timeout);
   }
 
   if (primaryFailed) throw primaryError;
