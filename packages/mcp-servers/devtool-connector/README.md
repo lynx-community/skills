@@ -1,6 +1,6 @@
 # Lynx DevTool Connector
 
-Discover Lynx apps and send debugging requests from Node.js. Requires Node.js 18.19 or later and a reachable Lynx app with DevTool enabled.
+Discover Lynx apps and send debugging requests from Node.js. Requires Node.js 22.16 or later and a reachable Lynx app with DevTool enabled.
 
 ## Install
 

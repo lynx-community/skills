@@ -58,7 +58,7 @@
     "ws": "^8.23.1"
   },
   "engines": {
-    "node": ">=18.19"
+    "node": ">=22.16.0"
   },
   "publishConfig": {
     "access": "public",

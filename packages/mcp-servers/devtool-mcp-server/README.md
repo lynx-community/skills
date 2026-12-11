@@ -4,7 +4,7 @@ Inspect and control running Lynx apps from an MCP-compatible AI assistant.
 
 ## Requirements
 
-- Node.js 18.19 or later.
+- Node.js 22.16 or later.
 - A reachable Lynx app with DevTool enabled.
 
 ## Setup
