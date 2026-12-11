@@ -7,8 +7,10 @@ import { ReadableStream } from "@yume-chan/stream-extra";
 import type { SocketConnectOpts } from "node:net";
 import { createDebug } from "obug";
 export type * from "./adb-shell-types.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 import { ANDROID_APP_ICON_HELPER_JAR } from "./android-app-icon-helper.ts";
 import { connectWithPeertalk } from "./base.ts";
+import { parseListeningPortsFromProcNet, PROC_NET_LISTENING_PORTS_COMMAND } from "./discovery-ports.ts";
 import {
   type App,
   type Connection,
@@ -24,6 +26,7 @@ const debug = createDebug("devtool-mcp-server:connector:android");
 const APP_ICON_HELPER_REMOTE_PATH = "/data/local/tmp/lynx-connector-app-icon-v1.jar";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const SOCKET_GRACEFUL_CLOSE_TIMEOUT_MS = 100;
+const PROC_NET_DISCOVERY_TIMEOUT_MS = 3_000;
 
 function spawnWaitText(adb: Adb, command: string | readonly string[]): Promise<string> {
   return adb.subprocess.noneProtocol.spawn(command).wait().toString();
@@ -146,6 +149,51 @@ export class AndroidTransport implements Transport {
     const devices = await this.client.getDevices();
     debug("listDevices: devices %o", devices);
     return devices.map(({ serial }) => ({ os: "Android", id: serial }));
+  }
+
+  async listDiscoveryPorts(
+    deviceId: string,
+    candidatePorts: readonly number[],
+  ): Promise<readonly number[] | undefined> {
+    if (candidatePorts.length === 0) {
+      return [];
+    }
+
+    const timeoutSignal = AbortSignal.timeout(PROC_NET_DISCOVERY_TIMEOUT_MS);
+    const adbPromise = this.client.createAdb({ serial: deviceId });
+    let adb: Adb;
+    try {
+      adb = await withAbortSignal(adbPromise, timeoutSignal);
+    } catch (error) {
+      void adbPromise.then(lateAdb => lateAdb.close()).catch(() => {});
+      debug("listDiscoveryPorts: failed to open ADB session for %s, falling back to full probe: %O", deviceId, error);
+      return undefined;
+    }
+
+    const onAbort = () => {
+      void adb.close().catch(() => {});
+    };
+    timeoutSignal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const output = await withAbortSignal(
+        spawnWaitText(adb, PROC_NET_LISTENING_PORTS_COMMAND),
+        timeoutSignal,
+      );
+      const ports = parseListeningPortsFromProcNet(output, candidatePorts);
+      if (ports === undefined) {
+        debug("listDiscoveryPorts: proc/net output unreadable for %s, falling back to full probe", deviceId);
+        return undefined;
+      }
+      debug("listDiscoveryPorts: deviceId=%s listening=%o", deviceId, ports);
+      return ports;
+    } catch (error) {
+      debug("listDiscoveryPorts: proc/net probe failed for %s, falling back to full probe: %O", deviceId, error);
+      return undefined;
+    } finally {
+      timeoutSignal.removeEventListener("abort", onAbort);
+      await adb.close().catch(() => {});
+    }
   }
 
   protected getKnownApp(_packageName: string): { name?: string; activityName?: string } | undefined {

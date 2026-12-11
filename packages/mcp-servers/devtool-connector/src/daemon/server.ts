@@ -17,6 +17,7 @@ import { type CommandResult, fail, ok } from "../command/result.ts";
 import { Connector } from "../index.ts";
 import { AndroidTransport } from "../transport/android.ts";
 import { DaemonTransport } from "../transport/daemon.ts";
+import { DEFAULT_DISCOVERY_PORTS, resolveDiscoveryPorts } from "../transport/discovery-ports.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
 import { type Device, type Transport, withTransports } from "../transport/transport.ts";
@@ -1077,21 +1078,27 @@ export class DevtoolDaemon {
       }
     }
 
-    const MIN_PORT = 8901;
-    const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
     const existingKeys = new Set(
       this.#deviceConnections.entries()
         .filter(([, connection]) => !connection.isDisposed)
         .map(([key]) => key),
     );
 
-    const probeResults = await Promise.allSettled(
+    const deviceProbePlans = await Promise.all(
       allDevices.flatMap(({ transport, devices }) =>
-        devices.flatMap((device) =>
-          PORTS
-            .filter((port) => !existingKeys.has(this.#deviceConnectionKey(transport, device.id, port)))
-            .map((port) => this.#getOrCreateDeviceConnection(transport, device.id, port))
-        )
+        devices.map(async (device) => ({
+          transport,
+          device,
+          ports: await resolveDiscoveryPorts(transport, device.id, DEFAULT_DISCOVERY_PORTS),
+        }))
+      ),
+    );
+
+    const probeResults = await Promise.allSettled(
+      deviceProbePlans.flatMap(({ transport, device, ports }) =>
+        ports
+          .filter((port) => !existingKeys.has(this.#deviceConnectionKey(transport, device.id, port)))
+          .map((port) => this.#getOrCreateDeviceConnection(transport, device.id, port))
       ),
     );
 
