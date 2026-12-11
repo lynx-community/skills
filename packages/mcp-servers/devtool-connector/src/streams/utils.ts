@@ -34,6 +34,8 @@ export class InspectStream<T> extends TransformStream<T, T> {
  * (e.g. `get-console --watch`) to exit cleanly when a page is closed, even
  * though the underlying transport connection remains open (shared with other
  * sessions on the same device:port).
+ *
+ * @deprecated Use {@link Connector.openCDPSession} instead.
  */
 export class SessionGuardTransformStream<Input extends Response | CustomizedResponse = Response>
   extends TransformStream<Input, Input>
