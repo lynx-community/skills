@@ -3,7 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 
 import { Command } from 'commander';
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -132,7 +132,7 @@ function errorMessage(error: unknown): string {
 }
 
 function sha256(data: string | Uint8Array): string {
-  return createHash('sha256').update(data).digest('hex');
+  return hash('sha256', data, 'hex');
 }
 
 async function readTraceFile(
