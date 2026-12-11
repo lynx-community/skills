@@ -35,7 +35,7 @@ const clients = await connector.listClients();
 console.log(clients);
 ```
 
-## Example: list devices, clients, and sessions
+## Example: list clients and sessions
 
 This is usually the first thing to do in a script so you can understand what targets are currently reachable.
 
@@ -43,9 +43,6 @@ This is usually the first thing to do in a script so you can understand what tar
 import { createDefaultConnector } from "agent-lynx/connector";
 
 const connector = createDefaultConnector();
-
-const devices = await connector.listDevices();
-console.log("devices", devices);
 
 const clients = await connector.listClients();
 console.log("clients", clients);

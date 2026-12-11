@@ -5,20 +5,20 @@ import type { NetConnectOpts } from "node:net";
 import { createDebug } from "obug";
 import { connectWithPeertalk } from "./base.ts";
 import {
-  type App,
   type Connection,
-  type Device,
-  type OpenAppOptions,
+  DEFAULT_AVAILABLE_PORTS,
+  type ListAvailableTargetsOptions,
   Platform,
   requireNumericPort,
-  type Transport,
+  type TargetTransport,
   type TransportConnectOptions,
+  type TransportTarget,
 } from "./transport.ts";
 import { Usbmux } from "./usbmux.ts";
 
 const debug = createDebug("devtool-mcp-server:connector:ios");
 
-export class iOSTransport implements Transport {
+export class iOSTransport implements TargetTransport {
   readonly id: Platform = Platform.iOS;
   #client: Usbmux;
 
@@ -70,21 +70,13 @@ export class iOSTransport implements Transport {
     return device.DeviceID;
   }
 
-  async listDevices(): Promise<Device[]> {
-    const devices = await this.#client.listDevices(AbortSignal.timeout(1_000));
-    debug("listDevices: devices %o", devices);
-    return devices.map(({ Properties }) => ({
-      os: "iOS",
-      id: Properties.SerialNumber,
-    }));
-  }
-
-  async listAvailableApps(): Promise<App[]> {
-    throw new Error("Not implemented");
-  }
-
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  async openApp(_: string, __?: string, ___?: OpenAppOptions<string>): Promise<void> {
-    throw new Error("Not implemented");
+  async listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]> {
+    options?.signal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(1_000);
+    const listSignal = options?.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+    const devices = await this.#client.listDevices(listSignal);
+    return devices.flatMap(({ Properties }) =>
+      DEFAULT_AVAILABLE_PORTS.map(port => ({ deviceId: Properties.SerialNumber, port }))
+    );
   }
 }

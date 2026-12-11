@@ -21,16 +21,21 @@ import { nextRequestId } from "./request-id.ts";
 import { DaemonTransport } from "./transport/daemon.ts";
 import { HDTTransport } from "./transport/hdt.ts";
 import {
-  type App,
+  type BaseTransport,
   type Client,
   type ClientList,
+  type ClientTransport,
   type Connection,
-  type Device,
-  type ListAvailableAppsOptions,
-  type OpenAppOptions,
+  DEFAULT_AVAILABLE_PORTS,
+  isClientTransport,
+  isTargetTransport,
+  type ListAvailableTargetsOptions,
   Platform,
+  requireNumericPort,
+  type TargetTransport,
   type Transport,
   type TransportConnectOptions,
+  type TransportTarget,
   withTransports,
 } from "./transport/transport.ts";
 import {
@@ -50,7 +55,6 @@ import {
 } from "./types.ts";
 
 const debug = createDebug("devtool-mcp-server:connector");
-const openAppClientWaitTimeoutMs = 55_000;
 const MAIN_THREAD_SUPPORTED_DOMAINS = ["Debugger", "Runtime", "HeapProfiler", "Profiler"] as const;
 const clientSetupSwitches = [
   { key: "enable_devtool", value: true, required: true },
@@ -68,8 +72,17 @@ interface OutputStream<O> extends AsyncDisposable, ReadableStream<O> {
   inputClosed: Promise<void>;
 }
 
-export { ClientId, Platform };
-export type { ListAvailableAppsOptions, OpenAppOptions };
+export { ClientId, DEFAULT_AVAILABLE_PORTS, isClientTransport, isTargetTransport, Platform };
+export type {
+  BaseTransport,
+  Client,
+  ClientList,
+  ClientTransport,
+  ListAvailableTargetsOptions,
+  TargetTransport,
+  Transport,
+  TransportTarget,
+};
 
 export interface CDPSessionOptions {
   signal?: AbortSignal | undefined;
@@ -213,14 +226,6 @@ type Pipeline = {
   input: TransformStream[];
   output: TransformStream[];
 };
-
-type ClientListTransport = Transport & {
-  listClients(): Promise<Client[]>;
-};
-
-function hasClientList(transport: Transport): transport is ClientListTransport {
-  return typeof transport.listClients === "function";
-}
 
 function describeRequest(input: unknown): string {
   if (typeof input !== "object" || input === null) return "request";
@@ -550,7 +555,7 @@ function attachAbortSignalToStream<T>(
   );
 }
 
-export class Connector<TPlatform extends string = Platform> {
+export class Connector {
   #transports: Transport[];
   #hdtTransports: HDTTransport[];
   #daemonTransports: DaemonTransport[];
@@ -626,10 +631,10 @@ export class Connector<TPlatform extends string = Platform> {
       .filter(t => !(t instanceof DaemonTransport));
     const clientListTransports = directTransports
       .filter(t => !(t instanceof HDTTransport))
-      .filter(hasClientList);
-    const deviceProbeTransports = directTransports.filter(t => !hasClientList(t));
+      .filter(isClientTransport);
+    const targetProbeTransports = directTransports.filter(isTargetTransport);
 
-    const [clientListResults, transportDevices] = await Promise.all([
+    const [clientListResults, transportTargets] = await Promise.all([
       Promise.allSettled(
         clientListTransports.map(async (transport) => {
           const clients = await transport.listClients();
@@ -640,9 +645,9 @@ export class Connector<TPlatform extends string = Platform> {
         }),
       ),
       Promise.allSettled(
-        deviceProbeTransports.map(async (transport) => ({
+        targetProbeTransports.map(async (transport) => ({
           transport,
-          devices: await transport.listDevices(),
+          targets: await transport.listAvailableTargets(),
         })),
       ),
     ]);
@@ -654,29 +659,30 @@ export class Connector<TPlatform extends string = Platform> {
       }
     }
 
-    for (const result of transportDevices) {
+    for (const result of transportTargets) {
       if (result.status === "rejected") {
         discoveryFailures.push(result.reason);
-        debug("listClients: listDevices failed on one transport: %O", result.reason);
+        debug("listClients: listAvailableTargets failed on one transport: %O", result.reason);
       }
     }
 
     const fulfilledClientListResults = clientListResults
       .filter(result => result.status === "fulfilled");
-    const fulfilledTransportDevices = transportDevices
+    const fulfilledTransportTargets = transportTargets
       .filter(result => result.status === "fulfilled");
     if (
       fulfilledClientListResults.length === 0
-      && fulfilledTransportDevices.length === 0
+      && fulfilledTransportTargets.length === 0
       && discoveryFailures.length > 0
     ) {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
     const results = await Promise.allSettled(
-      fulfilledTransportDevices
+      fulfilledTransportTargets
         .map(r => r.value)
-        .flatMap(({ transport, devices }) => devices.flatMap(({ id }) => this.#listClientsForDevice(transport, id))),
+        .filter(({ targets }) => targets.length > 0)
+        .map(({ transport, targets }) => this.#listClientsForTargets(transport, targets)),
     );
 
     const fulfilledClientResults = results
@@ -696,7 +702,7 @@ export class Connector<TPlatform extends string = Platform> {
 
     const fulfilledTransports = [
       ...fulfilledClientListResults.map(r => r.value.id),
-      ...fulfilledTransportDevices.map(r => r.value.transport.id),
+      ...fulfilledTransportTargets.map(r => r.value.transport.id),
     ];
     return withTransports(
       [
@@ -704,67 +710,6 @@ export class Connector<TPlatform extends string = Platform> {
         ...fulfilledClientResults.flatMap((r) => r.value),
       ],
       fulfilledTransports.length > 0 ? fulfilledTransports : undefined,
-    );
-  }
-
-  async listDevices(): Promise<Device[]> {
-    const results = await Promise.allSettled(
-      this.#transports.map(t => t.listDevices()),
-    );
-
-    return results
-      .filter(result => result.status === "fulfilled")
-      .flatMap(({ value }) => value);
-  }
-
-  async listAvailableApps(deviceId: string, options?: ListAvailableAppsOptions<TPlatform>): Promise<App[]> {
-    const transport = await this.#findTransportWithDeviceId(deviceId, options?.platform);
-
-    return await transport.listAvailableApps(
-      deviceId,
-      options?.platform === undefined ? undefined : { platform: options.platform },
-    );
-  }
-
-  async openApp(deviceId: string, packageName: string, options?: OpenAppOptions<TPlatform>): Promise<string> {
-    const transport = await this.#findTransportWithDeviceId(deviceId, options?.platform);
-
-    await transport.openApp(deviceId, packageName, options);
-
-    const signal = AbortSignal.any([
-      options?.signal,
-      AbortSignal.timeout(openAppClientWaitTimeoutMs),
-    ].filter(i => i !== undefined));
-
-    const { setTimeout } = await import("node:timers/promises");
-    while (!signal.aborted) {
-      try {
-        const clients = hasClientList(transport)
-          ? (await transport.listClients())
-            .filter(({ id }) => ClientId.deserialize(id)?.deviceId === deviceId)
-          : await this.#listClientsForDevice(transport, deviceId);
-
-        const appClient = clients.find(({ info }) =>
-          /** Android */ info.AppProcessName === packageName
-            /** iOS */ || info.bundleId === packageName
-            /** OpenHarmony */ || info.bundleName === packageName
-        );
-        if (appClient !== undefined) {
-          return appClient.id;
-        }
-      } catch (err) {
-        // ignore error
-        debug(`openApp ${deviceId} ${packageName} client not found %o`, err);
-      }
-      try {
-        await setTimeout(1_000, undefined, { signal });
-      } catch {
-        break;
-      }
-    }
-
-    throw new Error(
-      `Timed out waiting for app client ${packageName} on device ${deviceId}.`,
     );
   }
 
@@ -1804,8 +1749,13 @@ export class Connector<TPlatform extends string = Platform> {
     try {
       return await Promise.any(
         transports.map(async (transport) => {
-          const devices = await transport.listDevices();
-          if (devices.some(({ id }) => id === deviceId)) return transport;
+          if (isTargetTransport(transport)) {
+            const targets = await transport.listAvailableTargets();
+            if (targets.some(target => target.deviceId === deviceId)) return transport;
+          } else if (isClientTransport(transport)) {
+            const clients = await transport.listClients();
+            if (clients.some(client => ClientId.deserialize(client.id)?.deviceId === deviceId)) return transport;
+          }
           throw new Error("Not found in this transport");
         }),
       );
@@ -1947,16 +1897,18 @@ export class Connector<TPlatform extends string = Platform> {
     return result;
   }
 
-  async #listClientsForDevice(
+  async #listClientsForTargets(
     transport: Transport,
-    deviceId: string,
+    targets: readonly TransportTarget[],
   ): Promise<{ id: string; info: AppInfo; port: number }[]> {
-    const MIN_PORT = 8901;
-    const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
+    if (targets.length === 0) {
+      return [];
+    }
     const discoverySignal = AbortSignal.timeout(5_000);
-    const results = await Promise.allSettled(PORTS.map(async (port: number) => {
-      const info = await this.#discoverAndSetupClient(transport, deviceId, port, discoverySignal);
-      return { id: ClientId.serialize(transport.id, deviceId, port), info, port };
+    const results = await Promise.allSettled(targets.map(async ({ deviceId, port }) => {
+      const numericPort = requireNumericPort(port);
+      const info = await this.#discoverAndSetupClient(transport, deviceId, numericPort, discoverySignal);
+      return { id: ClientId.serialize(transport.id, deviceId, numericPort), info, port: numericPort };
     }));
 
     const clients = results

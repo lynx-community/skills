@@ -145,9 +145,7 @@ function peertalkTransport(raw: Connection): Transport {
   return {
     id: "peertalk",
     close: () => Promise.resolve(),
-    listDevices: () => Promise.resolve([{ id: "device", os: "Android" }]),
-    listAvailableApps: () => Promise.resolve([]),
-    openApp: () => Promise.resolve(),
+    listAvailableTargets: () => Promise.resolve([{ deviceId: "device", port: 8901 }]),
     connect<TInput, TOutput>(options: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {
       return connectWithPeertalk<TInput, TOutput>(() => Promise.resolve(raw), options);
     },

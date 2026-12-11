@@ -12,14 +12,10 @@ import { withAbortSignal } from "../with-abort-signal.ts";
 import { AndroidTransport } from "./android.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
 import {
-  type App,
   type ClientList,
+  type ClientTransport,
   type Connection,
-  type Device,
-  type ListAvailableAppsOptions,
-  type OpenAppOptions,
   Platform,
-  type Transport,
   type TransportConnectOptions,
   withTransports,
 } from "./transport.ts";
@@ -51,7 +47,7 @@ export interface DaemonConnectOptions extends TransportConnectOptions {
  * messages through the daemon's WebSocket API using the same
  * Initialize/Register/Customized protocol as HDT.
  */
-export class DaemonTransport implements Transport {
+export class DaemonTransport implements ClientTransport {
   readonly id = "daemon";
   #endpoint: number | string;
   #transportIds: readonly string[] | undefined;
@@ -73,34 +69,6 @@ export class DaemonTransport implements Transport {
   async close(): Promise<void> {
     // DaemonTransport is stateless — nothing to close.
     // The daemon itself manages its own lifecycle.
-  }
-
-  async listDevices(): Promise<Device[]> {
-    const result = await this.#controlRequest<Device[]>("listDevices");
-    return result;
-  }
-
-  async listAvailableApps(deviceId: string, options?: ListAvailableAppsOptions<string>): Promise<App[]> {
-    const result = await this.#controlRequest<App[]>("listAvailableApps", {
-      deviceId,
-      platform: options?.platform,
-    });
-    return result;
-  }
-
-  async openApp(deviceId: string, packageName: string, options?: OpenAppOptions<string>): Promise<void> {
-    await this.#controlRequest(
-      "openApp",
-      {
-        deviceId,
-        packageName,
-        platform: options?.platform,
-        withDataCleared: options?.withDataCleared,
-        restart: options?.restart,
-        schema: options?.schema,
-      },
-      options?.signal,
-    );
   }
 
   async listClients(): Promise<ClientList> {
@@ -170,15 +138,6 @@ export class DaemonTransport implements Transport {
   }
 
   // ---- Private helpers ----
-
-  async #controlRequest<T>(
-    method: string,
-    params?: Record<string, unknown>,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    await using conn = await this.#createWebSocketConnection(signal);
-    return (await this.#controlRequestOnConn(conn, method, params, signal)).result as T;
-  }
 
   /**
    * Send a Control request on an already-open WS connection and wait for

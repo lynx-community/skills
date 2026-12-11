@@ -5,9 +5,14 @@ import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import { ClientId, Connector } from "../src/index.ts";
-import type { Connection, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
+import type {
+  ClientTransport,
+  Connection,
+  TargetTransport,
+  TransportConnectOptions,
+} from "../src/transport/transport.ts";
 
-class SetupAwareTransport implements Transport {
+class SetupAwareTransport implements TargetTransport {
   readonly id = "setup-aware";
   readonly #deviceId = "device under:test";
   readonly #failRegisterPorts: Set<number>;
@@ -31,15 +36,9 @@ class SetupAwareTransport implements Transport {
 
   async close(): Promise<void> {}
 
-  async listDevices() {
-    return [{ id: this.#deviceId, os: "Android" as const }];
+  async listAvailableTargets() {
+    return Array.from({ length: 10 }, (_, i) => ({ deviceId: this.#deviceId, port: 8901 + i }));
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect(options: TransportConnectOptions): Promise<Connection<unknown, unknown>> {
     if (options.deviceId !== this.#deviceId) {
@@ -309,16 +308,9 @@ describe("Connector listClients setup", () => {
   test("reuses one ClientSession per client on listClients-capable transports", async (t) => {
     let connectCalls = 0;
     const setupKeys: string[] = [];
-    const transport: Transport & { listClients(): Promise<{ id: string; info: Record<string, string> }[]> } = {
+    const transport: ClientTransport = {
       id: "multiplex",
       async close() {},
-      async listDevices() {
-        return [{ id: "dev", os: "Android" as const }];
-      },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async listClients() {
         return [{ id: ClientId.serialize("multiplex", "dev", 8901), info: {} }];
       },

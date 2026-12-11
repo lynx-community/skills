@@ -51,13 +51,9 @@ function createFakeTransport(options: {
   const transport: Transport = {
     id: "fake",
     async close() {},
-    async listDevices() {
-      return [{ id: "fake-device", os: "Android" }];
+    async listAvailableTargets() {
+      return [{ deviceId: "fake-device", port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {
       await options.connectGate;
       return {

@@ -29,7 +29,7 @@ test("DaemonTransport connects to an explicit WebSocket URL without managing por
         event?: string;
         data?: { id?: number; method?: string };
       };
-      if (message.event === "Control" && message.data?.method === "listDevices") {
+      if (message.event === "Control" && message.data?.method === "listClients") {
         ws.send(JSON.stringify({
           event: "ControlResponse",
           data: { id: message.data.id, result: [] },
@@ -45,7 +45,7 @@ test("DaemonTransport connects to an explicit WebSocket URL without managing por
   });
   const endpoint = `ws://127.0.0.1:${address.port}/devtool/connector/by-session?session=test`;
 
-  assert.deepEqual(await new DaemonTransport(endpoint).listDevices(), []);
+  assert.deepEqual([...(await new DaemonTransport(endpoint).listClients())], []);
   assert.equal(requestUrl, "/devtool/connector/by-session?session=test");
   assert.equal(ensureRunning.mock.callCount(), 0);
 });
@@ -557,7 +557,7 @@ test("DaemonTransport retries refused handshakes through daemon convergence with
     } as never;
   };
 
-  assert.deepStrictEqual(await new DaemonTransport(21783).listDevices(), []);
+  assert.deepStrictEqual([...(await new DaemonTransport(21783).listClients())], []);
   assert.equal(attempts, 3);
   assert.equal(controlRequests, 1);
 });

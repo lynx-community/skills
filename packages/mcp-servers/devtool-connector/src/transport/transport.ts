@@ -32,42 +32,56 @@ export const Platform = {
 
 export type Platform = (typeof Platform)[keyof typeof Platform];
 
-export interface ListAvailableAppsOptions<TPlatform extends string = Platform> {
-  /** Target platform, so the daemon can skip device discovery. */
-  platform?: TPlatform | undefined;
+export const DEFAULT_AVAILABLE_PORTS: readonly number[] = Array.from(
+  { length: 10 },
+  (_, i) => 8901 + i,
+);
+
+export interface TransportTarget {
+  readonly deviceId: string;
+  readonly port: ClientTarget;
 }
 
-export interface OpenAppOptions<TPlatform extends string = Platform> extends ListAvailableAppsOptions<TPlatform> {
-  signal?: AbortSignal;
-  withDataCleared?: boolean | undefined;
-  /** Stop the app before launching; Android preserves its existing default of true. */
-  restart?: boolean | undefined;
-  /** Open a deep link instead of the launcher on supported transports; ignored otherwise. */
-  schema?: string | undefined;
+export interface ListAvailableTargetsOptions {
+  signal?: AbortSignal | undefined;
 }
 
-export interface Transport {
+export interface BaseTransport {
   readonly id: string;
+  readonly persistent?: boolean;
+  readonly active?: boolean;
 
   close(): Promise<void>;
 
-  listDevices(): Promise<Device[]>;
-
-  listClients?(): Promise<Client[]>;
-
-  listAvailableApps(deviceId: string, options?: ListAvailableAppsOptions<string>): Promise<App[]>;
-
-  openApp(deviceId: string, packageName: string, options?: OpenAppOptions<string>): Promise<void>;
-
   connect<TInput = unknown, TOutput = unknown>(options: TransportConnectOptions): Promise<Connection<TOutput, TInput>>;
-
-  readonly persistent?: boolean;
-  readonly active?: boolean;
 }
 
-export interface Device {
-  id: string;
-  os: "iOS" | "Android" | "Desktop" | "OpenHarmony" | "HDT";
+/**
+ * A raw device or socket transport that enumerates candidate `{ deviceId, port }`
+ * targets to be probed via the DebugRouter `Initialize -> Register` handshake.
+ */
+export interface TargetTransport extends BaseTransport {
+  listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]>;
+  listClients?: undefined;
+}
+
+/**
+ * A multiplexed or brokered transport whose upstream service already maintains
+ * the live `Client[]` registry (including `AppInfo`).
+ */
+export interface ClientTransport extends BaseTransport {
+  listClients(): Promise<Client[]>;
+  listAvailableTargets?: undefined;
+}
+
+export type Transport = TargetTransport | ClientTransport;
+
+export function isClientTransport(transport: Transport): transport is ClientTransport {
+  return typeof transport.listClients === "function";
+}
+
+export function isTargetTransport(transport: Transport): transport is TargetTransport {
+  return typeof transport.listAvailableTargets === "function";
 }
 
 export interface Client {
@@ -87,11 +101,6 @@ export function withTransports<T extends Client[]>(clients: T, transports?: stri
     });
   }
   return clients;
-}
-
-export interface App {
-  packageName: string;
-  name: string;
 }
 
 export interface Connection<TReadable = Uint8Array, TWritable = Uint8Array> extends AsyncDisposable {

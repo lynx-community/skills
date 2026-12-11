@@ -1084,13 +1084,9 @@ describe("ActionCore", () => {
     const connector = new Connector([{
       id: "android",
       async close() {},
-      async listDevices() {
-        return [{ id: "device", os: "Android" as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: "device", port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect() {
         connectCount += 1;
         let outputController!: ReadableStreamDefaultController<unknown>;
@@ -1695,13 +1691,9 @@ describe("ActionCore", () => {
     const connector = new Connector([{
       id: "android",
       async close() {},
-      async listDevices() {
-        return [{ id: "device", os: "Android" as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: "device", port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect() {
         connectCount += 1;
         let outputController!: ReadableStreamDefaultController<unknown>;

@@ -30,13 +30,9 @@ function createEofTransport(upstreamError?: Error): Transport {
     async close() {
       await appWriter.close().catch(() => {});
     },
-    async listDevices() {
-      return [{ id: "fake-device", os: "Android" }];
+    async listAvailableTargets() {
+      return [{ deviceId: "fake-device", port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect<TOutput, TInput>(): Promise<Connection<TOutput, TInput>> {
       let requestEnded = false;
       const writable = new WritableStream<unknown>({
@@ -135,13 +131,9 @@ test("daemon write failures close the subscribed WebSocket session instead of st
     async close() {
       await appWriter.close().catch(() => {});
     },
-    async listDevices() {
-      return [{ id: "fake-device", os: "Android" }];
+    async listAvailableTargets() {
+      return [{ deviceId: "fake-device", port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect<TOutput, TInput>(): Promise<Connection<TOutput, TInput>> {
       const writable = new WritableStream<unknown>({
         async write(message) {

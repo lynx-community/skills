@@ -7,18 +7,14 @@ import { TransformStream, WritableStream } from "node:stream/web";
 import { test } from "node:test";
 import { ClientId, Connector } from "../src/index.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
-import type { Connection, Device, Transport } from "../src/transport/transport.ts";
+import type { Connection, TargetTransport } from "../src/transport/transport.ts";
 
-class EofTransport implements Transport {
+class EofTransport implements TargetTransport {
   readonly id = "eof";
   async close(): Promise<void> {}
-  async listDevices(): Promise<Device[]> {
-    return [{ id: "fake-device", os: "Android" }];
+  async listAvailableTargets() {
+    return [{ deviceId: "fake-device", port: 8901 }];
   }
-  async listAvailableApps(): Promise<[]> {
-    return [];
-  }
-  async openApp(): Promise<void> {}
   async connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {
     const stream = new TransformStream<TOutput>();
     const writer = stream.writable.getWriter();

@@ -21,7 +21,7 @@ Connector 为上层 MCP Server 和 agent-lynx 提供设备发现、CDP、App 和
 
 ## 标识与生命周期
 
-- `Device` 是传输层发现的设备；`Client` 是其上的 DebugRouter 目标；`Session` 是客户端中的页面或视图会话。
+- `TargetTransport`（`listAvailableTargets`）枚举待握手的 `{ deviceId, port }` 目标，`ClientTransport`（`listClients`）直接来自多路复用/宿主注册表；`Client` 是完成 DebugRouter 握手的目标，`Session` 是客户端中的页面或视图会话。
 - 使用发现结果返回的 `clientId` 和 `session_id`，不手工拼接 ID 或假设固定格式。内部编解码统一使用 `client-id.ts`。
 - 发现结果是当时的快照；持久连接不保证客户端或页面一直存在。目标关闭、断连和请求取消都需要明确结束等待并清理订阅。
 - 将连接建立超时与请求、共享连接的存活期分开。遵循 [Transport 生命周期约束](transport/AGENTS.md)，请求取消不能意外终止其他调用方复用的连接。

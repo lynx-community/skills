@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { ReadableStream, WritableStream } from "node:stream/web";
 import test from "node:test";
 import { ClientId, Connector } from "../src/index.ts";
-import type { Connection, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
+import type { Connection, TargetTransport, TransportConnectOptions } from "../src/transport/transport.ts";
 
-class OpenPageTransport implements Transport {
+class OpenPageTransport implements TargetTransport {
   readonly id = "open-page";
   readonly requests: unknown[] = [];
 
@@ -15,16 +15,8 @@ class OpenPageTransport implements Transport {
     return Promise.resolve();
   }
 
-  listDevices() {
-    return Promise.resolve([{ id: "device", os: "Android" as const }]);
-  }
-
-  listAvailableApps() {
-    return Promise.resolve([]);
-  }
-
-  openApp(): Promise<void> {
-    return Promise.resolve();
+  listAvailableTargets() {
+    return Promise.resolve([{ deviceId: "device", port: 8901 }]);
   }
 
   connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {
@@ -60,22 +52,14 @@ class OpenPageTransport implements Transport {
   }
 }
 
-class DelayedOpenPageTransport implements Transport {
+class DelayedOpenPageTransport implements TargetTransport {
   readonly id = "delayed-open-page";
   close(): Promise<void> {
     return Promise.resolve();
   }
 
-  listDevices() {
-    return Promise.resolve([{ id: "device", os: "Android" as const }]);
-  }
-
-  listAvailableApps() {
-    return Promise.resolve([]);
-  }
-
-  openApp(): Promise<void> {
-    return Promise.resolve();
+  listAvailableTargets() {
+    return Promise.resolve([{ deviceId: "device", port: 8901 }]);
   }
 
   connect<TInput, TOutput>({ signal }: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {

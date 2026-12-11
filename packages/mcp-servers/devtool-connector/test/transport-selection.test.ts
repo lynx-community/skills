@@ -10,24 +10,36 @@ import { DAEMON_WS_PATH } from "../src/daemon/protocol.ts";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { ClientId, Connector } from "../src/index.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
-import type { Connection, Device, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
+import type {
+  ClientList,
+  Connection,
+  TargetTransport,
+  TransportConnectOptions,
+  TransportTarget,
+} from "../src/transport/transport.ts";
 
 class SlowDaemonSessionTransport extends DaemonTransport {
   readonly #deviceId = "device under:test";
   connectCalls = 0;
 
-  async close(): Promise<void> {}
+  override async close(): Promise<void> {}
 
-  async listDevices() {
+  override async listClients(): Promise<ClientList> {
     await sleep(10);
-    return [{ id: this.#deviceId, os: "Android" as const }];
+    return [{
+      id: ClientId.serialize("fast-direct", this.#deviceId, 8901),
+      info: {
+        App: "FakeApp",
+        AppVersion: "1.0",
+        debugRouterId: "1",
+        debugRouterVersion: "1.0",
+        deviceModel: "FakeDevice",
+        network: "USB",
+        osVersion: "14",
+        sdkVersion: "1.0",
+      },
+    }];
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect(): Promise<Connection<unknown, unknown>> {
     this.connectCalls += 1;
@@ -89,22 +101,16 @@ class SlowDaemonSessionTransport extends DaemonTransport {
   }
 }
 
-class FastDirectNoResponseTransport implements Transport {
+class FastDirectNoResponseTransport implements TargetTransport {
   readonly id = "fast-direct";
   readonly #deviceId = "device under:test";
   connectCalls = 0;
 
   async close(): Promise<void> {}
 
-  async listDevices() {
-    return [{ id: this.#deviceId, os: "Android" as const }];
+  async listAvailableTargets(): Promise<readonly TransportTarget[]> {
+    return [{ deviceId: this.#deviceId, port: 8901 }];
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect(): Promise<Connection<unknown, unknown>> {
     this.connectCalls += 1;
@@ -134,28 +140,22 @@ class FastDirectNoResponseTransport implements Transport {
   }
 }
 
-class PooledTargetTransport implements Transport {
+class PooledTargetTransport implements TargetTransport {
   readonly id: string = "pooled-target";
   readonly #deviceId = "device under:test";
   discovery: "visible" | "empty" | "throws" = "visible";
-  listDevicesCalls = 0;
+  listAvailableTargetsCalls = 0;
   connectCalls = 0;
   disposeCalls = 0;
 
   async close(): Promise<void> {}
 
-  async listDevices(): Promise<Device[]> {
-    this.listDevicesCalls += 1;
+  async listAvailableTargets(): Promise<readonly TransportTarget[]> {
+    this.listAvailableTargetsCalls += 1;
     if (this.discovery === "throws") throw new Error("temporary discovery failure");
     if (this.discovery === "empty") return [];
-    return [{ id: this.#deviceId, os: "Android" }];
+    return [{ deviceId: this.#deviceId, port: 8901 }];
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect<TInput = unknown, TOutput = unknown>(
     options: TransportConnectOptions,
@@ -260,7 +260,7 @@ describe("Connector transport selection", () => {
         physicalTransport.discovery = "throws";
         assert.deepEqual(await connector.sendListSessionMessage(clientId), expectedSessions);
 
-        assert.equal(physicalTransport.listDevicesCalls, 0);
+        assert.equal(physicalTransport.listAvailableTargetsCalls, 0);
         assert.equal(physicalTransport.connectCalls, 1);
         assert.equal(physicalTransport.disposeCalls, 0);
 
@@ -282,7 +282,7 @@ describe("Connector transport selection", () => {
     }
   });
 
-  test("routes by transportId without calling listDevices when transportId is encoded in clientId", async () => {
+  test("routes by transportId without calling listAvailableTargets when transportId is encoded in clientId", async () => {
     class NamedTransport extends PooledTargetTransport {
       override readonly id: string;
       constructor(id: string) {
@@ -308,8 +308,8 @@ describe("Connector transport selection", () => {
         type: "lynx",
         url: "https://example.test/session/101",
       }]);
-      assert.equal(transportA.listDevicesCalls, 0);
-      assert.equal(transportB.listDevicesCalls, 0);
+      assert.equal(transportA.listAvailableTargetsCalls, 0);
+      assert.equal(transportB.listAvailableTargetsCalls, 0);
       assert.equal(transportA.connectCalls, 0);
       assert.equal(transportB.connectCalls, 1);
     } finally {

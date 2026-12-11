@@ -5,7 +5,14 @@ import { describe, test } from "node:test";
 import { Connector } from "../src/index.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
 import { HDTTransport } from "../src/transport/hdt.ts";
-import type { Client, Connection, Device, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
+import {
+  type Client,
+  type Connection,
+  DEFAULT_AVAILABLE_PORTS,
+  type TargetTransport,
+  type TransportConnectOptions,
+  type TransportTarget,
+} from "../src/transport/transport.ts";
 
 class EmptyDaemonTransport extends DaemonTransport {
   listClientsCalls = 0;
@@ -40,10 +47,6 @@ class RejectingDaemonTransport extends DaemonTransport {
   override async listClients(): Promise<Client[]> {
     throw this.#failure;
   }
-
-  override async listDevices(): Promise<never> {
-    throw this.#failure;
-  }
 }
 
 class RejectingHDTTransport extends HDTTransport {
@@ -59,29 +62,21 @@ class RejectingHDTTransport extends HDTTransport {
   }
 }
 
-class DirectFallbackProbeTransport implements Transport {
+class DirectFallbackProbeTransport implements TargetTransport {
   readonly id = "direct-fallback";
-  #devices: Device[];
-  listAvailableAppsCalls = 0;
-  listDevicesCalls = 0;
+  #targets: readonly TransportTarget[];
+  listAvailableTargetsCalls = 0;
 
-  constructor(devices: Device[] = []) {
-    this.#devices = devices;
+  constructor(deviceIds: string[] = []) {
+    this.#targets = deviceIds.flatMap(deviceId => DEFAULT_AVAILABLE_PORTS.map(port => ({ deviceId, port })));
   }
 
   async close(): Promise<void> {}
 
-  async listDevices(): Promise<Device[]> {
-    this.listDevicesCalls += 1;
-    return this.#devices;
+  async listAvailableTargets(): Promise<readonly TransportTarget[]> {
+    this.listAvailableTargetsCalls += 1;
+    return this.#targets;
   }
-
-  async listAvailableApps() {
-    this.listAvailableAppsCalls += 1;
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect(): Promise<Connection<unknown, unknown>> {
     throw new Error("Direct fallback probe should not connect");
@@ -105,8 +100,8 @@ class RejectingDirectTransport extends DirectFallbackProbeTransport {
     this.#failure = failure;
   }
 
-  override async listDevices(): Promise<never> {
-    this.listDevicesCalls += 1;
+  override async listAvailableTargets(): Promise<never> {
+    this.listAvailableTargetsCalls += 1;
     throw this.#failure;
   }
 }
@@ -115,7 +110,7 @@ class DeadlineDirectTransport extends DirectFallbackProbeTransport {
   connectCalls = 0;
 
   constructor() {
-    super([{ id: "ios-device", os: "iOS" }]);
+    super(["ios-device"]);
   }
 
   override async connect(options: TransportConnectOptions): Promise<Connection<unknown, unknown>> {
@@ -150,7 +145,7 @@ describe("Connector listClients fallback", () => {
 
     t.assert.deepStrictEqual(clients, []);
     t.assert.deepStrictEqual(clients.transports, ["direct-fallback"]);
-    t.assert.equal(directTransport.listDevicesCalls, 1);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 1);
   });
 
   test("preserves a direct discovery rejection when it is the only authority", async (t) => {
@@ -163,12 +158,10 @@ describe("Connector listClients fallback", () => {
   });
 
   test("treats failed port probes on a discovered device as an empty client list", async (t) => {
-    const directTransport = new DirectFallbackProbeTransport([
-      { id: "emulator-5554", os: "Android" },
-    ]);
+    const directTransport = new DirectFallbackProbeTransport(["emulator-5554"]);
 
     t.assert.deepStrictEqual(await new Connector([directTransport]).listClients(), []);
-    t.assert.equal(directTransport.listDevicesCalls, 1);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 1);
   });
 
   test("preserves a port-scan deadline instead of reporting an empty client list", async (t) => {
@@ -201,7 +194,7 @@ describe("Connector listClients fallback", () => {
 
     t.assert.deepStrictEqual(clients, []);
     t.assert.equal(emptyHDTTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listDevicesCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("uses an empty HDT fallback after daemon discovery rejects", async (t) => {
@@ -215,7 +208,7 @@ describe("Connector listClients fallback", () => {
 
     t.assert.deepStrictEqual(clients, []);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listDevicesCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("does not fall back after an exclusive daemon lifecycle failure", async (t) => {
@@ -234,27 +227,24 @@ describe("Connector listClients fallback", () => {
       error => error === failure,
     );
     t.assert.equal(hdtTransport.listClientsCalls, 0);
-    t.assert.equal(directTransport.listDevicesCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("does not select a direct transport after daemon lifecycle failure", async (t) => {
     const failure = new TestDaemonLifecycleError(
       "Connector daemon could not be recreated safely",
     );
-    const directTransport = new DirectFallbackProbeTransport([
-      { id: "emulator-5554", os: "Android" },
-    ]);
+    const directTransport = new DirectFallbackProbeTransport(["emulator-5554"]);
     const connector = new Connector([
       new RejectingDaemonTransport(failure),
       directTransport,
     ]);
 
     await t.assert.rejects(
-      connector.listAvailableApps("emulator-5554"),
+      connector.sendListSessionMessage("direct-fallback:emulator-5554:8901"),
       error => error === failure,
     );
-    t.assert.equal(directTransport.listDevicesCalls, 0);
-    t.assert.equal(directTransport.listAvailableAppsCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("aggregates failures when every configured authority rejects", async (t) => {
@@ -292,7 +282,7 @@ describe("Connector listClients fallback", () => {
     t.assert.deepStrictEqual(clients.transports, ["daemon"]);
     t.assert.equal(daemonTransport.listClientsCalls, 1);
     t.assert.equal(hdtTransport.listClientsCalls, 0);
-    t.assert.equal(directTransport.listDevicesCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("uses a fulfilled HDT result even when it is empty", async (t) => {
@@ -305,6 +295,6 @@ describe("Connector listClients fallback", () => {
     t.assert.deepStrictEqual(clients, []);
     t.assert.deepStrictEqual(clients.transports, ["HDT-19783"]);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listDevicesCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 });

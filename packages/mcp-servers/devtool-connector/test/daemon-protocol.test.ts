@@ -51,7 +51,7 @@ describe("daemon protocol type guards", () => {
     test("returns true for a Control message", (t: TestContext) => {
       t.assert.ok(isControlRequest({
         event: "Control",
-        data: { id: 1, method: "listDevices" },
+        data: { id: 1, method: "listClients" },
       }));
     });
 

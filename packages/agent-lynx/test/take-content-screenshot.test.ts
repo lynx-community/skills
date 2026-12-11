@@ -5,7 +5,7 @@
 import type { Connector } from '@lynx-js/devtool-connector';
 import type {
   Connection,
-  Transport,
+  TargetTransport,
 } from '@lynx-js/devtool-connector/transport';
 import { Command } from 'commander';
 import fs from 'node:fs/promises';
@@ -32,22 +32,16 @@ type CustomizedCDPRequest = {
   };
 };
 
-class FakeRuntimeTransport implements Transport {
+class FakeRuntimeTransport implements TargetTransport {
   readonly id = 'fake-runtime';
   readonly requests: CustomizedCDPRequest[] = [];
   connectCount = 0;
 
   async close(): Promise<void> {}
 
-  async listDevices() {
-    return [{ id: 'device', os: 'Android' as const }];
+  async listAvailableTargets() {
+    return [{ deviceId: 'device', port: 8901 }];
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp() {}
 
   async connect<TInput = unknown, TOutput = unknown>(): Promise<
     Connection<TOutput, TInput>

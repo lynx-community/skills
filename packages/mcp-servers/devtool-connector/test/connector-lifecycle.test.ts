@@ -6,7 +6,7 @@ import { ReadableStream, WritableStream } from "node:stream/web";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ClientId, Connector } from "../src/index.ts";
-import type { App, Client, Connection, Device, Transport } from "../src/transport/transport.ts";
+import type { Client, ClientTransport, Connection, TargetTransport } from "../src/transport/transport.ts";
 
 test("Connector.sendMessage waits for input write before disposing connection", async () => {
   const writeStarted = deferred<void>();
@@ -16,21 +16,9 @@ test("Connector.sendMessage waits for input write before disposing connection", 
   let writeSettled = false;
   let disposedBeforeWriteSettled = false;
 
-  class DelayedWriteTransport implements Transport {
+  class DelayedWriteTransport implements ClientTransport {
     readonly id = "delayed-write";
     close(): Promise<void> {
-      return Promise.resolve();
-    }
-
-    listDevices(): Promise<Device[]> {
-      return Promise.resolve([{ id: "device-1", os: "Android" }]);
-    }
-
-    listAvailableApps(): Promise<App[]> {
-      return Promise.resolve([]);
-    }
-
-    openApp(): Promise<void> {
       return Promise.resolve();
     }
 
@@ -107,22 +95,14 @@ test("Connector.sendMessage preserves transport AbortErrors", async () => {
 test("Connector.sendStream cleanup preserves a delivered response", async () => {
   let readableCanceled = false;
 
-  class CancellableReadableTransport implements Transport {
+  class CancellableReadableTransport implements TargetTransport {
     readonly id = "cancellable-readable";
     close(): Promise<void> {
       return Promise.resolve();
     }
 
-    listDevices(): Promise<Device[]> {
-      return Promise.resolve([{ id: "device-1", os: "Android" }]);
-    }
-
-    listAvailableApps(): Promise<App[]> {
-      return Promise.resolve([]);
-    }
-
-    openApp(): Promise<void> {
-      return Promise.resolve();
+    listAvailableTargets() {
+      return Promise.resolve([{ deviceId: "device-1", port: 8901 }]);
     }
 
     async connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {
@@ -177,22 +157,14 @@ async function assertInputWriteFailurePreserved(writeFailure: Error, disposeFail
   let disposeCount = 0;
   let outputCanceled = false;
 
-  class RejectingWriteTransport implements Transport {
+  class RejectingWriteTransport implements TargetTransport {
     readonly id = "rejecting-write";
     close(): Promise<void> {
       return Promise.resolve();
     }
 
-    listDevices(): Promise<Device[]> {
-      return Promise.resolve([{ id: "device-1", os: "Android" }]);
-    }
-
-    listAvailableApps(): Promise<App[]> {
-      return Promise.resolve([]);
-    }
-
-    openApp(): Promise<void> {
-      return Promise.resolve();
+    listAvailableTargets() {
+      return Promise.resolve([{ deviceId: "device-1", port: 8901 }]);
     }
 
     async connect<TInput, TOutput>(): Promise<Connection<TOutput, TInput>> {

@@ -7,7 +7,7 @@ import { createDebug } from "obug";
 import { ClientId } from "../client-id.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
-import type { App, Client, Connection, Device, Transport, TransportConnectOptions } from "./transport.ts";
+import type { Client, ClientTransport, Connection, Transport, TransportConnectOptions } from "./transport.ts";
 
 const debug = createDebug("devtool-mcp-server:connector:hdt");
 // debug-router-connector enforces usbConnectOpt.retryTime >= 3_000ms before
@@ -31,7 +31,7 @@ function urlToDeviceId(url: string): string {
   return `HDT-${url}`;
 }
 
-export class HDTTransport implements Transport {
+export class HDTTransport implements ClientTransport {
   readonly id: string;
   #url: string;
 
@@ -76,18 +76,6 @@ export class HDTTransport implements Transport {
         id: ClientId.serialize(this.id, this.id, info.debugRouterId || Number(id)),
         info,
       }));
-  }
-
-  listDevices(): Promise<Device[]> {
-    return Promise.resolve([{ id: this.id, os: "HDT" }]);
-  }
-
-  listAvailableApps(): Promise<App[]> {
-    throw new Error("listAvailableApps method not implemented in HDTTransport.");
-  }
-
-  openApp(): Promise<void> {
-    throw new Error("openApp method not implemented in HDTTransport.");
   }
 
   async connect<TInput = unknown, TOutput = unknown>(

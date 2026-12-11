@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { captureScreenshotFrame, ScreenshotTimeoutError } from "../src/command/screenshot.ts";
 import { type CDPSession, ClientId, Connector } from "../src/index.ts";
-import type { App, Connection, Device, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
+import type { Connection, TargetTransport, TransportConnectOptions } from "../src/transport/transport.ts";
 import type { CDPRequest } from "../src/types.ts";
 
 interface Deferred<T> {
@@ -337,7 +337,7 @@ test("screenshot acknowledges empty frames and waits for screencast cleanup", as
   assert.deepEqual(lifecycle, ["stop", "session-dispose"]);
 });
 
-class DelayedScreenshotTransport implements Transport {
+class DelayedScreenshotTransport implements TargetTransport {
   readonly id = "delayed-screenshot";
   readonly acknowledgement = deferred<Error | undefined>();
   readonly acknowledgementStarted = deferred<void>();
@@ -354,15 +354,9 @@ class DelayedScreenshotTransport implements Transport {
 
   async close(): Promise<void> {}
 
-  async listDevices(): Promise<Device[]> {
-    return [{ id: "screenshot-device", os: "Android" }];
+  async listAvailableTargets() {
+    return [{ deviceId: "screenshot-device", port: 8901 }];
   }
-
-  async listAvailableApps(): Promise<App[]> {
-    return [];
-  }
-
-  async openApp(): Promise<void> {}
 
   async connect<TInput, TOutput>({ signal }: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {
     signal?.throwIfAborted();

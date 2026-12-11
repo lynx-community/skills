@@ -125,13 +125,9 @@ describe('runRecordingStart', () => {
     const connector = new Connector([{
       id: 'rec',
       async close() {},
-      async listDevices() {
-        return [{ id: 'dev', os: 'Android' as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: 'dev', port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect() {
         connectCount += 1;
         let enqueue!: (value: unknown) => void;

@@ -4,7 +4,7 @@
 
 import type {
   Connection,
-  Transport,
+  TargetTransport,
 } from '@lynx-js/devtool-connector/transport';
 import { Command } from 'commander';
 import fs from 'node:fs/promises';
@@ -27,7 +27,7 @@ type CustomizedCDPRequest = {
   };
 };
 
-class FakeHeapSnapshotTransport implements Transport {
+class FakeHeapSnapshotTransport implements TargetTransport {
   readonly id = 'fake-heap-snapshot';
   readonly #chunks: readonly string[];
   readonly #failureAfterChunks: Error | undefined;
@@ -46,15 +46,9 @@ class FakeHeapSnapshotTransport implements Transport {
 
   async close(): Promise<void> {}
 
-  async listDevices() {
-    return [{ id: 'device', os: 'Android' as const }];
+  async listAvailableTargets() {
+    return [{ deviceId: 'device', port: 8901 }];
   }
-
-  async listAvailableApps() {
-    return [];
-  }
-
-  async openApp() {}
 
   async connect<TInput = unknown, TOutput = unknown>(): Promise<
     Connection<TOutput, TInput>
