@@ -119,9 +119,6 @@ importers:
       commander:
         specifier: ^14.0.3
         version: 14.0.3
-      core-js:
-        specifier: ^3.51.0
-        version: 3.51.0
       obug:
         specifier: ^3.0.0
         version: 3.0.0
@@ -320,9 +317,6 @@ importers:
       '@yume-chan/adb-server-node-tcp':
         specifier: catalog:adb
         version: 3.0.0-beta.5
-      core-js:
-        specifier: ^3.51.0
-        version: 3.51.0
       rsbuild-plugin-publint:
         specifier: ^1.0.0
         version: 1.0.0(@rsbuild/core@2.3.9(core-js@3.51.0))
@@ -4084,7 +4078,8 @@ snapshots:
     dependencies:
       toggle-selection: 1.0.6
 
-  core-js@3.51.0: {}
+  core-js@3.51.0:
+    optional: true
 
   cors@2.8.6:
     dependencies:
