@@ -49,7 +49,7 @@ export function setupServer(
 
 function createDefaultTransports(): Transport[] {
   return [
-    ...HDTTransport.createTransports(),
+    new HDTTransport(),
     new DaemonTransport(),
     new iOSTransport(),
     new AndroidTransport({ host: '127.0.0.1', port: 5037 }),

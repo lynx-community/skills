@@ -80,7 +80,7 @@ export interface CreateProgramOptions {
 
 function createDirectTransports(): Transport[] {
   return [
-    ...HDTTransport.createTransports(),
+    new HDTTransport(),
     new AndroidTransport(),
     new iOSTransport(),
     new DesktopTransport(),

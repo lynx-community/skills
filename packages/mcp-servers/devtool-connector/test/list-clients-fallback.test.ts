@@ -293,7 +293,7 @@ describe("Connector listClients fallback", () => {
     const clients = await connector.listClients();
 
     t.assert.deepStrictEqual(clients, []);
-    t.assert.deepStrictEqual(clients.transports, ["HDT-19783"]);
+    t.assert.deepStrictEqual(clients.transports, ["hdt"]);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
     t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });

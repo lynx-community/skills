@@ -30,7 +30,7 @@ const daemon = new DevtoolDaemon(
     new AndroidTransport(),
     new iOSTransport(),
     new DesktopTransport(),
-    ...HDTTransport.createTransports(),
+    new HDTTransport(),
     new LynxSimulatorTransport(),
   ],
   {
