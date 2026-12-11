@@ -132,8 +132,9 @@ test('concurrent cache population publishes complete files and cleans temporary 
     Array.from({ length: 8 }, () => resolveTasmModule(f.runtime)),
   );
   assert.equal(new Set(results.map(result => result.file)).size, 1);
+  const dirEntries = await fs.readdir(path.dirname(results[0]!.file));
   assert.deepEqual(
-    (await fs.readdir(path.dirname(results[0]!.file))).sort(),
+    dirEntries.sort(),
     [path.basename(results[0]!.file), 'package.tgz'].sort(),
   );
   assert.equal(await fs.readFile(results[0]!.file, 'utf8'), codec);

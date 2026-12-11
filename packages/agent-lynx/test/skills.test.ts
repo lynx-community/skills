@@ -238,9 +238,11 @@ test('default discovery resolves bundled skills under skills/', async t => {
     path.join(packageRoot, 'skills/alpha'),
     path.join(packageRoot, 'skills/beta'),
   ]);
+  const documents = await readSkillDocuments(
+    resolveSkillRootsFromPackageRoot(packageRoot),
+  );
   assert.deepEqual(
-    (await readSkillDocuments(resolveSkillRootsFromPackageRoot(packageRoot)))
-      .map(skill => skill.name),
+    documents.map(skill => skill.name),
     ['alpha', 'beta'],
   );
 });

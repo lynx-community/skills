@@ -58,7 +58,8 @@ function getBundledPackageRoot(): string {
 }
 
 export async function getBundledPackageVersion(): Promise<NumericVersion> {
-  return (await readPackageSource(getBundledPackageRoot())).version;
+  const source = await readPackageSource(getBundledPackageRoot());
+  return source.version;
 }
 
 async function readDefinition(

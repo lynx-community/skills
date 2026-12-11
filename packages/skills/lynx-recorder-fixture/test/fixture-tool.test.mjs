@@ -82,7 +82,8 @@ test('encode and decode preserve fixture data, Unicode and large integers', asyn
   parsed.edited = true;
   await writeFile(decoded, stringifyFixtureJson(parsed, 2));
   await run('encode', decoded, '-o', encoded);
-  const roundtripped = (await run('decode', encoded)).stdout;
+  const decodedOutput = await run('decode', encoded);
+  const roundtripped = decodedOutput.stdout;
   assert.match(roundtripped, /"itemId": 9007199254740993/u);
   assert.match(roundtripped, /NaN,\s+Infinity,\s+-Infinity,\s+-0/u);
 });

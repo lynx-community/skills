@@ -63,5 +63,6 @@ test("public lifecycle reuses its daemon but refuses both ensure and kill for an
   });
   await assert.rejects(other.ensureRunning(port), /Refusing to replace/);
   await assert.rejects(other.kill(port), /Refusing to stop another daemon product/);
-  assert.equal((await fetch(`http://127.0.0.1:${port}${DAEMON_VERSION_PATH}`)).status, 200);
+  const versionResponse = await fetch(`http://127.0.0.1:${port}${DAEMON_VERSION_PATH}`);
+  assert.equal(versionResponse.status, 200);
 });

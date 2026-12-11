@@ -24,6 +24,16 @@ export default defineConfig([
   js.configs.recommended,
   ts.configs.recommended,
   {
+    plugins: ['unicorn'],
+    rules: {
+      'unicorn/no-async-promise-finally': 'error',
+      'unicorn/no-await-expression-member': 'error',
+      'unicorn/no-await-in-promise-methods': 'error',
+      'unicorn/no-single-promise-in-promise-methods': 'error',
+      'unicorn/no-unnecessary-await': 'error',
+    },
+  },
+  {
     // This native-addon example deliberately demonstrates a CommonJS package.
     files: [
       'packages/skills/lynx-simulator/examples/extensions/native-package/index.cjs',

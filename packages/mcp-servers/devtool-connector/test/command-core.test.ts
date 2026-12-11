@@ -545,7 +545,8 @@ describe("ActionCore", () => {
       );
       const core = new ActionCore();
       const target = { clientId: "device:8901", sessionId: 3 };
-      assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+      const snapshotResult = await core.execute("snapshot", target, { connector });
+      assert.equal(snapshotResult.ok, true);
       const result = await core.execute("screenshot", { ...target, fullscreen }, { connector });
       assert.equal(result.ok, true, result.error?.message);
       const cached = core.getSnapshot(target.clientId, target.sessionId);
@@ -569,7 +570,8 @@ describe("ActionCore", () => {
     const sameHost = { ...target, sessionId: 4 };
     const otherHost = { ...target, clientId: "other:8901" };
     for (const params of [target, sameHost, otherHost]) {
-      assert.equal((await core.execute("snapshot", params, { connector })).ok, true);
+      const snapshotResult = await core.execute("snapshot", params, { connector });
+      assert.equal(snapshotResult.ok, true);
     }
 
     const result = await core.execute("screenshot", { ...target, fullscreen: true }, { connector });
@@ -650,14 +652,16 @@ describe("ActionCore", () => {
       ["@e1", "@e2", "@e3"],
     );
 
-    assert.equal((await core.execute("tap", { ...target, ref: "e3" }, context)).ok, true);
-    assert.equal(
-      (await core.execute("long-press", { ...target, ref: "@e3", duration: 0 }, context)).ok,
-      true,
-    );
-    assert.equal((await core.execute("fill", { ...target, ref: "@e1", text: "Alice" }, context)).ok, true);
-    assert.equal((await core.execute("clear", { ...target, ref: "@e1" }, context)).ok, true);
-    assert.equal((await core.execute("scroll", { ...target, ref: "@e2", direction: "down" }, context)).ok, true);
+    const tapResult = await core.execute("tap", { ...target, ref: "e3" }, context);
+    assert.equal(tapResult.ok, true);
+    const longPressResult = await core.execute("long-press", { ...target, ref: "@e3", duration: 0 }, context);
+    assert.equal(longPressResult.ok, true);
+    const fillResult = await core.execute("fill", { ...target, ref: "@e1", text: "Alice" }, context);
+    assert.equal(fillResult.ok, true);
+    const clearResult = await core.execute("clear", { ...target, ref: "@e1" }, context);
+    assert.equal(clearResult.ok, true);
+    const scrollResult = await core.execute("scroll", { ...target, ref: "@e2", direction: "down" }, context);
+    assert.equal(scrollResult.ok, true);
 
     const text = await core.execute("get-text", { ...target, ref: "@e1" }, context);
     assert.equal((text.data as { text: string }).text, "Live value");
@@ -679,7 +683,8 @@ describe("ActionCore", () => {
     const noSnapshot = await core.execute("get-source-info", { ...target, ref: "@e3" }, context);
     assert.equal(noSnapshot.error?.reason, "no-snapshot");
 
-    assert.equal((await core.execute("snapshot", target, context)).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, context);
+    assert.equal(snapshotResult.ok, true);
     calls.length = 0;
     const result = await core.execute("get-source-info", { ...target, ref: "@e3" }, context);
 
@@ -702,8 +707,10 @@ describe("ActionCore", () => {
     const context = { connector: fakeConnector({ calls }) };
     const target = { clientId: "device:8901", sessionId: 3 };
 
-    assert.equal((await core.execute("snapshot", target, context)).ok, true);
-    assert.equal((await core.execute("fill", { ...target, ref: "@e1", text: "agent-lynx" }, context)).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, context);
+    assert.equal(snapshotResult.ok, true);
+    const fillResult = await core.execute("fill", { ...target, ref: "@e1", text: "agent-lynx" }, context);
+    assert.equal(fillResult.ok, true);
 
     const focusIndex = calls.findIndex(call => call.method === "DOM.focus");
     const insertIndex = calls.findIndex(call => call.method === "Input.insertText");
@@ -719,9 +726,12 @@ describe("ActionCore", () => {
     const context = { connector: fakeConnector({ calls, uiValues: { 2: "Existing value" } }) };
     const target = { clientId: "device:8901", sessionId: 3 };
 
-    assert.equal((await core.execute("snapshot", target, context)).ok, true);
-    assert.equal((await core.execute("fill", { ...target, ref: "@e1", text: "Replacement" }, context)).ok, true);
-    assert.equal((await core.execute("clear", { ...target, ref: "@e1" }, context)).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, context);
+    assert.equal(snapshotResult.ok, true);
+    const fillResult = await core.execute("fill", { ...target, ref: "@e1", text: "Replacement" }, context);
+    assert.equal(fillResult.ok, true);
+    const clearResult = await core.execute("clear", { ...target, ref: "@e1" }, context);
+    assert.equal(clearResult.ok, true);
 
     const evaluateCalls = calls.filter(call => call.method === "Runtime.evaluate");
     assert.equal(evaluateCalls.length, 2);
@@ -751,8 +761,10 @@ describe("ActionCore", () => {
     };
     const target = { clientId: "device:8901", sessionId: 3 };
 
-    assert.equal((await core.execute("snapshot", target, context)).ok, true);
-    assert.equal((await core.execute("fill", { ...target, ref: "@e1", text: "agent-lynx" }, context)).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, context);
+    assert.equal(snapshotResult.ok, true);
+    const fillResult = await core.execute("fill", { ...target, ref: "@e1", text: "agent-lynx" }, context);
+    assert.equal(fillResult.ok, true);
 
     const focus = calls.find(call => call.method === "DOM.focus");
     assert.deepEqual(focus?.params, { nodeId: 202 });
@@ -772,7 +784,8 @@ describe("ActionCore", () => {
     };
     const target = { clientId: "device:8901", sessionId: 3 };
 
-    assert.equal((await core.execute("snapshot", target, context)).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, context);
+    assert.equal(snapshotResult.ok, true);
     const result = await core.execute("fill", { ...target, ref: "@e1", text: "agent-lynx" }, context);
 
     assert.equal(result.error?.reason, "stale-ref");
@@ -796,7 +809,8 @@ describe("ActionCore", () => {
     } as unknown as Connector;
     const core = new ActionCore();
     const target = { clientId: "device:8901", sessionId: 3 };
-    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+    const snapshotResult = await core.execute("snapshot", target, { connector });
+    assert.equal(snapshotResult.ok, true);
 
     const tap = await core.execute("tap", { ...target, ref: "@e3" }, { connector });
     assert.equal(tap.ok, false);
@@ -1273,16 +1287,16 @@ describe("ActionCore", () => {
     const coveredCore = new ActionCore();
     const coveredContext = { connector: fakeConnector({ hitNodeId: 999 }) };
     await coveredCore.execute("snapshot", target, coveredContext);
-    assert.equal((await coveredCore.execute("tap", target, coveredContext)).error?.reason, "covered");
+    const coveredTap = await coveredCore.execute("tap", target, coveredContext);
+    assert.equal(coveredTap.error?.reason, "covered");
 
     const disabledCore = new ActionCore();
     const disabledContext = { connector: fakeConnector({ roots: [page({ disabled: true })] }) };
     await disabledCore.execute("snapshot", target, disabledContext);
-    assert.equal((await disabledCore.execute("tap", target, disabledContext)).error?.reason, "disabled");
-    assert.equal(
-      (await disabledCore.execute("fill", { ...target, ref: "@e2", text: "x" }, disabledContext)).error?.reason,
-      "not-editable",
-    );
+    const disabledTap = await disabledCore.execute("tap", target, disabledContext);
+    assert.equal(disabledTap.error?.reason, "disabled");
+    const disabledFill = await disabledCore.execute("fill", { ...target, ref: "@e2", text: "x" }, disabledContext);
+    assert.equal(disabledFill.error?.reason, "not-editable");
   });
 
   test("accepts a descendant hit target at the center of an interactive parent ref", async () => {
@@ -1291,7 +1305,8 @@ describe("ActionCore", () => {
     const target = { clientId: "device:8901", sessionId: 3 };
     await core.execute("snapshot", target, context);
 
-    assert.equal((await core.execute("tap", { ...target, ref: "@e3" }, context)).ok, true);
+    const tapResult = await core.execute("tap", { ...target, ref: "@e3" }, context);
+    assert.equal(tapResult.ok, true);
   });
 
   test("aborting an input action still releases a pressed pointer", async () => {
@@ -1318,7 +1333,8 @@ describe("ActionCore", () => {
     }
     controller.abort(new Error("test abort"));
 
-    assert.equal((await pending).error?.reason, "aborted");
+    const abortedResult = await pending;
+    assert.equal(abortedResult.error?.reason, "aborted");
     const touchTypes = calls
       .filter(call => call.method === "Input.emulateTouchFromMouseEvent")
       .map(call => (call.params as { type?: string }).type);
@@ -1400,10 +1416,12 @@ describe("ActionCore", () => {
       context,
       controller.signal,
     )[Symbol.asyncIterator]();
-    assert.equal((await iterator.next()).value?.action, "wait.progress");
+    const firstStep = await iterator.next();
+    assert.equal(firstStep.value?.action, "wait.progress");
     const pending = iterator.next();
     controller.abort();
-    assert.equal((await pending).done, true);
+    const finalStep = await pending;
+    assert.equal(finalStep.done, true);
   });
 
   test("wait treats timeout as an upper bound even when the polling interval is longer", async () => {
@@ -1546,18 +1564,12 @@ describe("ActionCore", () => {
     const target = { clientId: "device:8901", sessionId: 3 };
     await core.execute("snapshot", target, context);
 
-    assert.equal(
-      (await core.execute("long-press", { ...target, ref: "@e3", duration: null }, context)).error?.reason,
-      "bad-params",
-    );
-    assert.equal(
-      (await core.execute("tap", { ...target, ref: "@e3", snapshotAfter: "yes" }, context)).error?.reason,
-      "bad-params",
-    );
-    assert.equal(
-      (await core.execute("wait", { ...target, text: "Ready", timeout: null }, context)).error?.reason,
-      "bad-params",
-    );
+    const invalidLongPress = await core.execute("long-press", { ...target, ref: "@e3", duration: null }, context);
+    assert.equal(invalidLongPress.error?.reason, "bad-params");
+    const invalidTap = await core.execute("tap", { ...target, ref: "@e3", snapshotAfter: "yes" }, context);
+    assert.equal(invalidTap.error?.reason, "bad-params");
+    const invalidWait = await core.execute("wait", { ...target, text: "Ready", timeout: null }, context);
+    assert.equal(invalidWait.error?.reason, "bad-params");
   });
 
   test("resolves an omitted target to the first client and latest session inside ActionCore", async () => {
@@ -1753,7 +1765,8 @@ describe("ActionCore", () => {
     const core = new ActionCore();
     const target = { clientId: "android:device:8901", sessionId: 3 };
 
-    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+    const firstSnapshot = await core.execute("snapshot", target, { connector });
+    assert.equal(firstSnapshot.ok, true);
     assert.equal(connectCount, 1);
 
     const waitResult = await core.execute(
@@ -1764,7 +1777,8 @@ describe("ActionCore", () => {
     assert.equal(waitResult.ok, true, waitResult.error?.message);
     assert.equal(connectCount, 2, "multiple wait polls should reuse one openCDPSession");
 
-    assert.equal((await core.execute("snapshot", target, { connector })).ok, true);
+    const secondSnapshot = await core.execute("snapshot", target, { connector });
+    assert.equal(secondSnapshot.ok, true);
     assert.equal(connectCount, 3);
 
     const fillResult = await core.execute(

@@ -398,7 +398,10 @@ test("HDTTransport isolates the selected sender and follows ClientList updates",
       );
     try {
       // Discovery messages remain visible on a numeric connection.
-      if (typeof port === "number") assert.deepEqual((await reader.read()).value, clientList());
+      if (typeof port === "number") {
+        const discoveryChunk = await reader.read();
+        assert.deepEqual(discoveryChunk.value, clientList());
+      }
       const expected = typeof port === "string" ? normalizedReplies() : scopedReplies();
       assert.deepEqual(await readReplies(expected), expected);
       if (typeof port === "number") continue;
@@ -407,13 +410,15 @@ test("HDTTransport isolates the selected sender and follows ClientList updates",
       selectedSender = 11;
       otherSender = 9;
       broadcast(clientList());
-      assert.deepEqual((await reader.read()).value, clientList());
+      const reboundChunk = await reader.read();
+      assert.deepEqual(reboundChunk.value, clientList());
       assert.deepEqual(await readReplies(normalizedReplies()), normalizedReplies());
       assert.deepEqual(customizedTargets.at(-1), { to: 11, clientId: 11 });
 
       for (const data of [[], [{ id: "invalid", info: { debugRouterId: "selected-router" } }]]) {
         broadcast({ event: "ClientList", data });
-        assert.deepEqual((await reader.read()).value, { event: "ClientList", data });
+        const clientListChunk = await reader.read();
+        assert.deepEqual(clientListChunk.value, { event: "ClientList", data });
         const legacyReplies = replies().filter(reply => reply.data.sender === -1 || reply.data.sender === 0xffffffff);
         assert.deepEqual(
           await readReplies(legacyReplies),
@@ -974,7 +979,8 @@ test("HDTTransport recovers connect and write routing across a 3.1s USB reconnec
   try {
     activeNumericId = undefined;
     broadcast({ event: "ClientList", data: [] });
-    assert.deepEqual((await reader.read()).value, { event: "ClientList", data: [] });
+    const emptyListChunk = await reader.read();
+    assert.deepEqual(emptyListChunk.value, { event: "ClientList", data: [] });
 
     const reconnectTimer2 = setTimeout(() => {
       activeNumericId = 12;
@@ -986,11 +992,13 @@ test("HDTTransport recovers connect and write routing across a 3.1s USB reconnec
     t.after(() => clearTimeout(reconnectTimer2));
 
     await writer.write({ event: "Customized", data: { type: "ListSession", data: {} } });
-    assert.deepEqual((await reader.read()).value, {
+    const reconnectedListChunk = await reader.read();
+    assert.deepEqual(reconnectedListChunk.value, {
       event: "ClientList",
       data: [{ id: 12, info: { App: "TestApp", debugRouterId: "router-uuid" } }],
     });
-    assert.deepEqual((await reader.read()).value, {
+    const sessionListChunk = await reader.read();
+    assert.deepEqual(sessionListChunk.value, {
       event: "Customized",
       data: { type: "SessionList", sender: "router-uuid", data: [{ session_id: 1 }] },
     });

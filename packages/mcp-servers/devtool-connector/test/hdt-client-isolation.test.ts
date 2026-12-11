@@ -255,7 +255,8 @@ for (const viaDaemon of [false, true]) {
 
     const capture = captureScreenshotFrame(harness.connector, harness.clientId, SESSION_ID, { timeoutMs: 1_000 });
     await within(startRequest, "Page.startScreencast");
-    assert.equal((await within(capture, "the target screenshot and its acknowledgement")).data, "target-frame");
+    const capturedFrame = await within(capture, "the target screenshot and its acknowledgement");
+    assert.equal(capturedFrame.data, "target-frame");
   });
 
   test(`${viaDaemon ? "daemon" : "direct"}: numeric HDT target ignores a sibling CDP response with the same request id`, async t => {

@@ -200,7 +200,8 @@ async function readEnvironment(source, context) {
     context = { ...context, source: url.href };
     if (/\.(mjs|js)$/i.test(url.pathname)) {
       if (url.protocol !== "file:") throw new Error("JavaScript page environments must be local files.");
-      definition = (await import(url.href)).default;
+      const importedModule = await import(url.href);
+      definition = importedModule.default;
       if (typeof definition !== "function") throw new Error("Page environment must default-export a factory.");
     } else if (url.protocol === "file:") definition = JSON.parse(await readFile(url, "utf8"));
     else if (url.protocol === "http:" || url.protocol === "https:") {

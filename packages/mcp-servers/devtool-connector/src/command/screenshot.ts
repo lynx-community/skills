@@ -219,5 +219,6 @@ export async function captureScreenshot(
   sessionId: number,
   options: CaptureScreenshotOptions = {},
 ): Promise<string> {
-  return (await captureScreenshotFrame(connector, clientId, sessionId, options)).data;
+  const frame = await captureScreenshotFrame(connector, clientId, sessionId, options);
+  return frame.data;
 }

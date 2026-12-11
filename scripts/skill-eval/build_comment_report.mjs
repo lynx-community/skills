@@ -52,21 +52,18 @@ async function main() {
   }
 
   const onlineReports = await readOnlineReports(taskReportDir);
+  const readOptionalNote = async (filePath) => {
+    if (!filePath || !existsSync(filePath)) return undefined;
+    const content = await readFile(filePath, 'utf8');
+    return content.trim();
+  };
 
   const report = {
     reports: [definitionReport, ...onlineReports],
-    task_error: taskErrorFile && existsSync(taskErrorFile)
-      ? (await readFile(taskErrorFile, 'utf8')).trim()
-      : undefined,
-    task_skip: taskSkipFile && existsSync(taskSkipFile)
-      ? (await readFile(taskSkipFile, 'utf8')).trim()
-      : undefined,
-    trigger_error: triggerErrorFile && existsSync(triggerErrorFile)
-      ? (await readFile(triggerErrorFile, 'utf8')).trim()
-      : undefined,
-    trigger_skip: triggerSkipFile && existsSync(triggerSkipFile)
-      ? (await readFile(triggerSkipFile, 'utf8')).trim()
-      : undefined,
+    task_error: await readOptionalNote(taskErrorFile),
+    task_skip: await readOptionalNote(taskSkipFile),
+    trigger_error: await readOptionalNote(triggerErrorFile),
+    trigger_skip: await readOptionalNote(triggerSkipFile),
   };
   await mkdir(dirname(outputPath), { recursive: true });
   await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`);

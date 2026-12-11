@@ -145,9 +145,11 @@ async function runSimulatorEntry(
     const deadline = Date.now() + 10_000;
     while (child.exitCode === null && Date.now() < deadline) {
       if (existsSync(readyPath)) {
-        const lines = existsSync(logPath)
-          ? (await readFile(logPath, "utf8")).trim().split("\n").filter(Boolean)
-          : [];
+        let lines: string[] = [];
+        if (existsSync(logPath)) {
+          const logText = await readFile(logPath, "utf8");
+          lines = logText.trim().split("\n").filter(Boolean);
+        }
         if (lines.length >= urls.length) break;
       }
       await delay(25);
@@ -156,13 +158,15 @@ async function runSimulatorEntry(
     child.stdin.end();
     const exitCode = await exited;
 
-    const opened = existsSync(logPath)
-      ? (await readFile(logPath, "utf8"))
+    let opened: Array<Record<string, unknown>> = [];
+    if (existsSync(logPath)) {
+      const logText = await readFile(logPath, "utf8");
+      opened = logText
         .trim()
         .split("\n")
         .filter(Boolean)
-        .map(line => JSON.parse(line) as Record<string, unknown>)
-      : [];
+        .map(line => JSON.parse(line) as Record<string, unknown>);
+    }
     return { opened, stderr, exitCode };
   } finally {
     await rm(root, { recursive: true, force: true });

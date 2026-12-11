@@ -123,7 +123,8 @@ async function resolveEvalIds(suite, args) {
     return [];
   }
 
-  const evals = (await readJson(join(suite.evalPath, 'evals.json'))).evals;
+  const evalManifest = await readJson(join(suite.evalPath, 'evals.json'));
+  const evals = evalManifest.evals;
   if (!Array.isArray(evals)) return [];
   return evals
     .map((evalItem) => evalItem.id)
