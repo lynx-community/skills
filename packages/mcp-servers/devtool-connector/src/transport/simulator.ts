@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -243,8 +243,8 @@ export class LynxSimulatorTransport implements ClientTransport {
     const cache = path.join(
       os.homedir(),
       ".cache/agent-lynx/simulator",
-      createHash("sha256").update(JSON.stringify({ registry, core, host, name: lynxtron.name, jsb, nativeExtensions }))
-        .digest("hex").slice(0, 24),
+      hash("sha256", JSON.stringify({ registry, core, host, name: lynxtron.name, jsb, nativeExtensions }), "hex")
+        .slice(0, 24),
     );
     const packages = [
       ...jsb.map((spec, i) => `agent-lynx-jsb-${i}@npm:${spec}`),

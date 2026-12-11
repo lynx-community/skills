@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { addAbortListener } from "node:events";
 import type { ReadableStream, ReadableStreamReadResult, WritableStream } from "node:stream/web";
 
 interface StreamLock {
@@ -51,7 +52,7 @@ export async function readOnce<T>(
     cancelPromise ??= startCleanup(() => reader.cancel(signal?.reason));
   };
 
-  signal?.addEventListener("abort", abortHandler, { once: true });
+  using _abort = signal ? addAbortListener(signal, abortHandler) : undefined;
   if (signal?.aborted) abortHandler();
 
   let hasPrimaryError = false;
@@ -61,7 +62,6 @@ export async function readOnce<T>(
     hasPrimaryError = true;
     throw error;
   } finally {
-    signal?.removeEventListener("abort", abortHandler);
     await releaseAfterCleanup(reader, cancelPromise, hasPrimaryError);
   }
 }
@@ -78,7 +78,7 @@ export async function writeOnce<T>(
     abortPromise ??= startCleanup(() => writer.abort(signal?.reason));
   };
 
-  signal?.addEventListener("abort", abortHandler, { once: true });
+  using _abort = signal ? addAbortListener(signal, abortHandler) : undefined;
   if (signal?.aborted) abortHandler();
 
   let hasPrimaryError = false;
@@ -88,7 +88,6 @@ export async function writeOnce<T>(
     hasPrimaryError = true;
     throw error;
   } finally {
-    signal?.removeEventListener("abort", abortHandler);
     await releaseAfterCleanup(writer, abortPromise, hasPrimaryError);
   }
 }
@@ -104,7 +103,7 @@ export async function* readMessages<T>(
     cancelPromise ??= startCleanup(() => reader.cancel(signal.reason));
   };
 
-  signal.addEventListener("abort", abortHandler, { once: true });
+  using _abort = addAbortListener(signal, abortHandler);
   if (signal.aborted) abortHandler();
 
   let hasPrimaryError = false;
@@ -118,7 +117,6 @@ export async function* readMessages<T>(
     hasPrimaryError = true;
     throw error;
   } finally {
-    signal.removeEventListener("abort", abortHandler);
     await releaseAfterCleanup(reader, cancelPromise, hasPrimaryError);
   }
 }
