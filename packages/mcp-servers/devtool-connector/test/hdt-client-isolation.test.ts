@@ -126,7 +126,7 @@ async function createHdtClientHarness(
     });
   });
 
-  const deviceId = `HDT-${address.port}`;
+  const deviceId = String(address.port);
   const hdt = new HDTTransport(address.port);
   let connector: Connector;
   if (viaDaemon) {
@@ -139,7 +139,7 @@ async function createHdtClientHarness(
   }
 
   return {
-    clientId: ClientId.serialize(deviceId, deviceId, target),
+    clientId: ClientId.serialize(hdt.id, deviceId, target),
     connector,
     broadcast(message) {
       const serialized = JSON.stringify(message);
