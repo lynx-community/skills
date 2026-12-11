@@ -52,7 +52,7 @@ for every unknown call or use a broad `/request|open|get/` name matcher.
 
 ## Resource mocks
 
-Default Lynxtron `0.0.32` supplies the requesting window ID. A local JavaScript
+Default Lynxtron `0.0.33` supplies the requesting window ID. A local JavaScript
 environment can replace resource bytes per page.
 
 ```js

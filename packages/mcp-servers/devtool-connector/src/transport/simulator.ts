@@ -86,7 +86,7 @@ export class LynxSimulatorTransport extends DesktopTransport {
   constructor(config: LynxSimulatorConfig = {
     registry: "https://registry.npmjs.org",
     core: { name: "@lynx-js/lynx-simulator-core", version: "0.0.10" },
-    lynxtron: { name: "@lynx-js/lynxtron", version: "0.0.32" },
+    lynxtron: { name: "@lynx-js/lynxtron", version: "0.0.33" },
   }) {
     super(false);
     this.#config = config;
