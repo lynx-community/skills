@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { createHash, randomUUID } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,9 +47,7 @@ export function validateTasmVersion(version: string): string {
 }
 
 function verifyIntegrity(archive: Buffer, integrity: string): void {
-  const actual = `sha512-${
-    createHash('sha512').update(archive).digest('base64')
-  }`;
+  const actual = `sha512-${hash('sha512', archive, 'base64')}`;
   if (actual !== integrity) {
     throw new Error('TASM package SHA-512 integrity mismatch.');
   }
@@ -174,9 +172,11 @@ export async function resolveTasmModule(
         'tasm',
       ),
   );
-  const key = createHash('sha256').update(
+  const key = hash(
+    'sha256',
     `${defaults.registry}/${defaults.name}@${version}`,
-  ).digest('hex');
+    'hex',
+  );
   const directory = path.join(cacheRoot, key);
   let pkg = defaults;
   if (version !== defaults.version) {
@@ -224,7 +224,7 @@ export async function resolveTasmModule(
     await atomicWrite(archivePath, archive);
   }
   const codec = unpackCodec(archive, pkg);
-  const digest = createHash('sha256').update(codec).digest('hex');
+  const digest = hash('sha256', codec, 'hex');
   const file = path.join(directory, `${digest}.cjs`);
   const existing = await readIfPresent(file);
   if (!existing?.equals(codec)) await atomicWrite(file, codec);
