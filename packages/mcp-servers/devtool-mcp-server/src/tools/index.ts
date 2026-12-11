@@ -15,7 +15,6 @@ import { ListScripts } from './Debugger/ListScripts.ts';
 import type { ToolDefinition } from './defineTool.ts';
 import { ClosePage } from './Device/ClosePage.ts';
 import { ListClients } from './Device/ListClients.ts';
-import { ListDevices } from './Device/ListDevices.ts';
 import { ListSessions } from './Device/ListSessions.ts';
 import { OpenPage } from './Device/OpenPage.ts';
 import { DescribeNode } from './DOM/DescribeNode.ts';
@@ -71,7 +70,6 @@ export const coreTools: readonly ToolDefinition[] = [
   // Device
   ClosePage,
   ListClients,
-  ListDevices,
   ListSessions,
   OpenPage,
 
@@ -142,7 +140,6 @@ export { GetScriptSource } from './Debugger/GetScriptSource.ts';
 export { ListScripts } from './Debugger/ListScripts.ts';
 export { ClosePage } from './Device/ClosePage.ts';
 export { ListClients } from './Device/ListClients.ts';
-export { ListDevices } from './Device/ListDevices.ts';
 export { ListSessions } from './Device/ListSessions.ts';
 export { OpenPage } from './Device/OpenPage.ts';
 export { DescribeNode } from './DOM/DescribeNode.ts';

@@ -1,29 +1,33 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { type Adb, type AdbServerClient, AdbSync, escapeArg, LinuxFileType } from "@yume-chan/adb";
+import { type Adb, type AdbServerClient, AdbSync, LinuxFileType } from "@yume-chan/adb";
 import { AdbServerNodeJsClient, type AdbServerNodeJsTcpConnector } from "@yume-chan/adb-server-node-tcp";
 import { ReadableStream } from "@yume-chan/stream-extra";
 import type { SocketConnectOpts } from "node:net";
 import { createDebug } from "obug";
 export type * from "./adb-shell-types.ts";
+import { withAbortSignal } from "../with-abort-signal.ts";
 import { ANDROID_APP_ICON_HELPER_JAR } from "./android-app-icon-helper.ts";
 import { connectWithPeertalk } from "./base.ts";
 import {
-  type App,
   type Connection,
-  type Device,
-  type OpenAppOptions,
+  DEFAULT_AVAILABLE_PORTS,
+  type ListAvailableTargetsOptions,
   Platform,
   requireNumericPort,
-  type Transport,
+  type TargetTransport,
   type TransportConnectOptions,
+  type TransportTarget,
 } from "./transport.ts";
 
 const debug = createDebug("devtool-mcp-server:connector:android");
 const APP_ICON_HELPER_REMOTE_PATH = "/data/local/tmp/lynx-connector-app-icon-v1.jar";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
 const SOCKET_GRACEFUL_CLOSE_TIMEOUT_MS = 100;
+const PROC_NET_DISCOVERY_TIMEOUT_MS = 3_000;
+const PROC_NET_HEADER_RE = /^\s*sl\s+local_address\b/m;
+const PROC_NET_ROW_RE = /^\s*\d+:\s+[0-9a-f]+:([0-9a-f]{1,4})\s+[0-9a-f]+:[0-9a-f]{1,4}\s+(0a|01)\b/i;
 
 function spawnWaitText(adb: Adb, command: string | readonly string[]): Promise<string> {
   return adb.subprocess.noneProtocol.spawn(command).wait().toString();
@@ -34,7 +38,42 @@ export interface AppIcon {
   readonly mimeType: "image/png";
 }
 
-export class AndroidTransport implements Transport {
+export class AndroidTransport implements TargetTransport {
+  static readonly PROC_NET_COMMAND: string = "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null";
+
+  /**
+   * Parses candidate TCP ports that are currently listening (`st === "0A"`) and
+   * not already occupied by an established connection (`st === "01"`). Returns
+   * `undefined` when `/proc/net/tcp*` output is unreadable so callers can fall
+   * back to probing all candidate ports.
+   */
+  static parseAvailablePortsFromProcNet(
+    output: string,
+    candidatePorts: readonly number[] = DEFAULT_AVAILABLE_PORTS,
+  ): number[] | undefined {
+    if (!PROC_NET_HEADER_RE.test(output)) {
+      return undefined;
+    }
+
+    const candidateSet = new Set(candidatePorts);
+    const listening = new Set<number>();
+    const occupied = new Set<number>();
+
+    for (const line of output.split(/\r?\n/)) {
+      const match = PROC_NET_ROW_RE.exec(line);
+      if (!match) continue;
+      const port = Number.parseInt(match[1]!, 16);
+      if (!candidateSet.has(port)) continue;
+      if (match[2]?.toUpperCase() === "0A") {
+        listening.add(port);
+      } else {
+        occupied.add(port);
+      }
+    }
+
+    return Array.from(candidateSet).filter(port => listening.has(port) && !occupied.has(port));
+  }
+
   readonly id: string;
   protected readonly client: AdbServerClient;
   readonly #appIconHelperDeployments = new Map<string, Promise<void>>();
@@ -142,29 +181,67 @@ export class AndroidTransport implements Transport {
     };
   }
 
-  async listDevices(): Promise<Device[]> {
-    const devices = await this.client.getDevices();
-    debug("listDevices: devices %o", devices);
-    return devices.map(({ serial }) => ({ os: "Android", id: serial }));
+  async listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]> {
+    options?.signal?.throwIfAborted();
+    const deviceIds = (await this.client.getDevices()).map(({ serial }) => serial);
+    options?.signal?.throwIfAborted();
+    if (deviceIds.length === 0) {
+      return [];
+    }
+
+    const targetsByDevice = await Promise.all(
+      deviceIds.map(async (deviceId): Promise<readonly TransportTarget[]> => {
+        const ports = await this.#listAvailablePortsForDevice(deviceId, options?.signal);
+        return ports.map(port => ({ deviceId, port }));
+      }),
+    );
+    return targetsByDevice.flat();
   }
 
-  protected getKnownApp(_packageName: string): { name?: string; activityName?: string } | undefined {
-    void _packageName;
-    return undefined;
-  }
+  async #listAvailablePortsForDevice(deviceId: string, signal?: AbortSignal): Promise<readonly number[]> {
+    signal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(PROC_NET_DISCOVERY_TIMEOUT_MS);
+    const probeSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const adbPromise = this.client.createAdb({ serial: deviceId });
+    let adb: Adb;
+    try {
+      adb = await withAbortSignal(adbPromise, probeSignal);
+    } catch (error) {
+      void adbPromise.then(lateAdb => lateAdb.close()).catch(() => {});
+      signal?.throwIfAborted();
+      debug(
+        "listAvailableTargets: failed to open ADB session for %s, falling back to full probe: %O",
+        deviceId,
+        error,
+      );
+      return DEFAULT_AVAILABLE_PORTS;
+    }
 
-  async listAvailableApps(deviceId: string): Promise<App[]> {
-    return this.#withAdb(deviceId, async (adb) => {
-      const output = await spawnWaitText(adb, ["pm", "list", "packages", "-3"]);
-      return output
-        .split("\n")
-        .map(line => line.replace("package:", "").trim())
-        .filter(Boolean)
-        .map(packageName => ({
-          packageName,
-          name: this.getKnownApp(packageName)?.name ?? packageName,
-        }));
-    });
+    const onAbort = () => {
+      void adb.close().catch(() => {});
+    };
+    probeSignal.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const output = await withAbortSignal(
+        spawnWaitText(adb, AndroidTransport.PROC_NET_COMMAND),
+        probeSignal,
+      );
+      const ports = AndroidTransport.parseAvailablePortsFromProcNet(output, DEFAULT_AVAILABLE_PORTS);
+      if (ports === undefined) {
+        debug("listAvailableTargets: proc/net output unreadable for %s, falling back to full probe", deviceId);
+        return DEFAULT_AVAILABLE_PORTS;
+      }
+      debug("listAvailableTargets: deviceId=%s available=%o", deviceId, ports);
+      return ports;
+    } catch (error) {
+      signal?.throwIfAborted();
+      debug("listAvailableTargets: proc/net probe failed for %s, falling back to full probe: %O", deviceId, error);
+      return DEFAULT_AVAILABLE_PORTS;
+    } finally {
+      probeSignal.removeEventListener("abort", onAbort);
+      await adb.close().catch(() => {});
+    }
   }
 
   async getAppIcon(deviceId: string, packageName: string): Promise<AppIcon> {
@@ -216,87 +293,6 @@ export class AndroidTransport implements Transport {
         throw new Error(`Device returned an invalid App icon for package ${packageName}`);
       }
       return { data, mimeType: "image/png" };
-    });
-  }
-
-  async openApp(
-    deviceId: string,
-    packageName: string,
-    { withDataCleared, schema, restart = true }: OpenAppOptions<string> = {},
-  ): Promise<void> {
-    await this.#withAdb(deviceId, async (adb) => {
-      const pmOutput = await spawnWaitText(adb, ["pm", "list", "packages", packageName]);
-      if (!pmOutput.split("\n").some(line => line.trim() === `package:${packageName}`)) {
-        throw new Error(`package ${packageName} not found`);
-      }
-
-      if (withDataCleared) {
-        await spawnWaitText(adb, ["pm", "clear", packageName]);
-      }
-
-      let command: string[];
-      if (schema) {
-        command = [
-          "am",
-          "start",
-          "-W",
-          ...(restart ? ["-S"] : []),
-          "-a",
-          "android.intent.action.VIEW",
-          "-d",
-          escapeArg(schema),
-          "-p",
-          packageName,
-        ];
-      } else {
-        const knownActivity = this.getKnownApp(packageName)?.activityName;
-        let componentName = knownActivity ? `${packageName}/${knownActivity}` : undefined;
-        if (!componentName) {
-          const queryOutput = await spawnWaitText(adb, [
-            "cmd",
-            "package",
-            "query-activities",
-            "--components",
-            "-a",
-            "android.intent.action.MAIN",
-            "-c",
-            "android.intent.category.LAUNCHER",
-            "-p",
-            packageName,
-          ]);
-          [componentName] = queryOutput
-            .split("\n")
-            .map(line => line.trim())
-            .filter(line => !/\s/u.test(line) && /^[^/]+\/[^/]+$/u.test(line));
-        }
-        if (!componentName) {
-          throw new Error(`No launchable activity found for package ${packageName}.`);
-        }
-        command = [
-          "am",
-          "start",
-          "-W",
-          ...(restart ? ["-S"] : []),
-          "-a",
-          "android.intent.action.MAIN",
-          "-c",
-          "android.intent.category.LAUNCHER",
-          "-n",
-          componentName,
-        ];
-      }
-
-      const output = await spawnWaitText(adb, command);
-      if (
-        output.includes("Error:")
-        || output.includes("Security exception:")
-        || output.includes("Permission Denial:")
-        || output.includes("unable to resolve Intent")
-        || /\b[A-Za-z0-9_$.]*Exception:/u.test(output)
-        || /Error type \d+/u.test(output)
-      ) {
-        throw new Error(`Failed to open app ${packageName}: ${output.trim()}`);
-      }
     });
   }
 }

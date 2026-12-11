@@ -45,13 +45,9 @@ function createFakeCdpTransport(options: {
   const transport: Transport = {
     id: "android",
     async close() {},
-    async listDevices() {
-      return [{ id: "device-1", os: "Android" as const }];
+    async listAvailableTargets() {
+      return [{ deviceId: "device-1", port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect() {
       connectCount += 1;
       const readable = new ReadableStream<unknown>({
@@ -325,13 +321,9 @@ describe("Connector.openCDPSession", () => {
     const transport: Transport = {
       id: "android",
       async close() {},
-      async listDevices() {
-        return [{ id: "device-1", os: "Android" as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: "device-1", port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect() {
         return {
           readable: new ReadableStream<unknown>({}),

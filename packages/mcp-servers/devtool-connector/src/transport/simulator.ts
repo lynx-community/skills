@@ -14,8 +14,14 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { ClientId } from "../client-id.ts";
 import type { Connector } from "../index.ts";
-import { DesktopTransport } from "./desktop.ts";
-import { type Client, type Connection, type Device, Platform, type TransportConnectOptions } from "./transport.ts";
+import { connectLocalhostPeertalk } from "./desktop.ts";
+import {
+  type Client,
+  type ClientTransport,
+  type Connection,
+  Platform,
+  type TransportConnectOptions,
+} from "./transport.ts";
 
 const ASSETS = path.join(
   path.dirname(createRequire(import.meta.url).resolve("@lynx-js/devtool-connector/package.json")),
@@ -73,8 +79,8 @@ function duration(ms: number): number {
   return ms;
 }
 
-export class LynxSimulatorTransport extends DesktopTransport {
-  override readonly id: Platform = Platform.Simulator;
+export class LynxSimulatorTransport implements ClientTransport {
+  readonly id: Platform = Platform.Simulator;
   readonly persistent = true;
   #runs = new Map<string, LynxSimulatorRun>();
   #prepared = new Map<string, Promise<void>>();
@@ -88,11 +94,7 @@ export class LynxSimulatorTransport extends DesktopTransport {
     core: { name: "@lynx-js/lynx-simulator-core", version: "0.0.10" },
     lynxtron: { name: "@lynx-js/lynxtron", version: "0.0.33" },
   }) {
-    super(false);
     this.#config = config;
-  }
-  override async listDevices(): Promise<Device[]> {
-    return [{ id: "localhost", os: "Desktop" }];
   }
   async listClients(): Promise<Client[]> {
     return this.list().filter(info => info.status === "running").map(info => ({
@@ -168,12 +170,12 @@ export class LynxSimulatorTransport extends DesktopTransport {
     await this.#stop(this.#get(clientId));
     return this.get(clientId);
   }
-  override connect<TInput = unknown, TOutput = unknown>(
+  connect<TInput = unknown, TOutput = unknown>(
     options: TransportConnectOptions,
   ): Promise<Connection<TOutput, TInput>> {
     const run = this.#runs.get(ClientId.serialize(this.id, "localhost", Number(options.port)));
     if (!run || run.info.endedAt) throw new Error("Lynx Simulator is not running.");
-    return super.connect({ ...options, deviceId: "localhost" });
+    return connectLocalhostPeertalk<TInput, TOutput>({ ...options, deviceId: "localhost" }, false);
   }
   async #prepare(
     cache: string,
@@ -394,7 +396,7 @@ export class LynxSimulatorTransport extends DesktopTransport {
       await run.finished.finally(() => clearTimeout(timer));
     })());
   }
-  override async close(): Promise<void> {
+  async close(): Promise<void> {
     this.#lifetime.abort();
     await Promise.all([...this.#runs.values()].map(run => this.#stop(run, "daemon")));
   }

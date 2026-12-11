@@ -19,7 +19,13 @@ import { AndroidTransport } from "../transport/android.ts";
 import { DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
-import { type Device, type Transport, withTransports } from "../transport/transport.ts";
+import {
+  isClientTransport,
+  isTargetTransport,
+  type Transport,
+  type TransportTarget,
+  withTransports,
+} from "../transport/transport.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
 import {
@@ -873,58 +879,6 @@ export class DevtoolDaemon {
           break;
         }
 
-        case "listDevices": {
-          const devices: Device[] = [];
-          const allResults = await Promise.allSettled(
-            this.#transports.map(t => t.listDevices()),
-          );
-          for (const r of allResults) {
-            if (r.status === "fulfilled") devices.push(...r.value);
-          }
-          result = devices;
-          break;
-        }
-
-        case "listAvailableApps": {
-          const p = (params ?? {}) as { deviceId?: string; platform?: string };
-          if (!p.deviceId) throw new Error("deviceId is required");
-          const transport = await this.#findTransportWithDeviceId(p.deviceId, p.platform);
-          result = await transport.listAvailableApps(p.deviceId);
-          break;
-        }
-
-        case "openApp": {
-          const p = (params ?? {}) as {
-            deviceId?: string;
-            packageName?: string;
-            platform?: string;
-            withDataCleared?: boolean;
-            restart?: boolean;
-            schema?: string;
-          };
-          if (!p.deviceId || !p.packageName) throw new Error("deviceId and packageName are required");
-          const abortController = new AbortController();
-          const removeCloseListener = session.onClose(() => {
-            abortController.abort(
-              new Error(`Daemon client ${session.id} disconnected before openApp completed`),
-            );
-          });
-          try {
-            const transport = await this.#findTransportWithDeviceId(p.deviceId, p.platform);
-            abortController.signal.throwIfAborted();
-            await transport.openApp(p.deviceId, p.packageName, {
-              withDataCleared: p.withDataCleared,
-              schema: p.schema,
-              restart: p.restart,
-              signal: abortController.signal,
-            });
-          } finally {
-            removeCloseListener();
-          }
-          result = null;
-          break;
-        }
-
         case "subscribe": {
           const s = (params ?? {}) as { transportId?: string; deviceId?: string; port?: ClientTarget };
           if (!s.transportId || !s.deviceId || s.port === undefined) {
@@ -1049,6 +1003,9 @@ export class DevtoolDaemon {
       if (conn.appInfo && !conn.isDisposed) {
         const id = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
         if (entries.some((e) => e.id === id)) continue;
+        if (!transports.includes(conn.transport.id)) {
+          transports.push(conn.transport.id);
+        }
         entries.push({
           id,
           info: conn.appInfo,
@@ -1057,28 +1014,28 @@ export class DevtoolDaemon {
       }
     }
 
-    // 2. Probe unconnected ports on all discovered devices
-    const allDevices: { transport: Transport; devices: Device[] }[] = [];
+    // 2. Probe available unconnected targets across target transports
+    const allTargets: { transport: Transport; targets: readonly TransportTarget[] }[] = [];
     const transportResults = await Promise.allSettled(
       this.#transports
-        .filter(transport => typeof transport.listClients !== "function")
+        .filter(isTargetTransport)
         .map(async (transport) => ({
           transport,
-          devices: await transport.listDevices(),
+          targets: await transport.listAvailableTargets(),
         })),
     );
     for (const r of transportResults) {
       if (r.status === "fulfilled") {
         lowerAuthorityFulfilled = true;
-        transports.push(r.value.transport.id);
-        allDevices.push(r.value);
+        if (!transports.includes(r.value.transport.id)) {
+          transports.push(r.value.transport.id);
+        }
+        allTargets.push(r.value);
       } else {
         discoveryFailures.push(r.reason);
       }
     }
 
-    const MIN_PORT = 8901;
-    const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
     const existingKeys = new Set(
       this.#deviceConnections.entries()
         .filter(([, connection]) => !connection.isDisposed)
@@ -1086,12 +1043,10 @@ export class DevtoolDaemon {
     );
 
     const probeResults = await Promise.allSettled(
-      allDevices.flatMap(({ transport, devices }) =>
-        devices.flatMap((device) =>
-          PORTS
-            .filter((port) => !existingKeys.has(this.#deviceConnectionKey(transport, device.id, port)))
-            .map((port) => this.#getOrCreateDeviceConnection(transport, device.id, port))
-        )
+      allTargets.flatMap(({ transport, targets }) =>
+        targets
+          .filter((target) => !existingKeys.has(this.#deviceConnectionKey(transport, target.deviceId, target.port)))
+          .map((target) => this.#getOrCreateDeviceConnection(transport, target.deviceId, target.port))
       ),
     );
 
@@ -1336,8 +1291,13 @@ export class DevtoolDaemon {
 
     for (const transport of this.#transports) {
       try {
-        const devices = await transport.listDevices();
-        if (devices.some(({ id }) => id === deviceId)) return transport;
+        if (isTargetTransport(transport)) {
+          const targets = await transport.listAvailableTargets();
+          if (targets.some(target => target.deviceId === deviceId)) return transport;
+        } else if (isClientTransport(transport)) {
+          const clients = await transport.listClients();
+          if (clients.some(client => ClientId.deserialize(client.id)?.deviceId === deviceId)) return transport;
+        }
       } catch {
         // skip
       }

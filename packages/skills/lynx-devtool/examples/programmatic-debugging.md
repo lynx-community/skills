@@ -5,7 +5,7 @@ This example shows a realistic JavaScript workflow using `agent-lynx/connector` 
 It follows the same steps you would take manually:
 
 1. Create a connector with the default transports.
-2. Discover devices, clients, and sessions.
+2. Discover clients and sessions.
 3. Pick a session.
 4. Send CDP and App commands directly.
 
@@ -16,9 +16,6 @@ import {
 } from "agent-lynx/connector";
 
 const connector = createDefaultConnector();
-
-const devices = await connector.listDevices();
-console.log("devices", devices);
 
 const clients = await connector.listClients();
 if (clients.length === 0) {

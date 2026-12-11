@@ -33,7 +33,7 @@ function toNetworkByteOrderPort(port: number): number {
   return ((port >> 8) & 0xFF) | ((port << 8) & 0xFF00);
 }
 
-test("iOSTransport listDevices uses usbmux serial number as device id", async () => {
+test("iOSTransport listAvailableTargets uses usbmux serial number as deviceId", async () => {
   let resolveRequest!: (value: PlistValue) => void;
   let rejectRequest!: (reason?: unknown) => void;
   const request = new Promise<PlistValue>((resolve, reject) => {
@@ -76,16 +76,20 @@ test("iOSTransport listDevices uses usbmux serial number as device id", async ()
     assert.ok(address && typeof address === "object");
 
     const transport = new iOSTransport({ host: "127.0.0.1", port: address.port });
-    const devices = await transport.listDevices();
+    const targets = await transport.listAvailableTargets();
 
     assert.deepStrictEqual(await request, {
       MessageType: "ListDevices",
       ClientVersionString: "usbmux-driver",
       ProgName: "usbmux-driver",
     });
-    assert.deepStrictEqual(devices, [
-      { id: "00008130-0008545E3608001C", os: "iOS" },
-    ]);
+    assert.deepStrictEqual(
+      targets,
+      Array.from({ length: 10 }, (_, i) => ({
+        deviceId: "00008130-0008545E3608001C",
+        port: 8901 + i,
+      })),
+    );
   } finally {
     server.close();
     await once(server, "close");

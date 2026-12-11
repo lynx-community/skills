@@ -28,13 +28,9 @@ async function captureConsole(
   const transport = {
     id: 'android',
     async close() {},
-    async listDevices() {
-      return [{ id: 'device', os: 'Android' as const }];
+    async listAvailableTargets() {
+      return [{ deviceId: 'device', port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect() {
       return {
         readable: new ReadableStream({
@@ -288,13 +284,9 @@ for (const watch of [false, true]) {
       const transport = {
         id: 'android',
         async close() {},
-        async listDevices() {
-          return [{ id: 'device', os: 'Android' as const }];
+        async listAvailableTargets() {
+          return [{ deviceId: 'device', port: 8901 }];
         },
-        async listAvailableApps() {
-          return [];
-        },
-        async openApp() {},
         async connect() {
           return {
             readable: new ReadableStream({

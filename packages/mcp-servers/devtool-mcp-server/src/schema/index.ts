@@ -10,11 +10,6 @@ export const clientId = z
     'Target client ID returned by Device_listClients. Pass it through unchanged.',
   );
 
-export const deviceId = z.string()
-  .describe(
-    'The deviceId. Use the `Device_listDevices` (if available, otherwise use `Device_acquireDevice`) to get ID for a devices.',
-  );
-
 // https://chromedevtools.github.io/devtools-protocol/tot/DOM/#type-NodeId
 export const nodeId = z.number()
   .describe('Identifier of the node. Unique DOM node identifier.');

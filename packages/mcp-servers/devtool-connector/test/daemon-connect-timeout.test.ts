@@ -13,16 +13,13 @@ describe("DaemonTransport connection setup timeout", () => {
   test("listClients returns when a daemon device port connect never settles", async (t) => {
     const pendingConnect = Promise.withResolvers<Connection<unknown, unknown>>();
     const hangingTransport: Transport = {
+      id: "hanging",
       async close() {
         pendingConnect.reject(new Error("transport closed"));
       },
-      async listDevices() {
-        return [{ id: "test-device", os: "Android" as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: "test-device", port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect<TInput, TOutput>(options: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {
         if (options.port === 8901) {
           return await pendingConnect.promise as Connection<TOutput, TInput>;
@@ -59,13 +56,9 @@ describe("DaemonTransport connection setup timeout", () => {
     const transportImpl: Transport = {
       id: "android",
       async close() {},
-      async listDevices() {
-        return [{ id: "test-device", os: "Android" as const }];
+      async listAvailableTargets() {
+        return [{ deviceId: "test-device", port: 8901 }];
       },
-      async listAvailableApps() {
-        return [];
-      },
-      async openApp() {},
       async connect<TInput, TOutput>(options: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {
         if (options.port !== 8901) {
           throw new Error(`Connection refused on port ${options.port}`);

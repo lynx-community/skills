@@ -40,13 +40,9 @@ async function startConsole(options: {
   const transport = {
     id: 'android',
     async close() {},
-    async listDevices() {
-      return [{ id: 'test-device', os: 'Android' as const }];
+    async listAvailableTargets() {
+      return [{ deviceId: 'test-device', port: 8901 }];
     },
-    async listAvailableApps() {
-      return [];
-    },
-    async openApp() {},
     async connect() {
       return {
         readable: new ReadableStream({
