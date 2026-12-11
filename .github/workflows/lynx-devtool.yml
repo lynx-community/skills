@@ -58,9 +58,9 @@ jobs:
       - name: Install Lynxtron
         run: |
           set -euo pipefail
-          LYNXTRON_ROOT="$RUNNER_TEMP/lynxtron-0.0.32"
+          LYNXTRON_ROOT="$RUNNER_TEMP/lynxtron-0.0.33"
           mkdir -p "$LYNXTRON_ROOT"
-          npm install --prefix "$LYNXTRON_ROOT" --no-package-lock --no-save @lynx-js/lynxtron@0.0.32
+          npm install --prefix "$LYNXTRON_ROOT" --no-package-lock --no-save @lynx-js/lynxtron@0.0.33
           echo "LYNXTRON_ROOT=$LYNXTRON_ROOT" >> "$GITHUB_ENV"
 
       - name: Install Lynxtron system dependencies
