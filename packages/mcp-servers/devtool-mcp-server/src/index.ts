@@ -2,7 +2,6 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import 'core-js/modules/es.promise.with-resolvers.js';
 import type { Transport } from '@lynx-js/devtool-connector/transport';
 import {
   AndroidTransport,
