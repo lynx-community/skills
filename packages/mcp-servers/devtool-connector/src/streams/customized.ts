@@ -11,6 +11,9 @@ import {
   type Response,
 } from "../types.ts";
 
+/**
+ * @deprecated Use {@link Connector.openClientSession} instead.
+ */
 export class CustomizedClientIdTransformStream extends TransformStream {
   constructor(clientId: ClientTarget) {
     super({
@@ -35,6 +38,9 @@ export class CustomizedClientIdTransformStream extends TransformStream {
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.openClientSession} instead.
+ */
 export class CustomizedRequestTransformStream<T = unknown> extends TransformStream<T, unknown> {
   constructor(options: {
     type: string;
@@ -60,6 +66,9 @@ export class CustomizedRequestTransformStream<T = unknown> extends TransformStre
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.openClientSession} instead.
+ */
 export class CustomizedResponseTransformStream<
   T extends string,
   Output = T extends keyof CustomizedResponseMessageMap ? CustomizedResponseMessageMap[T] : unknown,
@@ -101,6 +110,8 @@ export class CustomizedResponseTransformStream<
 
 /**
  * Common response parser that handles JSON parsing and error checking in the payload.
+ *
+ * @deprecated Use {@link Connector.openClientSession} instead.
  */
 export class ResponseParserTransformStream<Input, Output> extends TransformStream<Input, Output> {
   constructor(options: {
@@ -126,6 +137,9 @@ export class ResponseParserTransformStream<Input, Output> extends TransformStrea
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.sendAppMessage} or {@link Connector.openClientSession} instead.
+ */
 export class AppResponseTransformStream<Output> extends ResponseParserTransformStream<AppResponseMessage, Output> {
   constructor(method: string) {
     super({
@@ -147,6 +161,9 @@ export class AppResponseTransformStream<Output> extends ResponseParserTransformS
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.setGlobalSwitch}, {@link Connector.getGlobalSwitch}, or {@link Connector.openClientSession} instead.
+ */
 export class GlobalSwitchRequestTransformStream extends CustomizedRequestTransformStream<{
   key: string;
   value?: boolean;

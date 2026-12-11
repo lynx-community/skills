@@ -9,6 +9,9 @@ import {
   ResponseParserTransformStream,
 } from "./customized.ts";
 
+/**
+ * @deprecated Use {@link Connector.openCDPSession} instead.
+ */
 export class CDPRequestTransformStream extends CustomizedRequestTransformStream<
   CDPRequestMessage
 > {
@@ -24,6 +27,9 @@ export class CDPRequestTransformStream extends CustomizedRequestTransformStream<
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.openCDPSession} instead.
+ */
 export class CDPResponseTransformStream<Output = CDPResponseMessage>
   extends CustomizedResponseTransformStream<"CDP", Output>
 {
@@ -79,6 +85,9 @@ export async function decompressCDPResult<Output>(method: string, result: Output
   }
 }
 
+/**
+ * @deprecated Use {@link Connector.openCDPSession} instead.
+ */
 export class CDPOutputTransformStream<Output> extends ResponseParserTransformStream<CDPResponseMessage, Output> {
   constructor() {
     super({

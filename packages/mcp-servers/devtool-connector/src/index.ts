@@ -1256,6 +1256,9 @@ export class Connector {
     };
   }
 
+  /**
+   * @deprecated Use {@link Connector.openClientSession} for client-level Customized messaging and event streams.
+   */
   async sendStream<I, O>(
     clientId: string,
     inputStream: ReadableStream<I>,
@@ -1272,6 +1275,9 @@ export class Connector {
     );
   }
 
+  /**
+   * @deprecated Use {@link Connector.openCDPSession} for session-scoped CDP commands and event streams.
+   */
   async sendCDPStream(
     clientId: string,
     sessionId: number,
