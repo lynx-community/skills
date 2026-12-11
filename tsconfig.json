@@ -30,6 +30,7 @@
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "isolatedDeclarations": true,
+    "erasableSyntaxOnly": true,
     "noUncheckedSideEffectImports": true,
     "moduleDetection": "force",
     "skipLibCheck": true,
