@@ -17,7 +17,7 @@ For Lynx Simulator bundles, page environments, and window dimensions, use the
 `--simulator-window-height <pixels>`, and `--simulator-windowless` for these clients.
 
 - `--simulator-dpr <factor>` sets the device pixel ratio in windowless mode. It accepts a positive finite number.
-- `--simulator-window-background-color <color>` sets the window background behind transparent page areas, for example `'#f5f5f5'`. Default Lynxtron `0.0.32` ignores it in windowless mode; set the page root's `background-color` on `0.0.32` or pass a newer `--lynxtron-version` to `simulator run`.
+- `--simulator-window-background-color <color>` sets the window background behind transparent page areas, for example `'#f5f5f5'`. Default Lynxtron `0.0.33` ignores it in windowless mode; set the page root's `background-color` on `0.0.33` or pass a newer `--lynxtron-version` to `simulator run`.
 
 ## Output
 
