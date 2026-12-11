@@ -19,12 +19,8 @@ const DEBUG_METADATA_FETCH_TIMEOUT_MS = 30_000;
 
 function isHttpUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  try {
-    const { protocol } = new URL(value.trim());
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
+  const url = URL.parse(value.trim());
+  return url?.protocol === 'http:' || url?.protocol === 'https:';
 }
 
 export function findDebugMetadataUrl(value: unknown): string | undefined {
