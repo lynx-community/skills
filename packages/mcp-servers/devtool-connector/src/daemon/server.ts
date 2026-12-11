@@ -1208,9 +1208,16 @@ export class DevtoolDaemon {
       } catch (err) {
         debug("failed to connect to %s: %O", key, err);
         this.#deviceConnections.set(key, conn);
-        void conn.dispose().catch((disposeError: unknown) => {
-          debug("failed to dispose device connection %s after setup failure: %O", key, disposeError);
-        });
+        void conn.dispose().then(
+          () => {
+            if (this.#deviceConnections.get(key) === conn) {
+              this.#deviceConnections.delete(key);
+            }
+          },
+          (disposeError: unknown) => {
+            debug("failed to dispose device connection %s after setup failure: %O", key, disposeError);
+          },
+        );
         throw err;
       } finally {
         clearTimeout(setupTimeout);
