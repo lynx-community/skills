@@ -16,17 +16,14 @@ const ROUTE_CONNECT_RECOVERY_TIMEOUT_MS = 4_000;
 const ROUTE_WRITE_RECOVERY_TIMEOUT_MS = 4_000;
 
 function urlToDeviceId(url: string): string {
-  try {
-    const parsedUrl = new URL(url);
-    if (
-      (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1")
-      && parsedUrl.pathname === "/mdevices/page/android"
-      && parsedUrl.port
-    ) {
-      return `HDT-${parsedUrl.port}`;
-    }
-  } catch {
-    // Fall back to a stable encoded identifier when the input is not a valid URL.
+  const parsedUrl = URL.parse(url);
+  if (
+    parsedUrl
+    && (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1")
+    && parsedUrl.pathname === "/mdevices/page/android"
+    && parsedUrl.port
+  ) {
+    return `HDT-${parsedUrl.port}`;
   }
   return `HDT-${url}`;
 }

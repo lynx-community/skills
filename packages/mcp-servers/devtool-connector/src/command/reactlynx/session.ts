@@ -143,16 +143,10 @@ async function raceRead<T>(
   read: Promise<ReadableStreamReadResult<T>>,
   timeoutMs: number,
 ): Promise<ReadableStreamReadResult<T> | "timeout"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"timeout">(resolve => {
-    timer = setTimeout(resolve, timeoutMs, "timeout");
-    timer.unref();
-  });
-  try {
-    return await Promise.race([read, timeout]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+  const { promise: timeout, resolve } = Promise.withResolvers<"timeout">();
+  using timer = setTimeout(resolve, timeoutMs, "timeout");
+  timer.unref();
+  return await Promise.race([read, timeout]);
 }
 
 async function* readUntilIdle<T>(
