@@ -777,9 +777,11 @@ export class ActionCore {
         this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
       } else if (cached) {
         const { viewport, refs } = await buildSnapshotStructure(ctx.connector, clientId, sessionId, signal);
-        const byNode = new Map(refs.map(ref => [ref.nodeId, ref]));
+        const byNode = new Map(refs.values().map(ref => [ref.nodeId, ref] as const));
         const byBackend = new Map(
-          refs.filter(ref => ref.backendNodeId !== undefined).map(ref => [ref.backendNodeId, ref]),
+          refs.values()
+            .filter(ref => ref.backendNodeId !== undefined)
+            .map(ref => [ref.backendNodeId, ref] as const),
         );
         const updated = cached.refs.flatMap(ref => {
           const live = (ref.backendNodeId === undefined ? undefined : byBackend.get(ref.backendNodeId))

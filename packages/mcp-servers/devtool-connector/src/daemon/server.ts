@@ -255,7 +255,7 @@ export class DevtoolDaemon {
     this.#deviceConnectionCleanupTimers.clear();
 
     const shutdownResults = await Promise.allSettled([
-      ...Array.from(this.#deviceConnections.values(), conn => conn.dispose()),
+      ...this.#deviceConnections.values().map(conn => conn.dispose()),
       ...this.#pendingDeviceConnections.values(),
       ...this.#transports.map(transport => Promise.resolve().then(() => transport.close())),
     ]);
@@ -265,7 +265,7 @@ export class DevtoolDaemon {
       }
     }
     const lateDisposalResults = await Promise.allSettled(
-      Array.from(this.#deviceConnections.values(), conn => conn.dispose()),
+      this.#deviceConnections.values().map(conn => conn.dispose()),
     );
     for (const result of lateDisposalResults) {
       if (result.status === "rejected") {
@@ -965,14 +965,9 @@ export class DevtoolDaemon {
 
     // A failed HDT discovery does not release its physical device connection.
     // Direct probing would disconnect callers still using that connection.
-    let hasActiveHDTConnection = false;
-    for (const conn of this.#deviceConnections.values()) {
-      if (conn.transport instanceof HDTTransport && !conn.isDisposed) {
-        hasActiveHDTConnection = true;
-        break;
-      }
-    }
-    if (hasActiveHDTConnection) {
+    if (
+      this.#deviceConnections.values().some(conn => conn.transport instanceof HDTTransport && !conn.isDisposed)
+    ) {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 

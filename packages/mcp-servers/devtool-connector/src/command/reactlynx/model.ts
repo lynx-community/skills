@@ -122,7 +122,7 @@ export function formatReactLynxTree(
 export function serializeRendererState(state: RendererState): ReactLynxTreeState {
   return {
     roots: [...state.roots],
-    nodes: [...state.tree.values()].map(node => ({ ...node, children: [...node.children] })),
+    nodes: state.tree.values().map(node => ({ ...node, children: [...node.children] })).toArray(),
   };
 }
 
