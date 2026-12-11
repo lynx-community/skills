@@ -11,13 +11,13 @@ Use these debug namespaces when `devtool` cannot discover clients or sessions, o
 
 The connector works like this:
 
-1. Call `listDevices()` on each transport.
-2. For each device, probe ports `8901-8910`.
+1. Call `listAvailableTargets()` on each target transport (for Android, unoccupied listening ports in `8901-8910` via `/proc/net/tcp*`; for Desktop/iOS, `8901-8910`).
+2. Probe each candidate `{ deviceId, port }` target.
 3. Send `Initialize` to each port. A port that responds with `Register` is treated as a client.
 4. Try `SetGlobalSwitch(enable_devtool=true)` on that same client port.
 5. Send later commands such as `list-sessions`, `cdp`, and `app` to that same client port.
 
-`listDevices()` is an internal step in this flow. At the CLI level, the user-visible result is usually just whether `list-clients` returns clients or `[]`.
+`listAvailableTargets()` is an internal step in this flow. At the CLI level, the user-visible result is usually just whether `list-clients` returns clients or `[]`.
 
 In practice:
 
@@ -49,7 +49,7 @@ DEBUG='devtool-mcp-server:connector:desktop' agent-lynx list-clients
 
 - `devtool-mcp-server:connector`: high-level connector flow like `Initialize`, `Register`, `SetGlobalSwitch`, and `close connection`
 - `devtool-mcp-server:connector*`: connector logs plus all transport subdomains
-- `devtool-mcp-server:connector:android`: Android transport details such as `listDevices`, ADB connection attempts, and socket failures
+- `devtool-mcp-server:connector:android`: Android transport details such as `listAvailableTargets`, ADB connection attempts, and socket failures
 - `devtool-mcp-server:connector:ios`: iOS transport details such as device discovery and connection lifecycle
 - `devtool-mcp-server:connector:desktop`: desktop transport details such as localhost probing and `ECONNREFUSED`
 
@@ -57,7 +57,7 @@ DEBUG='devtool-mcp-server:connector:desktop' agent-lynx list-clients
 
 - Without `DEBUG`, `stdout` should just be the JSON result from the command.
 - With `DEBUG='devtool-mcp-server:connector'`, `stderr` should usually show a flow like `Initialize` -> `Register` -> `SetGlobalSwitch` -> `close connection`.
-- With `DEBUG='devtool-mcp-server:connector*'`, you will also see lower-level transport logs such as Android `listDevices`, Android socket failures, desktop localhost probes, or iOS device scans.
+- With `DEBUG='devtool-mcp-server:connector*'`, you will also see lower-level transport logs such as Android `listAvailableTargets`, Android socket failures, desktop localhost probes, or iOS device scans.
 - Because the connector is stateless, repeated reconnects across commands are expected.
 
 ```text
