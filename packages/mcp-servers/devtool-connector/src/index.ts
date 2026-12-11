@@ -19,6 +19,7 @@ import { ClientId, type ClientTarget } from "./client-id.ts";
 import { isDaemonLifecycleError } from "./daemon/manager.ts";
 import { nextRequestId } from "./request-id.ts";
 import { DaemonTransport } from "./transport/daemon.ts";
+import { DEFAULT_DISCOVERY_PORTS, resolveDiscoveryPorts } from "./transport/discovery-ports.ts";
 import { HDTTransport } from "./transport/hdt.ts";
 import {
   type App,
@@ -1951,10 +1952,12 @@ export class Connector<TPlatform extends string = Platform> {
     transport: Transport,
     deviceId: string,
   ): Promise<{ id: string; info: AppInfo; port: number }[]> {
-    const MIN_PORT = 8901;
-    const PORTS = Array.from({ length: 10 }, (_, i) => MIN_PORT + i);
+    const ports = await resolveDiscoveryPorts(transport, deviceId, DEFAULT_DISCOVERY_PORTS);
+    if (ports.length === 0) {
+      return [];
+    }
     const discoverySignal = AbortSignal.timeout(5_000);
-    const results = await Promise.allSettled(PORTS.map(async (port: number) => {
+    const results = await Promise.allSettled(ports.map(async (port: number) => {
       const info = await this.#discoverAndSetupClient(transport, deviceId, port, discoverySignal);
       return { id: ClientId.serialize(transport.id, deviceId, port), info, port };
     }));

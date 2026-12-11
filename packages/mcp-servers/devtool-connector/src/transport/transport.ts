@@ -55,6 +55,14 @@ export interface Transport {
 
   listClients?(): Promise<Client[]>;
 
+  /**
+   * Optional fast path that narrows candidate DebugRouter ports before opening
+   * per-port connections (for example, reading listening sockets on Android so
+   * remote ADB tunnels are not saturated by probes to closed ports). Return
+   * `undefined` to fall back to probing every candidate port.
+   */
+  listDiscoveryPorts?(deviceId: string, candidatePorts: readonly number[]): Promise<readonly number[] | undefined>;
+
   listAvailableApps(deviceId: string, options?: ListAvailableAppsOptions<string>): Promise<App[]>;
 
   openApp(deviceId: string, packageName: string, options?: OpenAppOptions<string>): Promise<void>;
