@@ -87,7 +87,7 @@ export class LynxSimulatorTransport implements ClientTransport {
   #lifetime = new AbortController();
   readonly #config: LynxSimulatorConfig;
   get active(): boolean {
-    return [...this.#runs.values()].some(run => !run.info.endedAt);
+    return this.#runs.values().some(run => !run.info.endedAt);
   }
   constructor(config: LynxSimulatorConfig = {
     registry: "https://registry.npmjs.org",
@@ -114,7 +114,7 @@ export class LynxSimulatorTransport implements ClientTransport {
     }));
   }
   list(): LynxSimulatorInfo[] {
-    return [...this.#runs.values()].map(run => ({ ...run.info }));
+    return this.#runs.values().map(run => ({ ...run.info })).toArray();
   }
   #get(clientId: string): LynxSimulatorRun {
     const run = this.#runs.get(clientId);
@@ -398,7 +398,7 @@ export class LynxSimulatorTransport implements ClientTransport {
   }
   async close(): Promise<void> {
     this.#lifetime.abort();
-    await Promise.all([...this.#runs.values()].map(run => this.#stop(run, "daemon")));
+    await Promise.all(this.#runs.values().map(run => this.#stop(run, "daemon")));
   }
 }
 
