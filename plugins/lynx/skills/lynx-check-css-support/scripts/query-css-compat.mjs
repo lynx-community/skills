@@ -7612,7 +7612,8 @@ function getBundledPackageRoot() {
     return external_node_path_resolve(dirname(fileURLToPath(import.meta.url)), 'css-defines');
 }
 async function getBundledPackageVersion() {
-    return (await readPackageSource(getBundledPackageRoot())).version;
+    const source = await readPackageSource(getBundledPackageRoot());
+    return source.version;
 }
 async function readDefinition(source, propertyInput) {
     const property = CssPropertyNameSchema.parse(propertyInput);
