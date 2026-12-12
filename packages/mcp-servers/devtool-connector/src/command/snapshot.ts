@@ -53,6 +53,11 @@ export interface SnapshotRef {
   [SNAPSHOT_REF_ANNOTATION_ROLE]?: SnapshotRefAnnotationRole;
 }
 
+/** Visible refs built from the DOM retain the intersection with every scroll ancestor. */
+export function getVisibleBox(ref: SnapshotRef): Box {
+  return ref[SNAPSHOT_REF_VISIBLE_BOX] ?? ref.box;
+}
+
 export interface SnapshotResult {
   viewport: Box | undefined;
   refs: SnapshotRef[];
@@ -228,7 +233,7 @@ function annotationRole(node: DomNode): SnapshotRefAnnotationRole {
 
 type VisibilityClip = Box | null | undefined;
 
-function intersectBoxes(a: Box, b: Box): Box | null {
+export function intersectBoxes(a: Box, b: Box): Box | null {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
   const right = Math.min(a.x + a.width, b.x + b.width);
@@ -383,12 +388,12 @@ export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
   const visibleRefs = refs.filter(ref => ref.flags.visible);
   for (let index = 0; index < visibleRefs.length; index += 1) {
     const left = visibleRefs[index]!;
-    const leftBox = left[SNAPSHOT_REF_VISIBLE_BOX] ?? left.box;
+    const leftBox = getVisibleBox(left);
     for (let otherIndex = index + 1; otherIndex < visibleRefs.length; otherIndex += 1) {
       const right = visibleRefs[otherIndex]!;
       if (left[SNAPSHOT_REF_NEEDS_HIT_TEST] && right[SNAPSHOT_REF_NEEDS_HIT_TEST]) continue;
       if (isAncestorOrDescendant(left, right)) continue;
-      const rightBox = right[SNAPSHOT_REF_VISIBLE_BOX] ?? right.box;
+      const rightBox = getVisibleBox(right);
       if (intersectBoxes(leftBox, rightBox) === null) continue;
       left[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
       right[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
@@ -425,7 +430,7 @@ async function isPaintedRef(
   signal?: AbortSignal,
 ): Promise<boolean | undefined> {
   let unresolvedBackendHit = false;
-  for (const point of hitTestPoints(ref[SNAPSHOT_REF_VISIBLE_BOX] ?? ref.box)) {
+  for (const point of hitTestPoints(getVisibleBox(ref))) {
     signal?.throwIfAborted();
     const key = `${point.x},${point.y}`;
     let located = locationCache.get(key);

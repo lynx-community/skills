@@ -6,10 +6,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { annotateScreenshot, ScreenshotAnnotationError } from "../src/command/screenshot-annotation.ts";
 import {
+  buildRefs,
+  type DomNode,
   SNAPSHOT_REF_ANNOTATION_ROLE,
   type SnapshotRef,
   type SnapshotRefAnnotationRole,
 } from "../src/command/snapshot.ts";
+
+function quad(x: number, y: number, width: number, height: number): number[] {
+  return [x, y, x + width, y, x + width, y + height, x, y + height];
+}
 
 function makeJpeg(width: number, height: number): Buffer {
   const data = Buffer.alloc(width * height * 4, 255);
@@ -47,11 +53,11 @@ function pixel(image: ReturnType<typeof jpeg.decode>, x: number, y: number): [nu
   return [image.data[offset]!, image.data[offset + 1]!, image.data[offset + 2]!];
 }
 
-test("annotateScreenshot draws numbered refs into one JPEG and returns matching pixel boxes", () => {
+test("annotateScreenshot falls back to viewport clipping without scroll metadata", () => {
   const result = annotateScreenshot({
     jpeg: makeJpeg(200, 400),
     frame: { x: 10, y: 20, width: 100, height: 200 },
-    viewport: { x: 10, y: 20, width: 100, height: 200 },
+    viewport: { x: 15, y: 20, width: 95, height: 200 },
     refs: [
       makeRef("@e1", { x: 20, y: 40, width: 30, height: 40 }),
       makeRef("@e2", { x: 5, y: 100, width: 20, height: 30 }),
@@ -71,7 +77,7 @@ test("annotateScreenshot draws numbered refs into one JPEG and returns matching 
     })),
     [
       { ref: "@e1", number: 1, box: { x: 20, y: 40, width: 60, height: 80 } },
-      { ref: "@e2", number: 2, box: { x: 0, y: 160, width: 30, height: 60 } },
+      { ref: "@e2", number: 2, box: { x: 10, y: 160, width: 20, height: 60 } },
     ],
   );
 
@@ -91,6 +97,135 @@ test("annotateScreenshot maps inset DOM viewport coordinates through the full sc
   });
 
   assert.deepEqual(result.annotations[0]?.box, { x: 169, y: 47, width: 75, height: 27 });
+});
+
+test("annotateScreenshot paints nested scroll clips at 2x while preserving snapshot geometry", () => {
+  const root: DomNode = {
+    nodeId: 1,
+    localName: "scroll-view",
+    box_model: { content: quad(20, 20, 15, 40) },
+    children: [
+      {
+        nodeId: 2,
+        localName: "scroll-view",
+        box_model: { content: quad(25, 25, 20, 20) },
+        children: [
+          {
+            nodeId: 3,
+            localName: "view",
+            attributes: ["bindtap", "partial"],
+            box_model: { content: quad(18, 30, 20, 10) },
+          },
+          {
+            nodeId: 4,
+            localName: "view",
+            attributes: ["bindtap", "fully-clipped"],
+            box_model: { content: quad(36, 30, 5, 5) },
+          },
+        ],
+      },
+    ],
+  };
+  const viewport = { x: 10, y: 10, width: 80, height: 80 };
+  const refs = buildRefs(root, viewport).filter(ref => ref.tag === "view");
+  const [partial, fullyClipped] = refs;
+  assert.ok(partial && fullyClipped);
+
+  assert.deepEqual(partial.box, { x: 18, y: 30, width: 20, height: 10 });
+  assert.deepEqual(partial.center, { x: 30, y: 35 });
+  assert.equal(partial.flags.visible, true);
+  assert.equal(fullyClipped.flags.visible, false);
+
+  const result = annotateScreenshot({
+    jpeg: makeJpeg(200, 200),
+    frame: { x: 0, y: 0, width: 100, height: 100 },
+    viewport,
+    refs,
+  });
+
+  assert.deepEqual(result.annotations.map(({ ref, box }) => ({ ref, box })), [
+    { ref: partial.ref, box: { x: 50, y: 60, width: 20, height: 20 } },
+  ]);
+  assert.deepEqual(partial.box, { x: 18, y: 30, width: 20, height: 10 });
+  assert.deepEqual(partial.center, { x: 30, y: 35 });
+
+  const decoded = jpeg.decode(result.jpeg, { useTArray: true, formatAsRGBA: true });
+  const annotationBox = result.annotations[0]!.box;
+  const borderY = annotationBox.y + Math.floor(annotationBox.height / 2);
+  const [clippedRed, clippedGreen, clippedBlue] = pixel(decoded, annotationBox.x, borderY);
+  assert.ok(clippedRed > clippedGreen + 50 && clippedRed > clippedBlue + 30);
+  const [outsideRed, outsideGreen, outsideBlue] = pixel(decoded, Math.round(partial.box.x * 2), borderY);
+  assert.ok(
+    outsideRed > 230 && outsideGreen > 230 && outsideBlue > 230,
+    "pixels in the scroll-clipped part of the original ref box must remain clear",
+  );
+});
+
+test("annotateScreenshot preserves distinct parent-child actions after scroll clipping", () => {
+  const root: DomNode = {
+    nodeId: 1,
+    localName: "scroll-view",
+    attributes: ["bindtap", "parent-action"],
+    box_model: { content: quad(40, 20, 10, 40) },
+    children: [
+      {
+        nodeId: 2,
+        localName: "view",
+        attributes: ["bindtap", "child-action"],
+        box_model: { content: quad(-20, 20, 80, 40) },
+      },
+    ],
+  };
+  const viewport = { x: 0, y: 0, width: 100, height: 100 };
+  const refs = buildRefs(root, viewport);
+  const [parent, child] = refs;
+  assert.ok(parent && child);
+  assert.equal(child.parentRef, parent.ref);
+  assert.notDeepEqual(parent.box, child.box);
+
+  const result = annotateScreenshot({
+    jpeg: makeJpeg(100, 100),
+    frame: viewport,
+    viewport,
+    refs,
+  });
+
+  assert.deepEqual(result.annotations.map(annotation => annotation.ref), [parent.ref, child.ref]);
+  assert.deepEqual(result.annotations[0]?.box, result.annotations[1]?.box);
+  assert.deepEqual(result.annotations[0]?.box, { x: 40, y: 20, width: 10, height: 40 });
+});
+
+test("annotateScreenshot outlines a large scroll container clipped below 65 percent", () => {
+  const root: DomNode = {
+    nodeId: 1,
+    localName: "scroll-view",
+    box_model: { content: quad(0, 0, 60, 100) },
+    children: [
+      {
+        nodeId: 2,
+        localName: "scroll-view",
+        box_model: { content: quad(0, 0, 100, 100) },
+      },
+    ],
+  };
+  const viewport = { x: 0, y: 0, width: 100, height: 100 };
+  const [, innerScroll] = buildRefs(root, viewport);
+  assert.ok(innerScroll);
+
+  const result = annotateScreenshot({
+    jpeg: makeJpeg(200, 200),
+    frame: viewport,
+    viewport,
+    refs: [innerScroll],
+  });
+
+  assert.deepEqual(result.annotations.map(annotation => annotation.box), [
+    { x: 0, y: 0, width: 120, height: 200 },
+  ]);
+  const decoded = jpeg.decode(result.jpeg, { useTArray: true, formatAsRGBA: true });
+  const borderBox = result.annotations[0]!.box;
+  const [red, green, blue] = pixel(decoded, borderBox.x + 1, Math.floor(borderBox.height / 2));
+  assert.ok(red > green + 50 && red > blue + 30, "a visible border should replace the badge-only rendering");
 });
 
 test("annotateScreenshot skips non-interactive, hidden, malformed, and non-overlapping refs", () => {

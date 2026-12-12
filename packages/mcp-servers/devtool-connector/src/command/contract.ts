@@ -80,7 +80,7 @@ export interface ScreenshotAnnotation {
   number: number;
   tag: string;
   text?: string;
-  /** Bounding box in captured-image pixels, clipped to the screenshot viewport. */
+  /** Visible bounds in image pixels after clipping to the viewport, scroll ancestors, and captured frame. */
   box: Box;
 }
 
