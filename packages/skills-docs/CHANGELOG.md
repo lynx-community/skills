@@ -1,5 +1,13 @@
 # @lynx-js/skills-docs
 
+## 0.6.4
+
+### Patch Changes
+
+- Update programmatic Connector examples to use Connector.openCDPSession.
+- Updated dependency `lucide-react` to `1.89.0`.
+- Updated dependency `@rspress/core` to `2.2.0`.
+
 ## 0.6.3
 
 ### Patch Changes

@@ -1,5 +1,29 @@
 # @lynx-js/devtool-connector
 
+## 0.21.0
+
+### Minor Changes
+
+- Remove `listDevices()`, `listAvailableApps()`, `openApp()`, `Device`, and `App` across `Connector`, `DevtoolDaemon`, `DaemonTransport`, and `Transport`, and split `Transport` into a `TargetTransport` (`listAvailableTargets()`) | `ClientTransport` (`listClients()`) discriminated union with Android discovery scoped to listening unoccupied `/proc/net/tcp*` ports.
+
+### Patch Changes
+
+- Reuse one `CDPSession` across `ActionCore` ref actions, `buildSnapshotStructure`, and `wait` polling.
+- Updated dependency `dprint` to `^0.66.3`.
+- Updated dependency `plist` to `^5.1.3`.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Deprecate Connector.sendStream, Connector.sendCDPStream, and legacy pipeline TransformStream helpers in favor of Connector.openClientSession and Connector.openCDPSession.
+- Clip screenshot outlines and pixel bounds to the visible part of each target inside nested scroll containers while preserving snapshot layout coordinates.
+- Preserve colors in annotated screenshots of RGB JPEG frames using MozJPEG compiled to WebAssembly.
+- Reclaim pre-Register daemon device connections immediately once cleanup succeeds.
+- Wait briefly after root-order frames during ReactLynx component highlight lookups so trailing highlight envelopes are captured on the first attempt.
+- Raise minimum Node.js engine requirement to `>=22.16.0`.
+- Stop screencasting over the open `CDPSession` before closing `captureScreenshotFrame` instead of opening a second connection on normal completion.
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+- Add Connector.openClientSession for session-scoped Customized and raw client envelopes.
+- Reuse a single openCDPSession across snapshot capture and enrichment.
+- Add Connector.openCDPSession with one-way send(), correlated call(), and event helpers on a single connection.
+
 ## 0.20.4
 
 ### Patch Changes

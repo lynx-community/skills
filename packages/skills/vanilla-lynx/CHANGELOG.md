@@ -1,5 +1,11 @@
 # @lynx-js/skill-vanilla-lynx
 
+## 0.2.8
+
+### Patch Changes
+
+- Support optional root `config` JSON page config validation in `check-lynxml.mjs`, and add Vanilla Lynx performance guidance for retained-node incremental updates, batched flushes, explicit `flex-shrink: 0` on fixed-size flex items, and first-screen critical paths.
+
 ## 0.2.7
 
 ### Patch Changes

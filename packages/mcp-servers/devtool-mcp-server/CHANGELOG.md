@@ -1,5 +1,20 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.0
+
+### Minor Changes
+
+- Remove the `Device_listDevices` MCP tool and route discovery guidance through `Device_listClients` and `Device_listSessions`.
+
+### Patch Changes
+
+- Raise minimum Node.js engine requirement to `>=22.16.0` and drop the `core-js` `Promise.withResolvers` polyfill.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Migrate CDP stream-based MCP tools to Connector.openCDPSession.
+- Reuse one `CDPSession` across multi-call DOM, UITree, and Runtime MCP tools.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.0
+
 ## 0.18.4
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.5
+
+### Patch Changes
+
+- Clip screenshot outlines and pixel bounds to the visible part of each target inside nested scroll containers while preserving snapshot layout coordinates.
+- Update programmatic Connector and troubleshooting docs to use `listClients()` without `listDevices()`.
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+- Add `--with-debug-info` to `agent-lynx tasm decode` to fetch referenced `debugMetadataUrl` metadata and attach it as `debug-info` in `@lynx-js/debug-metadata` format.
+
 ## 0.16.4
 
 ### Patch Changes
