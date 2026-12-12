@@ -281,7 +281,7 @@ importers:
         specifier: ^0.66.3
         version: 0.66.3
       image-size:
-        specifier: ^2.0.2
+        specifier: ^2.3.0
         version: 2.3.0
       jpeg-js:
         specifier: ^0.4.4

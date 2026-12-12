@@ -50,7 +50,7 @@
     "@yume-chan/stream-extra": "catalog:adb",
     "@zigc/cli": "0.17.0",
     "dprint": "^0.66.3",
-    "image-size": "^2.0.2",
+    "image-size": "^2.3.0",
     "jpeg-js": "^0.4.4",
     "obug": "^3.0.0",
     "plist": "^5.1.3",
