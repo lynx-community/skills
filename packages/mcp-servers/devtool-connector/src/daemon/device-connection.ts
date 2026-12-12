@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { createDebug } from "obug";
-import type { ClientTarget } from "../client-id.ts";
+import { ClientId, type ClientTarget } from "../client-id.ts";
 import type { Connection, Transport, TransportConnectOptions } from "../transport/transport.ts";
 import { type AppInfo, isInitializeResponse, type Response } from "../types.ts";
 
@@ -50,7 +50,7 @@ export class DeviceConnection {
     this.#options = options;
     this.deviceId = options.deviceId;
     this.port = options.port;
-    this.key = `${transport.id}:${options.deviceId}:${options.port}`;
+    this.key = ClientId.serialize(transport.id, options.deviceId, options.port);
     this.#registered = new Promise<AppInfo>((resolve, reject) => {
       this.#resolveRegistered = resolve;
       this.#rejectRegistered = reject;
