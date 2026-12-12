@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { addAbortListener } from "node:events";
 import { type TransformStream, WritableStream, type WritableStreamDefaultWriter } from "node:stream/web";
 import { takeoverDebugRouterLock } from "../takeover.ts";
 import { encodePeertalkMessage, PeertalkToMessageTransformStream } from "./peertalk.ts";
@@ -51,10 +52,9 @@ export async function connectWithPeertalk<TInput = unknown, TOutput = unknown>(
   const writable = new WritableStream<TInput>({
     async write(message, controller) {
       const signal = (controller as WritableStreamDefaultController & { readonly signal: AbortSignal }).signal;
-      const abort = () => {
+      using _abort = addAbortListener(signal, () => {
         if (writing) void terminateConnection(signal.reason).catch(() => {});
-      };
-      signal.addEventListener("abort", abort, { once: true });
+      });
       writing = true;
       try {
         await rawWriter!.write(encodePeertalkMessage(message));
@@ -63,7 +63,6 @@ export async function connectWithPeertalk<TInput = unknown, TOutput = unknown>(
         throw error;
       } finally {
         writing = false;
-        signal.removeEventListener("abort", abort);
       }
     },
     close: releaseWriter,

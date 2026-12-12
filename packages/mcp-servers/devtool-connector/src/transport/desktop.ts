@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { once } from "node:events";
 import net from "node:net";
 import { Duplex } from "node:stream";
 import { createDebug } from "obug";
@@ -66,33 +67,8 @@ async function connectLocalhostRaw({
   };
 
   try {
-    if (!socket.connecting) {
-      // already connected or failed immediately
-    } else {
-      await new Promise<void>((resolve, reject) => {
-        const onConnect = () => {
-          cleanup();
-          resolve();
-        };
-        const onError = (error: Error) => {
-          cleanup();
-          reject(error);
-        };
-        const onAbort = () => {
-          cleanup();
-          socket.destroy();
-          reject(signal?.reason ?? new DOMException("The operation was aborted", "AbortError"));
-        };
-        const cleanup = () => {
-          socket.off("connect", onConnect);
-          socket.off("error", onError);
-          signal?.removeEventListener("abort", onAbort);
-        };
-        socket.once("connect", onConnect);
-        socket.once("error", onError);
-        signal?.addEventListener("abort", onAbort, { once: true });
-        if (signal?.aborted) onAbort();
-      });
+    if (socket.connecting) {
+      await once(socket, "connect", signal ? { signal } : undefined);
     }
 
     debug(`connect: connected to 127.0.0.1:${numericPort}`);
@@ -109,6 +85,7 @@ async function connectLocalhostRaw({
   } catch (err) {
     debug(`connect: error connecting to 127.0.0.1:${numericPort} %O`, err);
     await dispose();
+    signal?.throwIfAborted();
     throw err;
   }
 }
