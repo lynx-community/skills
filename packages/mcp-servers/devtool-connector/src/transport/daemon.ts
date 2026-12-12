@@ -7,6 +7,7 @@ import { TransformStream, WritableStream } from "node:stream/web";
 import type { ReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createDebug } from "obug";
+import { ClientId } from "../client-id.ts";
 import { DAEMON_CONVERGENCE_TIMEOUT_MS, DaemonManager, DEFAULT_DAEMON_PORT } from "../daemon/manager.ts";
 import type { ClientListEntry, ControlResponse } from "../daemon/protocol.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
@@ -86,31 +87,27 @@ export class DaemonTransport implements ClientTransport {
   async connect<TInput = unknown, TOutput = unknown>(
     options: DaemonConnectOptions,
   ): Promise<Connection<TOutput, TInput>> {
-    const { transportId, deviceId, signal } = options;
-    const { port } = options;
-    debug("connect to %s:%o via daemon", deviceId, port);
+    const { transportId, deviceId, port, signal } = options;
+    const clientId = ClientId.serialize(transportId, deviceId, port);
+    debug("connect to %s via daemon", clientId);
 
     const conn = await this.#createWebSocketConnection(signal);
 
     try {
-      // Subscribe this WS session to the target device:port on the daemon
+      // Subscribe this WS session to the target client on the daemon
       const subscribeSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
         : undefined;
       await this.#controlRequestOnConn(
         conn,
         "subscribe",
-        {
-          transportId,
-          deviceId,
-          port,
-        },
+        { clientId },
         subscribeSignal,
       );
     } catch (error) {
       await conn[Symbol.asyncDispose]();
       throw new Error(
-        `Failed to subscribe to ${deviceId}:${port}`,
+        `Failed to subscribe to ${clientId}`,
         { cause: error },
       );
     }

@@ -178,7 +178,7 @@ describe("Connector transport selection", () => {
           connector.sendListSessionMessage(ClientId.serialize("unknown-transport", "unknown device", 8901)),
           error =>
             error instanceof Error
-            && error.message.includes("Failed to subscribe to unknown device:8901")
+            && error.message.includes("Failed to subscribe to unknown-transport:unknown%20device:8901")
             && error.cause instanceof Error
             && error.cause.message === "Transport with id: unknown-transport not found",
         );

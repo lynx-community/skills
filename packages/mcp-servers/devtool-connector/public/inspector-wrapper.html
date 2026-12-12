@@ -224,11 +224,10 @@
 
       try {
         await sendControl("subscribe", {
-          deviceId: currentDeviceId,
-          port: currentPort,
+          clientId: selected,
         });
         subscribedPort = currentPort;
-        setStatus(`Subscribed to ${currentDeviceId}:${currentPort}`);
+        setStatus(`Subscribed to ${selected}`);
       } catch (e) {
         setStatus(`Subscribe failed: ${e.message}`);
         return;
@@ -493,11 +492,10 @@
 
       try {
         await sendControl("subscribe", {
-          deviceId: currentDeviceId,
-          port: currentPort,
+          clientId: autoClientId,
         });
         subscribedPort = currentPort;
-        setStatus(`Subscribed to ${currentDeviceId}:${currentPort}`);
+        setStatus(`Subscribed to ${autoClientId}`);
       } catch (e) {
         setStatus(`Subscribe failed: ${e.message}`);
         return;
