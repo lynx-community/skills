@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { setTimeout } from "node:timers";
-import type { Connector } from "../index.ts";
+import type { CDPSession, Connector } from "../index.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 
 export interface CaptureScreenshotOptions {
@@ -10,6 +10,7 @@ export interface CaptureScreenshotOptions {
   quality?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
+  session?: CDPSession | undefined;
 }
 
 /** Coordinate metadata attached to `Page.screencastFrame` by the Lynx runtime. */
@@ -78,76 +79,84 @@ export async function captureScreenshotFrame(
   let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
-    await using session = await connector.openCDPSession(clientId, sessionId, { signal });
-    const frames = session.events<{ data?: unknown; metadata?: unknown }>("Page.screencastFrame", { signal });
-    let anyFrameReceived = false;
-    const pendingAcks: Promise<unknown>[] = [];
-
+    let ownedSession: CDPSession | undefined;
     try {
-      screencastStarted = true;
-      session.send("Page.startScreencast", screencastParams, { signal });
+      const session = options.session
+        ?? (ownedSession = await connector.openCDPSession(clientId, sessionId, { signal }));
+      const frames = session.events<{ data?: unknown; metadata?: unknown }>("Page.screencastFrame", { signal });
+      let anyFrameReceived = false;
+      const pendingAcks: Promise<unknown>[] = [];
 
-      if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
-        // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
-        // initial startScreencast on a static page if <1s elapsed since the
-        // previous capture. Re-request once on the open session past 1s.
-        wakeupTimer = setTimeout(() => {
-          if (anyFrameReceived || signal.aborted) return;
-          session.send("Page.startScreencast", screencastParams, { signal });
-        }, STATIC_FRAME_WAKEUP_MS);
-        wakeupTimer.unref();
-      }
-
-      for await (const { params } of frames) {
-        anyFrameReceived = true;
-        if (wakeupTimer !== undefined) {
-          clearTimeout(wakeupTimer);
-          wakeupTimer = undefined;
-        }
-
-        const { data, metadata } = params ?? {};
-        const usable = typeof data === "string" && data.length > 0;
-        if (usable) timeoutPhase = "acknowledgement";
-
-        const ackPromise = session.call("Page.screencastFrameAck", undefined, { signal });
-        void ackPromise.catch(() => {});
-        pendingAcks.push(ackPromise);
-
-        if (usable) {
-          await withAbortSignal(Promise.all(pendingAcks), signal);
-          result = metadata !== null && typeof metadata === "object"
-            ? { data, metadata: metadata as ScreencastFrameMetadata }
-            : { data };
-          break;
-        }
-      }
-
-      if (result === undefined) {
-        if (signal.aborted) throw signal.reason;
-        const error = new Error(
-          "Screenshot stream ended before a usable Page.screencastFrame event was received.",
-        );
-        timeoutController.abort(error);
-        throw error;
-      }
-
-      // Disarm the capture timeout once the frame and its acknowledgement are
-      // confirmed, then stop screencasting over the already-open session.
-      clearTimeout(timeout);
       try {
-        await session.call("Page.stopScreencast", undefined, {
-          signal: AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
-        });
-        screencastStopped = true;
+        screencastStarted = true;
+        session.send("Page.startScreencast", screencastParams, { signal });
+
+        if (timeoutMs > STATIC_FRAME_WAKEUP_MS) {
+          // Native Lynx FrameCapturer throttles snapshots to 1s and drops an
+          // initial startScreencast on a static page if <1s elapsed since the
+          // previous capture. Re-request once on the open session past 1s.
+          wakeupTimer = setTimeout(() => {
+            if (anyFrameReceived || signal.aborted) return;
+            session.send("Page.startScreencast", screencastParams, { signal });
+          }, STATIC_FRAME_WAKEUP_MS);
+          wakeupTimer.unref();
+        }
+
+        for await (const { params } of frames) {
+          anyFrameReceived = true;
+          if (wakeupTimer !== undefined) {
+            clearTimeout(wakeupTimer);
+            wakeupTimer = undefined;
+          }
+
+          const { data, metadata } = params ?? {};
+          const usable = typeof data === "string" && data.length > 0;
+          if (usable) timeoutPhase = "acknowledgement";
+
+          const ackPromise = session.call("Page.screencastFrameAck", undefined, { signal });
+          void ackPromise.catch(() => {});
+          pendingAcks.push(ackPromise);
+
+          if (usable) {
+            await withAbortSignal(Promise.all(pendingAcks), signal);
+            result = metadata !== null && typeof metadata === "object"
+              ? { data, metadata: metadata as ScreencastFrameMetadata }
+              : { data };
+            break;
+          }
+        }
+
+        if (result === undefined) {
+          if (signal.aborted) throw signal.reason;
+          const error = new Error(
+            "Screenshot stream ended before a usable Page.screencastFrame event was received.",
+          );
+          timeoutController.abort(error);
+          throw error;
+        }
+
+        // Disarm the capture timeout once the frame and its acknowledgement are
+        // confirmed, then stop screencasting over the already-open session.
+        clearTimeout(timeout);
+        try {
+          await session.call("Page.stopScreencast", undefined, {
+            signal: AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
+          });
+          screencastStopped = true;
+        } catch (error) {
+          cleanupFailed = true;
+          cleanupError = error;
+        }
       } catch (error) {
-        cleanupFailed = true;
-        cleanupError = error;
+        if (!timeoutController.signal.aborted) timeoutController.abort(error);
+        throw error;
+      } finally {
+        if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
       }
-    } catch (error) {
-      if (!timeoutController.signal.aborted) timeoutController.abort(error);
-      throw error;
     } finally {
-      if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
+      if (ownedSession) {
+        await ownedSession[Symbol.asyncDispose]();
+      }
     }
   } catch (error) {
     primaryFailed = true;
@@ -161,14 +170,31 @@ export async function captureScreenshotFrame(
 
   try {
     if (screencastStarted && !screencastStopped && !cleanupFailed) {
-      await connector.sendCDPMessage(
-        clientId,
-        sessionId,
-        "Page.stopScreencast",
-        undefined,
-        false,
-        AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
-      );
+      let stoppedOnSession = false;
+      if (options.session) {
+        try {
+          await options.session.call("Page.stopScreencast", undefined, {
+            signal: AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
+          });
+          stoppedOnSession = true;
+        } catch {
+          try {
+            await options.session[Symbol.asyncDispose]();
+          } catch {
+            // Best-effort close before opening a fallback cleanup connection.
+          }
+        }
+      }
+      if (!stoppedOnSession) {
+        await connector.sendCDPMessage(
+          clientId,
+          sessionId,
+          "Page.stopScreencast",
+          undefined,
+          false,
+          AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
+        );
+      }
     }
   } catch (error) {
     cleanupFailed = true;
