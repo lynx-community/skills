@@ -14,8 +14,8 @@ The connector works like this:
 1. Call `listAvailableTargets()` on each target transport (for Android, unoccupied listening ports in `8901-8910` via `/proc/net/tcp*`; for Desktop/iOS, `8901-8910`).
 2. Probe each candidate `{ deviceId, port }` target.
 3. Send `Initialize` to each port. A port that responds with `Register` is treated as a client.
-4. Try `SetGlobalSwitch(enable_devtool=true)` on that same client port.
-5. Send later commands such as `list-sessions`, `cdp`, and `app` to that same client port.
+4. Initialize default switches (`enable_devtool=true`, `enable_quickjs_debug=true`) once when the first session or command uses that client.
+5. Send commands such as `list-sessions`, `cdp`, and `app` to that same client port.
 
 `listAvailableTargets()` is an internal step in this flow. At the CLI level, the user-visible result is usually just whether `list-clients` returns clients or `[]`.
 
@@ -56,17 +56,22 @@ DEBUG='devtool-mcp-server:connector:desktop' agent-lynx list-clients
 ## Healthy Signals
 
 - Without `DEBUG`, `stdout` should just be the JSON result from the command.
-- With `DEBUG='devtool-mcp-server:connector'`, `stderr` should usually show a flow like `Initialize` -> `Register` -> `SetGlobalSwitch` -> `close connection`.
+- With `DEBUG='devtool-mcp-server:connector'`, `list-clients` shows `Initialize` -> `Register` -> `close connection`, and the first session command initializes `SetGlobalSwitch` before sending the command.
 - With `DEBUG='devtool-mcp-server:connector*'`, you will also see lower-level transport logs such as Android `listAvailableTargets`, Android socket failures, desktop localhost probes, or iOS device scans.
 - Because the connector is stateless, repeated reconnects across commands are expected.
 
 ```text
-connect <clientId> input stream send '{"event":"Initialize","data":8901}'
-connect <clientId> output stream receive { event: 'Register', ... }
-connect <clientId> input stream send '{"event":"Customized","data":{"type":"SetGlobalSwitch",...}}'
+# list-clients (read-only discovery)
+connect <clientId> send '{"event":"Initialize","data":8901}'
+connect <clientId> receive { event: 'Register', ... }
+close connection <clientId>
+
+# first session command (lazy switch initialization + request)
+connect <clientId> send '{"event":"Customized","data":{"type":"SetGlobalSwitch",...}}'
+connect <clientId> send '{"event":"Customized","data":{"type":"ListSession",...}}'
 ```
 
-If you can see the `Register` / `Customized` flow and still get an empty JSON result, the connector is alive and the next thing to inspect is client or session selection.
+If `list-clients` receives `Register` and a later command such as `list-sessions` still returns `[]`, the connector is alive and the next thing to inspect is whether a Lynx page is currently open in that client.
 
 ## Symptoms And Fixes
 

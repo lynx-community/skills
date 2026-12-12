@@ -94,6 +94,7 @@ export interface CustomizedEventEnvelope<TMessage = unknown> {
 export interface ClientSessionOptions {
   signal?: AbortSignal | undefined;
   connectTimeoutMs?: number | undefined;
+  skipDefaultSwitches?: boolean | undefined;
 }
 
 export interface ClientCallOptions {
@@ -896,6 +897,7 @@ export async function listGlobalSwitches(
         session ??= await connector.openClientSession(clientId, {
           signal: options.signal,
           connectTimeoutMs: timeoutMs,
+          skipDefaultSwitches: true,
         });
         const value = await session.getGlobalSwitch(key, { signal: options.signal, timeoutMs });
         switches.push({ key, value });
