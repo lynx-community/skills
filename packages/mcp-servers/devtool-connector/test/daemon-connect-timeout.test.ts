@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { ReadableStream, WritableStream } from "node:stream/web";
+import { ReadableStream, TransformStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { DeviceConnection } from "../src/daemon/device-connection.ts";
@@ -10,6 +10,57 @@ import { DaemonTransport } from "../src/transport/daemon.ts";
 import type { Connection, Transport, TransportConnectOptions } from "../src/transport/transport.ts";
 
 describe("DaemonTransport connection setup timeout", () => {
+  test("a stalled target listing does not block registration or close the healthy connection", async (t) => {
+    const stalled = Promise.withResolvers<never[]>();
+    let scanSignal: AbortSignal | undefined;
+    let connectionSignal: AbortSignal | undefined;
+    let connects = 0;
+    const healthy: Transport = {
+      id: "healthy",
+      async close() {},
+      async listAvailableTargets() {
+        return [{ deviceId: "test-device", port: 8901 }];
+      },
+      async connect<TInput, TOutput>({ signal }: TransportConnectOptions) {
+        connects++;
+        const stream = new TransformStream<TInput, TOutput>({
+          transform(_, controller) {
+            controller.enqueue({ event: "Register", data: { info: { App: "Test" } } } as TOutput);
+          },
+        });
+        connectionSignal = signal;
+        return {
+          readable: stream.readable,
+          writable: stream.writable,
+          async [Symbol.asyncDispose]() {
+            await stream.writable.close();
+          },
+        };
+      },
+    };
+    const daemon = new DevtoolDaemon([healthy, {
+      ...healthy,
+      id: "stalled",
+      async listAvailableTargets(options) {
+        scanSignal = options?.signal;
+        return await stalled.promise;
+      },
+    }]);
+    const port = await daemon.start(0);
+    t.after(() => {
+      stalled.resolve([]);
+      return daemon.close();
+    });
+    const transport = new DaemonTransport(port);
+    const clients = await transport.listClients();
+    t.assert.deepEqual(clients.map(client => client.id), ["healthy:test-device:8901"]);
+    t.assert.equal(scanSignal?.aborted, true);
+    t.assert.equal(connectionSignal?.aborted, false);
+    stalled.resolve([]);
+    t.assert.deepEqual([...(await transport.listClients())], [...clients]);
+    t.assert.equal(connects, 1);
+  });
+
   test("listClients returns when a daemon device port connect never settles", async (t) => {
     const pendingConnect = Promise.withResolvers<Connection<unknown, unknown>>();
     const hangingTransport: Transport = {
@@ -33,9 +84,9 @@ describe("DaemonTransport connection setup timeout", () => {
     t.after(() => daemon.close());
 
     const transport = new DaemonTransport(daemonPort);
-    const clients = await transport.listClients();
-
-    t.assert.deepEqual(clients, []);
+    t.assert.deepEqual(await transport.listClients(), []);
+    // The first dial is still disposing and must not stall the next scan.
+    t.assert.deepEqual(await transport.listClients(), []);
   });
 
   test("evicts pre-Register failed connections after clean disposal and allows reconnect", async (t) => {

@@ -19,13 +19,7 @@ import { AndroidTransport } from "../transport/android.ts";
 import { DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
-import {
-  isClientTransport,
-  isTargetTransport,
-  type Transport,
-  type TransportTarget,
-  withTransports,
-} from "../transport/transport.ts";
+import { isClientTransport, isTargetTransport, type Transport, withTransports } from "../transport/transport.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
 import {
@@ -941,6 +935,10 @@ export class DevtoolDaemon {
     const discoveryFailures: unknown[] = [];
     let lowerAuthorityFulfilled = false;
 
+    // Stay inside the daemon control request's 10s deadline. Only bound the
+    // scan and its wait for probes, never the lifetime of a pooled connection.
+    const signal = AbortSignal.timeout(DEVICE_CONN_SETUP_TIMEOUT_MS + DEVICE_DISCOVERY_TIMEOUT_MS);
+
     // 0. Return HDT clients if the multiplexing transport responded successfully.
     const hdtClientResults = await Promise.allSettled(
       this.#hdtTransports.map(async transport => ({ clients: await transport.listClients(), id: transport.id })),
@@ -971,90 +969,50 @@ export class DevtoolDaemon {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
-    // 0.5. Collect clients from transports with listClients().
-    // These are added to the entries list but do NOT short-circuit discovery so
-    // that real device clients (Android, iOS, etc.) are still discovered.
-    const clientListTransports = this.#transports.filter(
-      (t): t is Transport & { listClients(): Promise<{ id: string; info: Record<string, unknown> }[]> } =>
-        !(t instanceof HDTTransport) && typeof t.listClients === "function",
-    );
-    const clientListResults = await Promise.allSettled(
-      clientListTransports.map(async t => ({ clients: await t.listClients(), id: t.id })),
-    );
-    for (const r of clientListResults) {
-      if (r.status === "fulfilled") {
-        lowerAuthorityFulfilled = true;
-        transports.push(r.value.id);
-        for (const { id, info } of r.value.clients) {
-          entries.push({ id, info, type: "runtime" });
+    // Start probing each transport as soon as it enumerates its targets.
+    // One unresponsive endpoint must not stall registration on other devices.
+    const connections = new Set(this.#deviceConnections.values());
+    const results = await Promise.allSettled(
+      this.#transports.filter(t => !(t instanceof HDTTransport)).map(async transport => {
+        if (isClientTransport(transport)) {
+          return { id: transport.id, clients: await withAbortSignal(transport.listClients(), signal) };
         }
-      } else {
-        discoveryFailures.push(r.reason);
+
+        const targets = await withAbortSignal(transport.listAvailableTargets({ signal }), signal);
+        const probes = await Promise.allSettled(
+          targets.map(async ({ deviceId, port }) => {
+            const existing = this.#deviceConnections.get(this.#deviceConnectionKey(transport, deviceId, port));
+            // Failed pre-Register probes are evicted after disposal. Don't wait
+            // for a stuck dial to release its port or open a second connection.
+            if (existing && (!existing.isDisposed || !existing.appInfo)) return existing;
+            return await withAbortSignal(this.#getOrCreateDeviceConnection(transport, deviceId, port), signal);
+          }),
+        );
+        return { id: transport.id, probes };
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        discoveryFailures.push(result.reason);
+        continue;
+      }
+      lowerAuthorityFulfilled = true;
+      transports.push(result.value.id);
+      for (const { id, info } of result.value.clients ?? []) {
+        entries.push({ id, info, type: "runtime" });
+      }
+      for (const probe of result.value.probes ?? []) {
+        if (probe.status === "fulfilled") connections.add(probe.value);
       }
     }
 
-    // 1. Report already-connected device connections that completed handshake
-    for (const [, conn] of this.#deviceConnections) {
-      if (conn.appInfo && !conn.isDisposed) {
-        const id = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
-        if (entries.some((e) => e.id === id)) continue;
-        if (!transports.includes(conn.transport.id)) {
-          transports.push(conn.transport.id);
-        }
-        entries.push({
-          id,
-          info: conn.appInfo,
-          type: "runtime",
-        });
-      }
-    }
-
-    // 2. Probe available unconnected targets across target transports
-    const allTargets: { transport: Transport; targets: readonly TransportTarget[] }[] = [];
-    const transportResults = await Promise.allSettled(
-      this.#transports
-        .filter(isTargetTransport)
-        .map(async (transport) => ({
-          transport,
-          targets: await transport.listAvailableTargets(),
-        })),
-    );
-    for (const r of transportResults) {
-      if (r.status === "fulfilled") {
-        lowerAuthorityFulfilled = true;
-        if (!transports.includes(r.value.transport.id)) {
-          transports.push(r.value.transport.id);
-        }
-        allTargets.push(r.value);
-      } else {
-        discoveryFailures.push(r.reason);
-      }
-    }
-
-    const existingKeys = new Set(
-      this.#deviceConnections.entries()
-        .filter(([, connection]) => !connection.isDisposed)
-        .map(([key]) => key),
-    );
-
-    const probeResults = await Promise.allSettled(
-      allTargets.flatMap(({ transport, targets }) =>
-        targets
-          .filter((target) => !existingKeys.has(this.#deviceConnectionKey(transport, target.deviceId, target.port)))
-          .map((target) => this.#getOrCreateDeviceConnection(transport, target.deviceId, target.port))
-      ),
-    );
-
-    for (const r of probeResults) {
-      if (r.status === "fulfilled") {
-        const conn = r.value;
-        if (conn.appInfo && !conn.isDisposed) {
-          const clientId = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
-          if (!entries.some((e) => e.id === clientId)) {
-            entries.push({ id: clientId, info: conn.appInfo, type: "runtime" });
-          }
-        }
-      }
+    // A previously registered client may have disconnected during the scan.
+    for (const conn of connections) {
+      if (!conn.appInfo || conn.isDisposed) continue;
+      const id = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
+      if (entries.some(e => e.id === id)) continue;
+      if (!transports.includes(conn.transport.id)) transports.push(conn.transport.id);
+      entries.push({ id, info: conn.appInfo, type: "runtime" });
     }
 
     if (entries.length === 0 && !lowerAuthorityFulfilled && discoveryFailures.length > 0) {
