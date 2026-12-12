@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import * as jpeg from "jpeg-js";
+import { imageSize } from "image-size";
 import type { ScreenshotAnnotation } from "./contract.ts";
 import {
   type Box,
@@ -24,7 +24,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 interface RasterImage {
-  data: Uint8Array;
+  data: Uint8ClampedArray;
   width: number;
   height: number;
 }
@@ -353,8 +353,29 @@ export interface AnnotatedScreenshot {
   annotations: ScreenshotAnnotation[];
 }
 
+async function decodeJpeg(input: Buffer): Promise<ImageData> {
+  const { type, width, height } = imageSize(input);
+  if (type !== "jpg" || width * height > 32_000_000) throw new Error("Invalid JPEG frame");
+  const { decode } = await import("./mozjpeg.mjs");
+  return decode(Uint8Array.from(input).buffer, { preserveOrientation: true });
+}
+
+async function encodeJpeg(image: ImageData, quality: number): Promise<Buffer> {
+  const { encode } = await import("./mozjpeg.mjs");
+  return Buffer.from(
+    await encode(image, {
+      quality,
+      baseline: true,
+      progressive: false,
+      optimize_coding: false,
+      auto_subsample: false,
+      chroma_subsample: 1,
+    }),
+  );
+}
+
 /** Draw numbered snapshot refs into a JPEG and return matching pixel-space metadata. */
-export function annotateScreenshot(options: AnnotateScreenshotOptions): AnnotatedScreenshot {
+export async function annotateScreenshot(options: AnnotateScreenshotOptions): Promise<AnnotatedScreenshot> {
   if (options.viewport.width <= 0 || options.viewport.height <= 0) {
     throw new ScreenshotAnnotationError("The snapshot viewport must have positive dimensions.");
   }
@@ -369,14 +390,9 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
     throw new ScreenshotAnnotationError("The screencast frame must have finite, positive bounds.");
   }
 
-  let image: RasterImage;
+  let image: ImageData;
   try {
-    image = jpeg.decode(options.jpeg, {
-      useTArray: true,
-      formatAsRGBA: true,
-      maxResolutionInMP: 32,
-      maxMemoryUsageInMB: 256,
-    });
+    image = await decodeJpeg(options.jpeg);
   } catch (error) {
     throw new ScreenshotAnnotationError("The captured frame is not a decodable JPEG.", { cause: error });
   }
@@ -460,9 +476,9 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
   }
 
   try {
-    const encoded = jpeg.encode(image, options.quality ?? 80);
+    const encoded = await encodeJpeg(image, options.quality ?? 80);
     return {
-      jpeg: Buffer.from(encoded.data),
+      jpeg: encoded,
       width: image.width,
       height: image.height,
       annotations,
