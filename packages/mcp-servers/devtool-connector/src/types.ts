@@ -82,22 +82,24 @@ export type ListSessionRequest = CustomizedEvent<"ListSession", Record<string, n
 export type ListSessionResponse = CustomizedEvent<"SessionList", Session[]>;
 
 // See: https://github.com/lynx-family/lynx/blob/f36190e701964032d92e70e9515538497460ea31/platform/android/lynx_android/src/main/java/com/lynx/devtoolwrapper/DevToolSettings.java#L31-L44
-export type GlobalKeys =
-  | "enable_devtool"
-  | "enable_logbox"
-  | "enable_debug_mode"
-  | "enable_dom_tree"
-  | "enable_quickjs_debug"
-  | "enable_quickjs_cache"
-  | "enable_v8"
-  | "enable_cdp_domain_dom"
-  | "enable_cdp_domain_css"
-  | "enable_cdp_domain_page"
-  | "enable_long_press_menu"
-  | "enable_highlight_touch"
-  | "enable_preview_screen_shot"
-  | "enable_pixel_copy"
-  | "enable_fsp_screenshot";
+export const GLOBAL_SWITCH_KEYS = [
+  "enable_devtool",
+  "enable_logbox",
+  "enable_debug_mode",
+  "enable_dom_tree",
+  "enable_quickjs_debug",
+  "enable_quickjs_cache",
+  "enable_v8",
+  "enable_cdp_domain_dom",
+  "enable_cdp_domain_css",
+  "enable_cdp_domain_page",
+  "enable_long_press_menu",
+  "enable_highlight_touch",
+  "enable_preview_screen_shot",
+  "enable_pixel_copy",
+  "enable_fsp_screenshot",
+] as const;
+export type GlobalKeys = (typeof GLOBAL_SWITCH_KEYS)[number];
 export type GetGlobalSwitchRequest = CustomizedEvent<"GetGlobalSwitch", {
   client_id: number;
   session_id: number;

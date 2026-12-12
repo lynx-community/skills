@@ -41,6 +41,7 @@ class SetupAwareTransport implements TargetTransport {
   }
 
   async connect(options: TransportConnectOptions): Promise<Connection<unknown, unknown>> {
+    options.signal?.throwIfAborted();
     if (options.deviceId !== this.#deviceId) {
       throw new Error(`Unexpected deviceId: ${options.deviceId}`);
     }
@@ -50,11 +51,8 @@ class SetupAwareTransport implements TargetTransport {
     const connectionId = ++this.connectCalls;
     const dispose = () => {
       this.disposeCalls += 1;
-      options.signal?.removeEventListener("abort", abortHandler);
       closeReadable?.();
     };
-    const abortHandler = () => closeReadable?.();
-    options.signal?.addEventListener("abort", abortHandler, { once: true });
     const messages: { kind: string; port: number }[] = [];
     this.messagesByConnection.set(connectionId, messages);
 

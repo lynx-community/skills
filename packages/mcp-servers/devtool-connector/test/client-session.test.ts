@@ -125,4 +125,150 @@ describe("Connector.openClientSession", () => {
     );
     assert.equal(connectCount, 0);
   });
+
+  test("supports getGlobalSwitch, setGlobalSwitch, callApp, sub-openCDPSession, and setup-scoped connectTimeoutMs", async () => {
+    let connectCount = 0;
+    let disposeCount = 0;
+    const switches = new Map<string, boolean>([["enable_debug_mode", false]]);
+
+    const transport: Transport = {
+      id: "android",
+      async close() {},
+      async listAvailableTargets() {
+        return [{ deviceId: "device-1", port: 8901 }];
+      },
+      async connect() {
+        connectCount += 1;
+        let outputController!: ReadableStreamDefaultController<unknown>;
+        return {
+          readable: new ReadableStream<unknown>({
+            start(c) {
+              outputController = c;
+            },
+          }),
+          writable: new WritableStream<unknown>({
+            write(chunk) {
+              const msg = chunk as {
+                data?: {
+                  id?: number;
+                  type?: string;
+                  data?: {
+                    session_id?: number;
+                    message?: Record<string, unknown>;
+                  };
+                };
+              };
+              const type = msg.data?.type;
+              const inner = msg.data?.data?.message ?? {};
+              if (type === "GetGlobalSwitch") {
+                const key = String(inner["global_key"]);
+                outputController.enqueue({
+                  event: "Customized",
+                  data: {
+                    type: "GetGlobalSwitch",
+                    id: msg.data?.id,
+                    data: {
+                      client_id: 8901,
+                      session_id: -1,
+                      message: { global_value: switches.get(key) ?? false },
+                    },
+                  },
+                });
+              } else if (type === "SetGlobalSwitch") {
+                switches.set(String(inner["global_key"]), Boolean(inner["global_value"]));
+                outputController.enqueue({
+                  event: "Customized",
+                  data: {
+                    type: "SetGlobalSwitch",
+                    id: msg.data?.id,
+                    data: { client_id: 8901, session_id: -1, message: "{}" },
+                  },
+                });
+              } else if (type === "App") {
+                outputController.enqueue({
+                  event: "Customized",
+                  data: {
+                    type: "App",
+                    data: {
+                      session_id: -1,
+                      message: JSON.stringify({
+                        id: inner["id"],
+                        result: JSON.stringify({ code: 0, message: "ok", ip: "10.0.0.2" }),
+                      }),
+                    },
+                  },
+                });
+              } else if (type === "CDP") {
+                outputController.enqueue({
+                  event: "Customized",
+                  data: {
+                    type: "CDP",
+                    data: {
+                      session_id: msg.data?.data?.session_id ?? -1,
+                      message: JSON.stringify({
+                        id: inner["id"],
+                        result: { started: true },
+                      }),
+                    },
+                  },
+                });
+              }
+            },
+          }),
+          async [Symbol.asyncDispose]() {
+            disposeCount += 1;
+          },
+        };
+      },
+    };
+
+    const connector = new Connector([transport]);
+    const clientId = ClientId.serialize("android", "device-1", 8901);
+
+    {
+      await using session = await connector.openClientSession(clientId, { connectTimeoutMs: 40 });
+      assert.equal(await session.getGlobalSwitch("enable_debug_mode"), false);
+      await session.setGlobalSwitch("enable_debug_mode", true);
+      assert.equal(await session.getGlobalSwitch("enable_debug_mode"), true);
+
+      // connectTimeoutMs must disarm once connected so later calls remain alive.
+      await new Promise(resolve => setTimeout(resolve, 60));
+
+      const appRes = await session.callApp<{ code: number; ip: string }>("App.RemoteIP");
+      assert.equal(appRes.ip, "10.0.0.2");
+
+      {
+        await using cdp = session.openCDPSession(-1);
+        const startRes = await cdp.call<{ started: boolean }>("Recording.start", {}, { timeoutMs: 200 });
+        assert.deepEqual(startRes, { started: true });
+      }
+
+      // Closing the attached CDPSession must leave the parent ClientSession open.
+      assert.equal(await session.getGlobalSwitch("enable_debug_mode"), true);
+    }
+
+    assert.equal(connectCount, 1);
+    assert.equal(disposeCount, 1);
+
+    // Hung transport.connect must reject promptly via connectTimeoutMs.
+    const stalledTransport: Transport = {
+      id: "android",
+      async close() {},
+      async listAvailableTargets() {
+        return [{ deviceId: "device-2", port: 8901 }];
+      },
+      connect({ signal }) {
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      },
+    };
+    const stalledConnector = new Connector([stalledTransport]);
+    await assert.rejects(
+      stalledConnector.openClientSession(ClientId.serialize("android", "device-2", 8901), {
+        connectTimeoutMs: 25,
+      }),
+      /timeout/iu,
+    );
+  });
 });

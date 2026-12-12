@@ -11,15 +11,19 @@ import {
   type CDPSessionOptions,
   type CDPSessionStreamOptions,
   type CDPWaitForEventOptions,
+  type ClientCallOptions,
   type ClientCustomizedStreamOptions,
   type ClientSession,
   type ClientSessionOptions,
   type ClientWaitForCustomizedOptions,
   type ClientWaitForMessageOptions,
+  combineSignalWithTimeout,
   createCDPSession,
   createClientSession,
   type CustomizedEventEnvelope,
+  type GlobalSwitchEntry,
   type InternalClientSession,
+  listGlobalSwitches,
   MAIN_THREAD_SUPPORTED_DOMAINS,
   type ManagedEventStream,
 } from "./session.ts";
@@ -44,7 +48,6 @@ import {
   type Client,
   type ClientList,
   type ClientTransport,
-  type Connection,
   DEFAULT_AVAILABLE_PORTS,
   isClientTransport,
   isTargetTransport,
@@ -59,15 +62,12 @@ import {
 } from "./transport/transport.ts";
 import {
   type AppInfo,
-  type AppResponseMessage,
   type CDPRequestMessage,
   createCorrelatedFilter,
   type GlobalKeys,
   type InitializeRequest,
-  isGetGlobalSwitchResponse,
   isInitializeResponse,
   isListSessionResponse,
-  isSetGlobalSwitchResponse,
   type ListSessionResponse,
   type Response,
   type Session,
@@ -90,7 +90,7 @@ interface OutputStream<O> extends AsyncDisposable, ReadableStream<O> {
   inputClosed: Promise<void>;
 }
 
-export { ClientId, DEFAULT_AVAILABLE_PORTS, isClientTransport, isTargetTransport, Platform };
+export { ClientId, DEFAULT_AVAILABLE_PORTS, isClientTransport, isTargetTransport, listGlobalSwitches, Platform };
 export type {
   BaseTransport,
   Client,
@@ -110,12 +110,14 @@ export type {
   CDPSessionOptions,
   CDPSessionStreamOptions,
   CDPWaitForEventOptions,
+  ClientCallOptions,
   ClientCustomizedStreamOptions,
   ClientSession,
   ClientSessionOptions,
   ClientWaitForCustomizedOptions,
   ClientWaitForMessageOptions,
   CustomizedEventEnvelope,
+  GlobalSwitchEntry,
   ManagedEventStream,
 };
 
@@ -362,34 +364,9 @@ export class Connector {
     method: string,
     params?: Params,
   ): Promise<Output> {
-    const id = nextRequestId();
     const signal = AbortSignal.timeout(10_000);
     await using session = await this.#openClientSession(clientId, { signal });
-    const responsePromise = session.waitForCustomized<AppResponseMessage>("App", {
-      id,
-      description: `Customized App`,
-      signal,
-    });
-    session.sendCustomized(
-      "App",
-      {
-        id,
-        method,
-        params: /** App message requires params to be an object */ { ...params },
-      },
-      -1,
-    );
-    const [message] = await Promise.all([responsePromise, session.writesSettled]);
-    let parsed: { code: number | string; message: string };
-    try {
-      parsed = JSON.parse(message.result) as { code: number | string; message: string };
-    } catch (err) {
-      throw new Error("Failed to parse App response message", { cause: err });
-    }
-    if (/** Android */ parsed.code !== 0 && /** iOS */ parsed.code !== "0") {
-      throw new Error(`App request ${method} error: ${parsed.message}`, { cause: message });
-    }
-    return parsed as unknown as Output;
+    return await session.callApp<Output, Params>(method, params, { signal });
   }
 
   /**
@@ -478,47 +455,16 @@ export class Connector {
     }));
   }
 
-  async getGlobalSwitch(
-    clientId: string,
-    key: GlobalKeys,
-  ): Promise<boolean> {
-    const id = nextRequestId();
+  async getGlobalSwitch(clientId: string, key: GlobalKeys): Promise<boolean> {
     const signal = AbortSignal.timeout(10_000);
     await using session = await this.#openClientSession(clientId, { signal });
-    const responsePromise = session.waitForMessage(
-      createCorrelatedFilter(isGetGlobalSwitchResponse, id),
-      {
-        description: "Customized GetGlobalSwitch",
-        signal,
-      },
-    );
-    session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
-    const [{ data: { data: { message } } }] = await Promise.all([responsePromise, session.writesSettled]);
-
-    if (typeof message === "object") {
-      return message?.global_value === "true" || message?.global_value === true;
-    } else {
-      return message === "true" || message === true;
-    }
+    return await session.getGlobalSwitch(key, { signal });
   }
 
-  async setGlobalSwitch(
-    clientId: string,
-    key: GlobalKeys,
-    value: boolean,
-  ): Promise<void> {
-    const id = nextRequestId();
+  async setGlobalSwitch(clientId: string, key: GlobalKeys, value: boolean): Promise<void> {
     const signal = AbortSignal.timeout(10_000);
     await using session = await this.#openClientSession(clientId, { signal });
-    const responsePromise = session.waitForMessage(
-      createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-      {
-        description: "Customized SetGlobalSwitch",
-        signal,
-      },
-    );
-    session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
-    await Promise.all([responsePromise, session.writesSettled]);
+    await session.setGlobalSwitch(key, value, { signal });
   }
 
   async openClientSession(
@@ -585,31 +531,32 @@ export class Connector {
     options: ClientSessionOptions = {},
     explicitTransport?: Transport,
   ): Promise<InternalClientSession> {
-    options.signal?.throwIfAborted();
+    const connectSignal = combineSignalWithTimeout(options.signal, options.connectTimeoutMs);
+    connectSignal?.throwIfAborted();
     const { transportId, deviceId, port } = this.#resolveClientId(clientId);
     const transport = explicitTransport ?? this.#resolveTransport(transportId);
-    options.signal?.throwIfAborted();
+    connectSignal?.throwIfAborted();
 
     const conn = transport instanceof DaemonTransport
       ? await transport.connect<unknown, Response>({
         transportId,
         deviceId,
         port,
-        signal: options.signal,
+        signal: connectSignal,
       })
       : await transport.connect<unknown, Response>({
         deviceId,
         port,
-        signal: options.signal,
+        signal: connectSignal,
       });
 
-    if (options.signal?.aborted) {
+    if (connectSignal?.aborted) {
       try {
         await conn[Symbol.asyncDispose]();
       } catch {
         // Ignore cleanup failure when connect signal is already aborted.
       }
-      options.signal.throwIfAborted();
+      connectSignal.throwIfAborted();
     }
 
     return createClientSession({
@@ -799,122 +746,42 @@ export class Connector {
     port: number,
     discoverySignal: AbortSignal,
   ): Promise<AppInfo> {
-    const lifetime = new AbortController();
-    const forwardStageSignal = (signal: AbortSignal): () => void => {
-      const abort = () => lifetime.abort(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
-      try {
-        lifetime.signal.throwIfAborted();
-      } catch (err) {
-        signal.removeEventListener("abort", abort);
-        throw err;
-      }
-      return () => signal.removeEventListener("abort", abort);
-    };
-
-    const exchange = async <T extends Response>(
-      connection: Connection<Response, unknown>,
-      message: unknown,
-      predicate: (response: Response) => response is T,
-      signal: AbortSignal,
-    ): Promise<T> => {
-      const stopForwardingSignal = forwardStageSignal(signal);
-      try {
-        signal.throwIfAborted();
-        const writer = connection.writable.getWriter();
-        debug("connect input stream send %o", JSON.stringify(message));
-        await writer.write(message).finally(() => writer.releaseLock());
-
-        signal.throwIfAborted();
-        for await (const value of connection.readable.values({ preventCancel: true })) {
-          signal.throwIfAborted();
-          debug("connect output stream receive %O", value);
-          if (predicate(value)) return value;
-        }
-        signal.throwIfAborted();
-        throw new Error("Connection closed before receiving the expected response");
-      } catch (err) {
-        signal.throwIfAborted();
-        throw err;
-      } finally {
-        stopForwardingSignal();
-      }
-    };
-
-    const stopForwardingDiscovery = forwardStageSignal(discoverySignal);
-    await using connection = await transport.connect<unknown, Response>({
-      deviceId,
-      port,
-      signal: lifetime.signal,
-    }).finally(stopForwardingDiscovery);
-    const register = await exchange(
-      connection,
-      { event: "Initialize", data: port } satisfies InitializeRequest,
-      isInitializeResponse,
-      discoverySignal,
+    await using session = await this.#openClientSession(
+      ClientId.serialize(transport.id, deviceId, port),
+      { signal: discoverySignal },
+      transport,
     );
+    const registerPromise = session.waitForMessage(isInitializeResponse, {
+      description: "Initialize",
+      signal: discoverySignal,
+    });
+    session.send({ event: "Initialize", data: port } satisfies InitializeRequest);
+    const [register] = await Promise.all([registerPromise, session.writesSettled]);
 
     for (const { key, value, required } of clientSetupSwitches) {
       try {
-        const id = nextRequestId();
-        await exchange(
-          connection,
-          {
-            event: "Customized",
-            data: {
-              type: "SetGlobalSwitch",
-              id,
-              data: {
-                client_id: port,
-                session_id: -1,
-                message: { global_key: key, global_value: value },
-              },
-              sender: port,
-            },
-          },
-          createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-          AbortSignal.timeout(3_000),
-        );
+        await session.setGlobalSwitch(key, value, { timeoutMs: 3_000 });
       } catch (err) {
         debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
         if (required) throw err;
       }
     }
-
     return register.data.info;
   }
 
   async #setupClient(transport: Transport, clientId: string): Promise<void> {
     const { deviceId, port } = this.#resolveClientId(clientId);
-    let session: InternalClientSession | undefined;
     try {
-      session = await this.#openClientSession(
-        clientId,
-        { signal: AbortSignal.timeout(3_000) },
-        transport,
-      );
+      await using session = await this.#openClientSession(clientId, { connectTimeoutMs: 3_000 }, transport);
       for (const { key, value } of clientSetupSwitches) {
         try {
-          const id = nextRequestId();
-          const signal = AbortSignal.timeout(3_000);
-          const responsePromise = session.waitForMessage(
-            createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-            {
-              description: "Customized SetGlobalSwitch",
-              signal,
-            },
-          );
-          session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
-          await Promise.all([responsePromise, session.writesSettled]);
+          await session.setGlobalSwitch(key, value, { timeoutMs: 3_000 });
         } catch (err) {
           debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
         }
       }
     } catch (err) {
       debug(`setupClient ${deviceId}:${port} session failed %O`, err);
-    } finally {
-      await session?.close().catch(() => {});
     }
   }
 }
