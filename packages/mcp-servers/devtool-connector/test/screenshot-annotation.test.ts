@@ -47,8 +47,47 @@ function pixel(image: ReturnType<typeof jpeg.decode>, x: number, y: number): [nu
   return [image.data[offset]!, image.data[offset + 1]!, image.data[offset + 2]!];
 }
 
-test("annotateScreenshot draws numbered refs into one JPEG and returns matching pixel boxes", () => {
-  const result = annotateScreenshot({
+test("annotateScreenshot preserves RGB colors in a simulator JPEG with RGB component IDs", async () => {
+  // An 8x8 frame captured from a solid #f8f6f0 LynxView.
+  const frame = { x: 0, y: 0, width: 8, height: 8 };
+  const rgbJpeg = Buffer.from(
+    "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      + "/8AAEQgACAAIA1IRAEcRAEIRAP/EABQAAQAAAAAAAAAAAAAAAAAAAAr/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADANSAEcAQgAAPwB4B2BwD//Z",
+    "base64",
+  );
+
+  // Keep the scan and frame component IDs in sync. Only APP14 identifies
+  // the numeric-ID variant as RGB. Only SOF identifies the untagged one.
+  const numeric = Buffer.from(rgbJpeg);
+  const sof = numeric.indexOf(Buffer.from([0xFF, 0xC0]));
+  const sos = numeric.indexOf(Buffer.from([0xFF, 0xDA]));
+  for (let i = 0; i < 3; i++) {
+    numeric[sof + 10 + i * 3] = i + 1;
+    numeric[sos + 5 + i * 2] = i + 1;
+  }
+  const untagged = Buffer.concat([rgbJpeg.subarray(0, 2), rgbJpeg.subarray(18)]);
+  for (const input of [rgbJpeg, numeric, untagged]) {
+    const result = await annotateScreenshot({ jpeg: input, frame, viewport: frame, refs: [] });
+    const [red, green, blue] = pixel(jpeg.decode(result.jpeg), 4, 4);
+    assert.ok(Math.abs(red - 248) < 5 && Math.abs(green - 246) < 5 && Math.abs(blue - 240) < 5);
+  }
+});
+
+test("annotateScreenshot keeps the default color conversion for YCbCr JPEGs", async () => {
+  const frame = { x: 0, y: 0, width: 80, height: 80 };
+  const data = Buffer.alloc(80 * 80 * 4, Buffer.from([32, 128, 224, 255]));
+  const result = await annotateScreenshot({
+    jpeg: jpeg.encode({ width: 80, height: 80, data }, 95).data,
+    frame,
+    viewport: frame,
+    refs: [makeRef("@e1", { x: 10, y: 15, width: 20, height: 20 })],
+  });
+  const [red, green, blue] = pixel(jpeg.decode(result.jpeg), 70, 70);
+  assert.ok(Math.abs(red - 32) < 5 && Math.abs(green - 128) < 5 && Math.abs(blue - 224) < 5);
+});
+
+test("annotateScreenshot draws numbered refs into one JPEG and returns matching pixel boxes", async () => {
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(200, 400),
     frame: { x: 10, y: 20, width: 100, height: 200 },
     viewport: { x: 10, y: 20, width: 100, height: 200 },
@@ -82,8 +121,8 @@ test("annotateScreenshot draws numbered refs into one JPEG and returns matching 
   assert.ok(red > blue + 30);
 });
 
-test("annotateScreenshot maps inset DOM viewport coordinates through the full screencast frame", () => {
-  const result = annotateScreenshot({
+test("annotateScreenshot maps inset DOM viewport coordinates through the full screencast frame", async () => {
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(414, 875),
     frame: { x: 0, y: 0, width: 414, height: 875 },
     viewport: { x: 0, y: 36, width: 414, height: 839 },
@@ -93,11 +132,11 @@ test("annotateScreenshot maps inset DOM viewport coordinates through the full sc
   assert.deepEqual(result.annotations[0]?.box, { x: 169, y: 47, width: 75, height: 27 });
 });
 
-test("annotateScreenshot skips non-interactive, hidden, malformed, and non-overlapping refs", () => {
+test("annotateScreenshot skips non-interactive, hidden, malformed, and non-overlapping refs", async () => {
   const nonInteractive = makeRef("@e2", { x: 10, y: 10, width: 20, height: 20 });
   nonInteractive.flags.interactive = false;
   const malformed = makeRef("node", { x: 10, y: 10, width: 20, height: 20 });
-  const result = annotateScreenshot({
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(100, 100),
     frame: { x: 0, y: 0, width: 100, height: 100 },
     viewport: { x: 0, y: 0, width: 100, height: 100 },
@@ -115,7 +154,7 @@ test("annotateScreenshot skips non-interactive, hidden, malformed, and non-overl
   assert.equal(result.height, 100);
 });
 
-test("annotateScreenshot removes generic and duplicate parent-child boxes", () => {
+test("annotateScreenshot removes generic and duplicate parent-child boxes", async () => {
   const parent = makeRef("@e2", { x: 10, y: 10, width: 60, height: 30 });
   const duplicateChild = makeRef("@e3", { x: 10, y: 10, width: 60, height: 30 });
   duplicateChild.parentRef = parent.ref;
@@ -125,7 +164,7 @@ test("annotateScreenshot removes generic and duplicate parent-child boxes", () =
   const scroll = makeRef("@e5", { x: 0, y: 0, width: 100, height: 100 }, true, "scrollable");
   scroll.flags.scrollable = true;
 
-  const result = annotateScreenshot({
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(100, 100),
     frame: { x: 0, y: 0, width: 100, height: 100 },
     viewport: { x: 0, y: 0, width: 100, height: 100 },
@@ -135,8 +174,8 @@ test("annotateScreenshot removes generic and duplicate parent-child boxes", () =
   assert.deepEqual(result.annotations.map(annotation => annotation.ref), ["@e2", "@e4", "@e5"]);
 });
 
-test("annotateScreenshot uses distinct colors for meaningful overlapping targets", () => {
-  const result = annotateScreenshot({
+test("annotateScreenshot uses distinct colors for meaningful overlapping targets", async () => {
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(100, 100),
     frame: { x: 0, y: 0, width: 100, height: 100 },
     viewport: { x: 0, y: 0, width: 100, height: 100 },
@@ -154,10 +193,10 @@ test("annotateScreenshot uses distinct colors for meaningful overlapping targets
   assert.ok(secondBlue > secondGreen + 30);
 });
 
-test("annotateScreenshot renders viewport-sized scroll containers as badge-only", () => {
+test("annotateScreenshot renders viewport-sized scroll containers as badge-only", async () => {
   const scroll = makeRef("@e1", { x: 0, y: 0, width: 100, height: 100 }, true, "scrollable");
   scroll.flags.scrollable = true;
-  const result = annotateScreenshot({
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(300, 300),
     frame: { x: 0, y: 0, width: 100, height: 100 },
     viewport: { x: 0, y: 0, width: 100, height: 100 },
@@ -170,8 +209,8 @@ test("annotateScreenshot renders viewport-sized scroll containers as badge-only"
   assert.deepEqual(result.annotations.map(annotation => annotation.ref), ["@e1"]);
 });
 
-test("annotateScreenshot caps high-DPR label size", () => {
-  const result = annotateScreenshot({
+test("annotateScreenshot caps high-DPR label size", async () => {
+  const result = await annotateScreenshot({
     jpeg: makeJpeg(300, 300),
     frame: { x: 0, y: 0, width: 100, height: 100 },
     viewport: { x: 0, y: 0, width: 100, height: 100 },
@@ -191,8 +230,8 @@ test("annotateScreenshot caps high-DPR label size", () => {
   assert.ok(firstColoredRow >= 116, `the capped label should start near y=122, got y=${firstColoredRow}`);
 });
 
-test("annotateScreenshot rejects invalid viewport and image input", () => {
-  assert.throws(
+test("annotateScreenshot rejects invalid viewport and image input", async () => {
+  await assert.rejects(
     () =>
       annotateScreenshot({
         jpeg: makeJpeg(10, 10),
@@ -202,7 +241,7 @@ test("annotateScreenshot rejects invalid viewport and image input", () => {
       }),
     ScreenshotAnnotationError,
   );
-  assert.throws(
+  await assert.rejects(
     () =>
       annotateScreenshot({
         jpeg: Buffer.from("not a jpeg"),
@@ -212,7 +251,7 @@ test("annotateScreenshot rejects invalid viewport and image input", () => {
       }),
     /not a decodable JPEG/u,
   );
-  assert.throws(
+  await assert.rejects(
     () =>
       annotateScreenshot({
         jpeg: makeJpeg(100, 200),
