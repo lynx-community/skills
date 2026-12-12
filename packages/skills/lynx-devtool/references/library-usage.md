@@ -214,6 +214,31 @@ cdpSession.send("Runtime.enable");
 console.log(await firstConsoleEvent);
 ```
 
+## Example: combine client-level switches, App calls, and CDP on one connection
+
+Use `connector.openClientSession` when a workflow mixes global switches, `App.*` methods, and sessionless or per-view CDP on the same DebugRouter connection.
+
+```js
+import { createDefaultConnector } from "agent-lynx/connector";
+
+const connector = createDefaultConnector();
+const [client] = await connector.listClients();
+if (!client) throw new Error("No Lynx clients found");
+
+await using clientSession = await connector.openClientSession(client.id, {
+  connectTimeoutMs: 10_000,
+});
+
+if (!(await clientSession.getGlobalSwitch("enable_devtool"))) {
+  await clientSession.setGlobalSwitch("enable_devtool", true);
+}
+
+await clientSession.callApp("App.openPage", { url: "lynx://example/page" });
+
+await using cdp = clientSession.openCDPSession(-1);
+console.log(await cdp.call("Memory.getAllMemoryUsage"));
+```
+
 ## Example: construct transports manually
 
 Use manual construction only when you intentionally need to bypass the daemon
