@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import * as jpeg from "jpeg-js";
+import { PNG } from "pngjs";
 import type { ScreenshotAnnotation } from "./contract.ts";
 import {
   type Box,
@@ -343,23 +343,42 @@ function placeLabel(
 }
 
 export interface AnnotateScreenshotOptions {
-  jpeg: Buffer;
+  png: Buffer;
   refs: readonly SnapshotRef[];
   /** Full screencast frame bounds in the same logical coordinate space as snapshot refs. */
   frame: Box;
   /** Visible page bounds used to clip refs, which may be inset within the frame. */
   viewport: Box;
-  quality?: number;
 }
 
 export interface AnnotatedScreenshot {
-  jpeg: Buffer;
+  png: Buffer;
   width: number;
   height: number;
   annotations: ScreenshotAnnotation[];
 }
 
-/** Draw numbered snapshot refs into a JPEG and return matching pixel-space metadata. */
+// Bound allocations before pngjs inflates the device-provided frame. CDP
+// screenshots use non-interlaced PNG, for which pngjs bounds the inflated size.
+function decodeFrame(data: Buffer): PNG {
+  if (data.length < 33 || !data.subarray(0, 16).equals(PNG_HEADER)) {
+    throw new ScreenshotAnnotationError("Expected a PNG frame. Use a runtime that supports PNG screencasts.");
+  }
+  const width = data.readUInt32BE(16);
+  const height = data.readUInt32BE(20);
+  if (width === 0 || height === 0 || width * height > 32_000_000 || data[28] !== 0) {
+    throw new ScreenshotAnnotationError("Expected a non-interlaced PNG frame of at most 32 megapixels.");
+  }
+  try {
+    return PNG.sync.read(data);
+  } catch (error) {
+    throw new ScreenshotAnnotationError("The captured frame is not a decodable PNG.", { cause: error });
+  }
+}
+
+const PNG_HEADER = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+
+/** Draw numbered snapshot refs into a PNG and return matching pixel-space metadata. */
 export function annotateScreenshot(options: AnnotateScreenshotOptions): AnnotatedScreenshot {
   if (options.viewport.width <= 0 || options.viewport.height <= 0) {
     throw new ScreenshotAnnotationError("The snapshot viewport must have positive dimensions.");
@@ -375,27 +394,13 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
     throw new ScreenshotAnnotationError("The screencast frame must have finite, positive bounds.");
   }
 
-  let image: RasterImage;
-  try {
-    image = jpeg.decode(options.jpeg, {
-      useTArray: true,
-      formatAsRGBA: true,
-      maxResolutionInMP: 32,
-      maxMemoryUsageInMB: 256,
-    });
-  } catch (error) {
-    throw new ScreenshotAnnotationError("The captured frame is not a decodable JPEG.", { cause: error });
-  }
-  if (image.width <= 0 || image.height <= 0) {
-    throw new ScreenshotAnnotationError("The captured JPEG has invalid dimensions.");
-  }
-
+  const image = decodeFrame(options.png);
   const scaleX = image.width / options.frame.width;
   const scaleY = image.height / options.frame.height;
   const scaleDifference = Math.abs(scaleX - scaleY) / Math.max(scaleX, scaleY);
   if (scaleDifference > 0.02) {
     throw new ScreenshotAnnotationError(
-      "The screencast frame metadata does not match the captured JPEG aspect ratio.",
+      "The screencast frame metadata does not match the captured PNG aspect ratio.",
     );
   }
   const entries: Array<Omit<RenderAnnotation, "colorIndex">> = [];
@@ -464,14 +469,13 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
   }
 
   try {
-    const encoded = jpeg.encode(image, options.quality ?? 80);
     return {
-      jpeg: Buffer.from(encoded.data),
+      png: PNG.sync.write(image, { deflateLevel: 3 }),
       width: image.width,
       height: image.height,
       annotations,
     };
   } catch (error) {
-    throw new ScreenshotAnnotationError("Failed to encode the annotated JPEG.", { cause: error });
+    throw new ScreenshotAnnotationError("Failed to encode the annotated PNG.", { cause: error });
   }
 }

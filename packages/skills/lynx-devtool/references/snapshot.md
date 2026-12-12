@@ -45,4 +45,4 @@ agent-lynx wait (--text <text> | --ref <@eN>) [--timeout <ms>] [--interval <ms>]
 - `-j, --json`: Emit a structured JSON result envelope (`{ ok, action, data }`).
 - `--compact`: Supported on `snapshot`, `tap`, `long-press`, `fill`, `clear`, and `scroll`. Emits single-line JSON when combined with `--json`.
 
-For visual ref labels drawn onto a JPEG (`screenshot --annotate`), see [Annotated Screenshots](screenshot-annotate.md).
+For visual ref labels drawn onto a PNG (`screenshot --annotate`), see [Annotated Screenshots](screenshot-annotate.md).

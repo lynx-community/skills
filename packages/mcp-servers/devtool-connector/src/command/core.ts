@@ -741,10 +741,9 @@ export class ActionCore {
     try {
       const capturedFrame = await captureScreenshotFrame(ctx.connector, clientId, sessionId, {
         fullscreen,
-        quality: 80,
+        format: annotate ? "png" : "jpeg",
         signal,
       });
-      const jpegBase64 = capturedFrame.data;
       let snapshot: CommandData<"screenshot">["snapshot"];
       let frameBounds: Box | undefined;
       if (annotate) {
@@ -801,14 +800,22 @@ export class ActionCore {
         });
         this.#snapshots.set(snapshotKey, { createdAt: Date.now(), viewport, refs: updated });
       }
-      let annotated: ReturnType<typeof annotateScreenshot> | undefined;
       if (snapshot?.viewport && frameBounds) {
         try {
-          annotated = annotateScreenshot({
-            jpeg: Buffer.from(jpegBase64, "base64"),
+          const annotated = annotateScreenshot({
+            png: Buffer.from(capturedFrame.data, "base64"),
             refs: snapshot.refs,
             frame: frameBounds,
             viewport: snapshot.viewport,
+          });
+          return ok("screenshot", {
+            clientId,
+            sessionId,
+            pngBase64: annotated.png.toString("base64"),
+            width: annotated.width,
+            height: annotated.height,
+            snapshot,
+            annotations: annotated.annotations,
           });
         } catch (error) {
           if (!(error instanceof ScreenshotAnnotationError)) throw error;
@@ -819,14 +826,7 @@ export class ActionCore {
           });
         }
       }
-      return ok("screenshot", {
-        clientId,
-        sessionId,
-        jpegBase64: annotated?.jpeg.toString("base64") ?? jpegBase64,
-        ...(annotated ? { width: annotated.width, height: annotated.height } : {}),
-        ...(snapshot ? { snapshot } : {}),
-        ...(annotated ? { annotations: annotated.annotations } : {}),
-      });
+      return ok("screenshot", { clientId, sessionId, jpegBase64: capturedFrame.data });
     } catch (error) {
       if (!(error instanceof ScreenshotTimeoutError)) throw error;
       return fail("screenshot", error.message, {

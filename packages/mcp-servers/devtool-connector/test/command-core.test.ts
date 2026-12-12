@@ -1,11 +1,11 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import * as jpeg from "jpeg-js";
 import assert from "node:assert/strict";
 import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { PNG } from "pngjs";
 import type { CommandData } from "../src/command/contract.ts";
 import { ActionCore } from "../src/command/core.ts";
 import { NO_CLIENTS_FOUND_MESSAGE } from "../src/command/list-clients.ts";
@@ -123,13 +123,15 @@ function fakeConnector(options: {
   } as unknown as Connector;
 }
 
-function whiteJpeg(width: number, height: number): Buffer {
-  return jpeg.encode({ width, height, data: Buffer.alloc(width * height * 4, 255) }, 95).data;
+function whitePng(width: number, height: number): Buffer {
+  const image = new PNG({ width, height });
+  image.data.fill(255);
+  return PNG.sync.write(image);
 }
 
 function screenshotConnector(
   base: Connector,
-  jpegBase64: string,
+  imageBase64: string,
   inputMessages: unknown[],
   timeline?: string[],
   metadata?: { deviceWidth: number; deviceHeight: number },
@@ -183,7 +185,7 @@ function screenshotConnector(
           timeline?.push(method);
           if (method === "Page.startScreencast") {
             queueMicrotask(() => {
-              const payload = { data: jpegBase64, ...(metadata ? { metadata } : {}) };
+              const payload = { data: imageBase64, ...(metadata ? { metadata } : {}) };
               frameListener?.(payload, { method: "Page.screencastFrame", params: payload });
             });
           }
@@ -428,10 +430,10 @@ describe("ActionCore", () => {
     const calls: CdpCall[] = [];
     const inputMessages: unknown[] = [];
     const timeline: string[] = [];
-    const sourceJpeg = whiteJpeg(300, 500);
+    const sourcePng = whitePng(300, 500);
     const connector = screenshotConnector(
       fakeConnector({ calls, timeline }),
-      sourceJpeg.toString("base64"),
+      sourcePng.toString("base64"),
       inputMessages,
       timeline,
       { deviceWidth: 300, deviceHeight: 500 },
@@ -444,7 +446,10 @@ describe("ActionCore", () => {
     assert.equal(result.ok, true, result.error?.message);
     if (!result.ok) return;
     const data = result.data as CommandData<"screenshot">;
-    assert.notEqual(data.jpegBase64, sourceJpeg.toString("base64"));
+    assert.equal(data.jpegBase64, undefined);
+    assert.ok(data.pngBase64);
+    assert.equal(PNG.sync.read(Buffer.from(data.pngBase64, "base64")).width, 300);
+    assert.notEqual(data.pngBase64, sourcePng.toString("base64"));
     assert.equal(data.width, 300);
     assert.equal(data.height, 500);
     assert.deepEqual(data.annotations?.map(annotation => annotation.ref), ["@e1", "@e2", "@e3"]);
@@ -456,8 +461,7 @@ describe("ActionCore", () => {
       ["Page.startScreencast", "Page.screencastFrameAck", "Page.stopScreencast"],
     );
     assert.deepEqual((inputMessages[0] as { params: unknown }).params, {
-      format: "jpeg",
-      quality: 80,
+      format: "png",
       mode: "lynxview",
     });
     const modeIndex = timeline.indexOf("Page.startScreencast");
@@ -473,7 +477,7 @@ describe("ActionCore", () => {
     const calls: CdpCall[] = [];
     const connector = screenshotConnector(
       fakeConnector({ calls }),
-      whiteJpeg(20, 30).toString("base64"),
+      whitePng(20, 30).toString("base64"),
       [],
     );
 
@@ -490,9 +494,27 @@ describe("ActionCore", () => {
     assert.equal(calls.some(call => call.method === "DOM.getDocumentWithBoxModel"), false);
   });
 
+  const capturedJpeg = Buffer.from("ffd8ffd9", "hex");
+
+  test("annotated screenshot rejects a runtime that sends JPEG despite a PNG request", async () => {
+    const connector = screenshotConnector(fakeConnector(), capturedJpeg.toString("base64"), [], [], {
+      deviceWidth: 300,
+      deviceHeight: 500,
+    });
+    const result = await new ActionCore().execute("screenshot", {
+      clientId: "device:8901",
+      sessionId: 3,
+      annotate: true,
+    }, { connector });
+    assert.equal(result.ok, false);
+    if (result.ok) return;
+    assert.equal(result.error.reason, "invalid-screenshot");
+    assert.match(result.error.message, /Expected a PNG frame/u);
+  });
+
   test("unannotated screenshot preserves the captured JPEG and supports fullscreen", async () => {
     const inputMessages: unknown[] = [];
-    const sourceJpeg = whiteJpeg(20, 30);
+    const sourceJpeg = capturedJpeg;
     const connector = screenshotConnector(fakeConnector(), sourceJpeg.toString("base64"), inputMessages);
     const core = new ActionCore();
 
@@ -505,6 +527,7 @@ describe("ActionCore", () => {
     assert.equal(result.ok, true, result.error?.message);
     if (!result.ok) return;
     const data = result.data as CommandData<"screenshot">;
+    assert.equal(data.pngBase64, undefined);
     assert.equal(data.jpegBase64, sourceJpeg.toString("base64"));
     assert.equal(data.annotations, undefined);
     assert.equal(data.snapshot, undefined);
@@ -540,7 +563,7 @@ describe("ActionCore", () => {
       const calls: CdpCall[] = [];
       const connector = screenshotConnector(
         fakeConnector({ roots: [before, after], calls, hitNodeId: 40 }),
-        whiteJpeg(300, 500).toString("base64"),
+        capturedJpeg.toString("base64"),
         [],
       );
       const core = new ActionCore();
@@ -585,7 +608,7 @@ describe("ActionCore", () => {
 
   test("annotated screenshot rejects fullscreen before capturing a frame", async () => {
     const inputMessages: unknown[] = [];
-    const connector = screenshotConnector(fakeConnector(), whiteJpeg(20, 30).toString("base64"), inputMessages);
+    const connector = screenshotConnector(fakeConnector(), capturedJpeg.toString("base64"), inputMessages);
     const result = await new ActionCore().execute(
       "screenshot",
       { clientId: "device:8901", sessionId: 3, fullscreen: true, annotate: true },

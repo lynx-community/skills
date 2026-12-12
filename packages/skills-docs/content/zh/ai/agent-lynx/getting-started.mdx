@@ -90,7 +90,7 @@ adb -s "$SERIAL" shell am start -a android.intent.action.VIEW -d "'$SCHEMA'" "$A
 agent-lynx list-clients # Output excerpt: [{ "id": "$CLIENT_ID" }]
 agent-lynx list-sessions --client "$CLIENT_ID" # Output excerpt: [{ "session_id": $SESSION_ID }]
 agent-lynx snapshot --client "$CLIENT_ID" --session "$SESSION_ID"
-agent-lynx screenshot --client "$CLIENT_ID" --session "$SESSION_ID" --annotate -o ./page.jpeg
+agent-lynx screenshot --client "$CLIENT_ID" --session "$SESSION_ID" --annotate -o ./page.png
 ```
 
 将 `CLIENT_ID` 设为 `list-clients` 返回的完整 `id`。在 `list-sessions` 的结果中按 URL 选中 Lynx 页面，把它的 `session_id` 赋给 `SESSION_ID`。标注截图会刷新快照，并标出对应的元素引用。接下来可以[检查和操作页面](page-inspection.mdx)。

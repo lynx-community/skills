@@ -45,7 +45,7 @@ test('screenshot --annotate writes one raster image and keeps its fresh snapshot
     text: 'Submit',
     box: { x: 10, y: 20, width: 100, height: 40 },
   };
-  const jpeg = Buffer.from([0xFF, 0xD8, 0xFF, 0xD9]);
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
   const snapshot: SnapshotData = {
     clientId: 'device:8901',
     sessionId: 7,
@@ -76,7 +76,7 @@ test('screenshot --annotate writes one raster image and keeps its fresh snapshot
       data: {
         clientId: 'device:8901',
         sessionId: 7,
-        jpegBase64: jpeg.toString('base64'),
+        pngBase64: png.toString('base64'),
         width: 200,
         height: 400,
         snapshot,
@@ -94,7 +94,7 @@ test('screenshot --annotate writes one raster image and keeps its fresh snapshot
 
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'agent-lynx-annotate-'));
   t.after(() => rm(tempDir, { recursive: true, force: true }));
-  const filePath = path.join(tempDir, 'map.jpeg');
+  const filePath = path.join(tempDir, 'map.png');
   await program.parseAsync([
     'node',
     'agent-lynx',
@@ -118,8 +118,8 @@ test('screenshot --annotate writes one raster image and keeps its fresh snapshot
       annotate: true,
     },
   }]);
-  assert.deepEqual(await readFile(filePath), jpeg);
-  assert.deepEqual(await readdir(tempDir), ['map.jpeg']);
+  assert.deepEqual(await readFile(filePath), png);
+  assert.deepEqual(await readdir(tempDir), ['map.png']);
 
   const result = JSON.parse(output.at(-1) ?? 'null') as {
     ok: true;
@@ -131,7 +131,7 @@ test('screenshot --annotate writes one raster image and keeps its fresh snapshot
   assert.equal(result.data.height, 400);
   assert.deepEqual(result.data.snapshot, snapshot);
   assert.deepEqual(result.data.annotations, [annotation]);
-  assert.equal(JSON.stringify(result).includes('jpegBase64'), false);
+  assert.equal(JSON.stringify(result).includes('pngBase64'), false);
 });
 
 test('screenshot rejects an incomplete annotation response before writing a file', async (t) => {
@@ -143,7 +143,7 @@ test('screenshot rejects an incomplete annotation response before writing a file
       data: {
         clientId: 'device:8901',
         sessionId: 7,
-        jpegBase64: Buffer.from('jpeg').toString('base64'),
+        pngBase64: Buffer.from('png').toString('base64'),
         width: 200,
         height: 400,
         annotations: [],
@@ -162,7 +162,7 @@ test('screenshot rejects an incomplete annotation response before writing a file
     path.join(os.tmpdir(), 'agent-lynx-annotate-invalid-'),
   );
   t.after(() => rm(tempDir, { recursive: true, force: true }));
-  const filePath = path.join(tempDir, 'map.jpeg');
+  const filePath = path.join(tempDir, 'map.png');
   await program.parseAsync([
     'node',
     'agent-lynx',
@@ -180,5 +180,28 @@ test('screenshot rejects an incomplete annotation response before writing a file
   assert.equal(result.ok, false);
   assert.equal(result.error.reason, 'invalid-response');
   assert.deepEqual(await readdir(tempDir), []);
+  process.exitCode = undefined;
+});
+
+test('annotated screenshots reject misleading JPEG paths before capture', async (t) => {
+  const state: ClientState = { calls: [], response: undefined };
+  const output: string[] = [];
+  t.mock.method(console, 'log', (value: unknown) => output.push(String(value)));
+  const program = new Command().option('--no-daemon').exitOverride();
+  registerScreenshotCommand(program, {
+    transports: [],
+    commandClient: commandClient(state),
+  });
+  await program.parseAsync([
+    'node',
+    'agent-lynx',
+    'screenshot',
+    '--annotate',
+    '-o',
+    'map.JPG',
+    '--json',
+  ]);
+  assert.equal(JSON.parse(output.at(-1) ?? 'null').error.reason, 'bad-params');
+  assert.deepEqual(state.calls, []);
   process.exitCode = undefined;
 });

@@ -7,6 +7,7 @@ import { withAbortSignal } from "../with-abort-signal.ts";
 
 export interface CaptureScreenshotOptions {
   fullscreen?: boolean;
+  format?: "jpeg" | "png";
   quality?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -44,7 +45,7 @@ export class ScreenshotTimeoutError extends Error {
 const STATIC_FRAME_WAKEUP_MS = 1_200;
 const STOP_SCREENCAST_CLEANUP_TIMEOUT_MS = 2_000;
 
-/** Capture one JPEG screencast frame, including its logical coordinate metadata. */
+/** Capture one screencast frame (JPEG by default), including its logical coordinate metadata. */
 export async function captureScreenshotFrame(
   connector: Connector,
   clientId: string,
@@ -63,8 +64,8 @@ export async function captureScreenshotFrame(
   timeout.unref();
 
   const screencastParams = {
-    format: "jpeg",
-    quality: options.quality ?? 80,
+    format: options.format ?? "jpeg",
+    ...(options.format === "png" ? {} : { quality: options.quality ?? 80 }),
     mode: options.fullscreen === true ? "fullscreen" : "lynxview",
   };
 
@@ -181,7 +182,7 @@ export async function captureScreenshotFrame(
   return result;
 }
 
-/** Capture one JPEG screencast frame and return only its base64 image data. */
+/** Capture one screencast frame (JPEG by default) and return only its base64 image data. */
 export async function captureScreenshot(
   connector: Connector,
   clientId: string,

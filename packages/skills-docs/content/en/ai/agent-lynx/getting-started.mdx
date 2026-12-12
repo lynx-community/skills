@@ -90,7 +90,7 @@ After opening a Lynx page, run these commands in order.
 agent-lynx list-clients # Output excerpt: [{ "id": "$CLIENT_ID" }]
 agent-lynx list-sessions --client "$CLIENT_ID" # Output excerpt: [{ "session_id": $SESSION_ID }]
 agent-lynx snapshot --client "$CLIENT_ID" --session "$SESSION_ID"
-agent-lynx screenshot --client "$CLIENT_ID" --session "$SESSION_ID" --annotate -o ./page.jpeg
+agent-lynx screenshot --client "$CLIENT_ID" --session "$SESSION_ID" --annotate -o ./page.png
 ```
 
 Set `CLIENT_ID` to the full `id` returned by `list-clients`. In the `list-sessions` output, choose the Lynx page by URL and set `SESSION_ID` to its `session_id`. The annotated screenshot refreshes the snapshot and labels the elements with their refs. Next, try [Page Inspection and Interaction](page-inspection.mdx).
