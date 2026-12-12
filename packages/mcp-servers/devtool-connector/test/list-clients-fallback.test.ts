@@ -197,70 +197,29 @@ describe("Connector listClients fallback", () => {
     t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
-  test("uses an empty HDT fallback after daemon discovery rejects", async (t) => {
-    const hdtTransport = new EmptyHDTTransport();
-    const directTransport = new DirectFallbackProbeTransport();
-    const clients = await new Connector([
-      new RejectingDaemonTransport(new Error("daemon discovery unavailable")),
-      hdtTransport,
-      directTransport,
-    ]).listClients();
-
-    t.assert.deepStrictEqual(clients, []);
-    t.assert.equal(hdtTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
-  });
-
-  test("does not fall back after an exclusive daemon lifecycle failure", async (t) => {
+  test("propagates daemon discovery failure directly when DaemonTransport is configured", async (t) => {
     const failure = new TestDaemonLifecycleError(
       "Incompatible daemon still owns the device connection",
     );
-    const hdtTransport = new EmptyHDTTransport();
-    const directTransport = new DirectFallbackProbeTransport();
 
     await t.assert.rejects(
-      new Connector([
-        new RejectingDaemonTransport(failure),
-        hdtTransport,
-        directTransport,
-      ]).listClients(),
+      new Connector([new RejectingDaemonTransport(failure)]).listClients(),
       error => error === failure,
     );
-    t.assert.equal(hdtTransport.listClientsCalls, 0);
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
-  test("does not select a direct transport after daemon lifecycle failure", async (t) => {
-    const failure = new TestDaemonLifecycleError(
-      "Connector daemon could not be recreated safely",
-    );
-    const directTransport = new DirectFallbackProbeTransport(["emulator-5554"]);
-    const connector = new Connector([
-      new RejectingDaemonTransport(failure),
-      directTransport,
-    ]);
-
-    await t.assert.rejects(
-      connector.sendListSessionMessage("direct-fallback:emulator-5554:8901"),
-      error => error === failure,
-    );
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
-  });
-
-  test("aggregates failures when every configured authority rejects", async (t) => {
-    const daemonFailure = new Error("daemon discovery unavailable");
+  test("aggregates failures when every configured direct authority rejects", async (t) => {
     const hdtFailure = new Error("HDT ClientList unavailable");
     const directFailure = new Error("ADB discovery unavailable");
 
     await t.assert.rejects(
       new Connector([
-        new RejectingDaemonTransport(daemonFailure),
         new RejectingHDTTransport(hdtFailure),
         new RejectingDirectTransport(directFailure),
       ]).listClients(),
       (error) => {
         t.assert.ok(error instanceof AggregateError);
-        t.assert.deepStrictEqual(error.errors, [daemonFailure, hdtFailure, directFailure]);
+        t.assert.deepStrictEqual(error.errors, [hdtFailure, directFailure]);
         return true;
       },
     );
@@ -272,17 +231,13 @@ describe("Connector listClients fallback", () => {
 
   test("uses a fulfilled daemon result even when it is empty", async (t) => {
     const daemonTransport = new EmptyDaemonTransport();
-    const hdtTransport = new EmptyHDTTransport();
-    const directTransport = new DirectFallbackProbeTransport();
-    const connector = new Connector([daemonTransport, hdtTransport, directTransport]);
+    const connector = new Connector([daemonTransport]);
 
     const clients = await connector.listClients();
 
     t.assert.deepStrictEqual(clients, []);
     t.assert.deepStrictEqual(clients.transports, ["daemon"]);
     t.assert.equal(daemonTransport.listClientsCalls, 1);
-    t.assert.equal(hdtTransport.listClientsCalls, 0);
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
 
   test("uses a fulfilled HDT result even when it is empty", async (t) => {

@@ -16,7 +16,6 @@ export { CDPOutputTransformStream, CDPRequestTransformStream, CDPResponseTransfo
 
 import { throwClientDiscoveryFailures } from "./client-discovery-errors.ts";
 import { ClientId, type ClientTarget } from "./client-id.ts";
-import { isDaemonLifecycleError } from "./daemon/manager.ts";
 import { nextRequestId } from "./request-id.ts";
 import { DaemonTransport } from "./transport/daemon.ts";
 import { HDTTransport } from "./transport/hdt.ts";
@@ -558,54 +557,32 @@ function attachAbortSignalToStream<T>(
 export class Connector {
   #transports: Transport[];
   #hdtTransports: HDTTransport[];
-  #daemonTransports: DaemonTransport[];
+  #daemonTransport: DaemonTransport | undefined;
 
   constructor(transports: Transport[]) {
+    const daemonTransports = transports.filter((t): t is DaemonTransport => t instanceof DaemonTransport);
+    if (daemonTransports.length > 0 && transports.length > 1) {
+      throw new Error("DaemonTransport cannot be combined with other transports in the same Connector.");
+    }
     this.#transports = transports;
     this.#hdtTransports = transports.filter((t): t is HDTTransport => t instanceof HDTTransport);
-    this.#daemonTransports = transports.filter((t): t is DaemonTransport => t instanceof DaemonTransport);
+    this.#daemonTransport = daemonTransports[0];
   }
 
   async listClients(): Promise<ClientList> {
+    if (this.#daemonTransport) {
+      const daemonTransport = this.#daemonTransport;
+      const clients = await daemonTransport.listClients();
+      await Promise.allSettled(
+        clients.flatMap(({ id }) => this.#setupClient(daemonTransport, id)),
+      );
+      debug("Using clients from daemon transport: %o", clients);
+      return withTransports(clients, clients.transports ?? ["daemon"]);
+    }
+
     const discoveryFailures: unknown[] = [];
 
-    // 0. Try to get clients from daemon transport, which supports multiplexing.
-    const daemonClientResults = await Promise.allSettled(
-      this.#daemonTransports.map(async (transport) => {
-        const clients = await transport.listClients();
-        await Promise.allSettled(
-          clients.flatMap(({ id }) => this.#setupClient(transport, id)),
-        );
-        return clients;
-      }),
-    );
-    const fulfilledDaemonClientResults = daemonClientResults
-      .filter((r) => r.status === "fulfilled");
-    discoveryFailures.push(
-      ...daemonClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
-    );
-    const daemonClients = fulfilledDaemonClientResults.flatMap((r) => r.value);
-
-    if (fulfilledDaemonClientResults.length > 0) {
-      debug("Using clients from daemon transport: %o", daemonClients);
-      return withTransports(
-        daemonClients,
-        fulfilledDaemonClientResults.flatMap(r => r.value.transports ?? ["daemon"]),
-      );
-    }
-
-    const daemonLifecycleFailure = daemonClientResults
-      .filter((result) => result.status === "rejected")
-      .map(result => result.reason)
-      .find(isDaemonLifecycleError);
-    if (daemonLifecycleFailure) {
-      // A lifecycle failure means the daemon may still own the one permitted
-      // debug-router connection. Falling back to HDT/direct transports here
-      // could create a second active connection and break both callers.
-      throw daemonLifecycleFailure;
-    }
-
-    // 1. If no daemon transport fulfilled, try HDT transport, which also supports multiplexing.
+    // 1. Try HDT transport first in direct mode, which supports multiplexing.
     const hdtClientResults = await Promise.allSettled(
       this.#hdtTransports.map(async (transport) => {
         const clients = await transport.listClients();
@@ -627,12 +604,10 @@ export class Connector {
     }
 
     // 2. Try direct connection for other transports.
-    const directTransports = this.#transports
-      .filter(t => !(t instanceof DaemonTransport));
-    const clientListTransports = directTransports
+    const clientListTransports = this.#transports
       .filter(t => !(t instanceof HDTTransport))
       .filter(isClientTransport);
-    const targetProbeTransports = directTransports.filter(isTargetTransport);
+    const targetProbeTransports = this.#transports.filter(isTargetTransport);
 
     const [clientListResults, transportTargets] = await Promise.all([
       Promise.allSettled(
@@ -1265,7 +1240,7 @@ export class Connector {
     { signal, pipeline }: { signal?: AbortSignal | undefined; pipeline?: Pipeline | undefined } = {},
   ): Promise<OutputStream<O>> {
     const { transportId, deviceId, port } = this.#resolveClientId(clientId);
-    const transport = await this.#findTransportWithDeviceId(deviceId, transportId);
+    const transport = this.#resolveTransport(transportId);
 
     return await this.#connect(
       transport,
@@ -1305,7 +1280,7 @@ export class Connector {
   ): Promise<InternalClientSession> {
     options.signal?.throwIfAborted();
     const { transportId, deviceId, port } = this.#resolveClientId(clientId);
-    const transport = explicitTransport ?? await this.#findTransportWithDeviceId(deviceId, transportId);
+    const transport = explicitTransport ?? this.#resolveTransport(transportId);
     options.signal?.throwIfAborted();
 
     const conn = transport instanceof DaemonTransport
@@ -1715,63 +1690,15 @@ export class Connector {
     return parsed;
   }
 
-  async #findTransportWithDeviceId(deviceId: string, transportId?: string): Promise<Transport> {
-    const [onlyTransport] = this.#transports;
-    if (this.#transports.length === 1 && onlyTransport instanceof DaemonTransport) {
-      // The daemon can reuse its pooled target before requiring a fresh device scan.
-      return onlyTransport;
+  #resolveTransport(transportId: string): Transport {
+    if (this.#daemonTransport) {
+      return this.#daemonTransport;
     }
-
-    // Keep the same preference as listClients(): if a daemon transport can see
-    // this device, stick to it for follow-up requests. Otherwise a faster direct
-    // transport can win the race here and bypass the stable daemon path that was
-    // used during discovery, which is exactly what made list-sessions flaky.
-    const daemonTransport = await this.#findTransportWithDeviceIdInPool(this.#daemonTransports, deviceId);
-    if (daemonTransport) {
-      return daemonTransport;
+    const matched = this.#transports.find(t => t.id === transportId);
+    if (matched) {
+      return matched;
     }
-
-    const nonDaemonTransports = this.#transports.filter(t => !(t instanceof DaemonTransport));
-    if (transportId !== undefined) {
-      const matchedById = nonDaemonTransports.find(t => t.id === transportId);
-      if (matchedById) {
-        return matchedById;
-      }
-      throw new Error(`Transport with id: ${transportId} not found`);
-    }
-
-    const transport = await this.#findTransportWithDeviceIdInPool(
-      nonDaemonTransports,
-      deviceId,
-    );
-    if (transport) {
-      return transport;
-    }
-
-    throw new Error(`Device with id: ${deviceId} not found`);
-  }
-
-  async #findTransportWithDeviceIdInPool(transports: Transport[], deviceId: string): Promise<Transport | null> {
-    try {
-      return await Promise.any(
-        transports.map(async (transport) => {
-          if (isTargetTransport(transport)) {
-            const targets = await transport.listAvailableTargets();
-            if (targets.some(target => target.deviceId === deviceId)) return transport;
-          } else if (isClientTransport(transport)) {
-            const clients = await transport.listClients();
-            if (clients.some(client => ClientId.deserialize(client.id)?.deviceId === deviceId)) return transport;
-          }
-          throw new Error("Not found in this transport");
-        }),
-      );
-    } catch (error) {
-      if (error instanceof AggregateError) {
-        const daemonLifecycleFailure = error.errors.find(isDaemonLifecycleError);
-        if (daemonLifecycleFailure) throw daemonLifecycleFailure;
-      }
-      return null;
-    }
+    throw new Error(`Transport with id: ${transportId} not found`);
   }
 
   async #connect<I, O>(
@@ -1850,7 +1777,7 @@ export class Connector {
     signal?: AbortSignal,
   ): Promise<O> {
     const { transportId, deviceId, port } = this.#resolveClientId(clientId);
-    const transport = await this.#findTransportWithDeviceId(deviceId, transportId);
+    const transport = this.#resolveTransport(transportId);
 
     const effectiveSignal = signal ?? AbortSignal.timeout(10_000);
     const outputStream = await this.#connect<I, O>(
