@@ -122,6 +122,14 @@ export type SetGlobalSwitchResponse = CustomizedEvent<"SetGlobalSwitch", {
   message: string;
 }>;
 
+export const DEFAULT_CLIENT_SWITCHES: readonly { readonly key: GlobalKeys; readonly value: boolean }[] = [
+  { key: "enable_devtool", value: true },
+  // `enable_quickjs_debug` is required for `Runtime.*` and `HeapProfiler.*` to work,
+  // so we enable it by default. It won't have effect if the devtool doesn't support quickjs debug.
+  // And it will not turn off `enable_v8` if it's already on, so it won't break v8 debug.
+  { key: "enable_quickjs_debug", value: true },
+];
+
 export type CustomizedResponseMap = {
   App: AppResponse;
   CDP: CDPResponse;

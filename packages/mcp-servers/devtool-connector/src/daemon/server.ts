@@ -846,6 +846,17 @@ export class DevtoolDaemon {
       return;
     }
 
+    const msgType = msg.data?.type;
+    if (msgType !== "GetGlobalSwitch" && msgType !== "SetGlobalSwitch") {
+      try {
+        await deviceConn.ensureDefaultSwitches();
+      } catch (err) {
+        debug("failed to initialize default switches on %s: %O", deviceConn.key, err);
+        session.close(err);
+        return;
+      }
+    }
+
     try {
       // Multiple daemon WS clients share one app-side debug-router port.
       // Keep the app's client id stable even when the upstream WS sender differs.

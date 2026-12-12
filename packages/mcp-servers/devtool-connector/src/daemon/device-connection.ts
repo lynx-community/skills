@@ -3,8 +3,15 @@
 // LICENSE file in the root directory of this source tree.
 import { createDebug } from "obug";
 import { ClientId, type ClientTarget } from "../client-id.ts";
+import { nextRequestId } from "../request-id.ts";
 import type { Connection, Transport, TransportConnectOptions } from "../transport/transport.ts";
-import { type AppInfo, isInitializeResponse, type Response } from "../types.ts";
+import {
+  type AppInfo,
+  DEFAULT_CLIENT_SWITCHES,
+  isInitializeResponse,
+  isSetGlobalSwitchResponse,
+  type Response,
+} from "../types.ts";
 
 const debug = createDebug("devtool-mcp-server:daemon:device-connection");
 
@@ -41,6 +48,10 @@ export class DeviceConnection {
   #resolveRegistered!: (appInfo: AppInfo) => void;
   #rejectRegistered!: (reason?: unknown) => void;
   #registrationSettled = false;
+  #switchesInitialized = false;
+  #switchesSetupPromise: Promise<void> | null = null;
+  #switchAckExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+  readonly #internalSwitchIds = new Set<number>();
 
   /** Populated after a successful Initialize/Register handshake. */
   appInfo: AppInfo | null = null;
@@ -119,6 +130,73 @@ export class DeviceConnection {
     return this.#transport.persistent === true;
   }
 
+  ensureDefaultSwitches(ackExpiryMs = 3_000): Promise<void> {
+    if (this.#switchesInitialized || this.#disposed) {
+      return Promise.resolve();
+    }
+    this.#switchesSetupPromise ??= this.#initializeDefaultSwitches().finally(() => {
+      this.#switchesInitialized = true;
+      this.#switchesSetupPromise = null;
+      if (!this.#disposed && this.#internalSwitchIds.size > 0) {
+        const timer = setTimeout(() => {
+          this.#switchAckExpiryTimer = null;
+          this.#internalSwitchIds.clear();
+        }, ackExpiryMs);
+        timer.unref?.();
+        this.#switchAckExpiryTimer = timer;
+      }
+    });
+    return this.#switchesSetupPromise;
+  }
+
+  async #initializeDefaultSwitches(): Promise<void> {
+    for (const { key, value } of DEFAULT_CLIENT_SWITCHES) {
+      if (this.#disposed) return;
+      const id = nextRequestId();
+      this.#internalSwitchIds.add(id);
+      try {
+        await this.send({
+          event: "Customized",
+          data: {
+            type: "SetGlobalSwitch",
+            id,
+            data: {
+              client_id: this.port,
+              session_id: -1,
+              message: { global_key: key, global_value: value },
+            },
+            sender: this.port,
+          },
+        });
+      } catch (err) {
+        this.#internalSwitchIds.delete(id);
+        throw err;
+      }
+    }
+  }
+
+  #isInternalSwitchAck(message: unknown): boolean {
+    if (
+      this.#internalSwitchIds.size === 0
+      || typeof message !== "object"
+      || message === null
+      || !("event" in message)
+      || !isSetGlobalSwitchResponse(message as Response)
+    ) {
+      return false;
+    }
+    const id = (message as { data?: { id?: unknown } }).data?.id;
+    if (typeof id === "number") {
+      return this.#internalSwitchIds.delete(id);
+    }
+    const first = this.#internalSwitchIds.values().next().value;
+    if (first !== undefined) {
+      this.#internalSwitchIds.delete(first);
+      return true;
+    }
+    return false;
+  }
+
   async send(message: unknown): Promise<void> {
     if (this.#disposed) {
       throw this.#terminalCause ?? new Error(`DeviceConnection ${this.key} is no longer active`);
@@ -167,6 +245,11 @@ export class DeviceConnection {
       disposeCause = err;
     }
 
+    if (this.#switchAckExpiryTimer !== null) {
+      clearTimeout(this.#switchAckExpiryTimer);
+      this.#switchAckExpiryTimer = null;
+    }
+    this.#internalSwitchIds.clear();
     if (awaitReadLoop && !disposeFailed) await this.#readLoopPromise;
     this.#subscribers.clear();
     if (disposeFailed) throw disposeCause;
@@ -204,6 +287,10 @@ export class DeviceConnection {
         // HDT's numeric target IDs.
         if (isClientListMessage(message)) continue;
 
+        if (this.#isInternalSwitchAck(message)) {
+          continue;
+        }
+
         this.#broadcast(message);
       }
     } catch (err) {
@@ -233,6 +320,11 @@ export class DeviceConnection {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#terminalCause = cause;
+    if (this.#switchAckExpiryTimer !== null) {
+      clearTimeout(this.#switchAckExpiryTimer);
+      this.#switchAckExpiryTimer = null;
+    }
+    this.#internalSwitchIds.clear();
     this.#rejectRegistration(cause);
     void this.#startDisposal(!readLoopEnded);
     this.#closeAllSubscribers(cleanEof ? undefined : cause);

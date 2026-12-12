@@ -64,6 +64,7 @@ import {
   type AppInfo,
   type CDPRequestMessage,
   createCorrelatedFilter,
+  DEFAULT_CLIENT_SWITCHES,
   type GlobalKeys,
   type InitializeRequest,
   isInitializeResponse,
@@ -74,17 +75,23 @@ import {
 } from "./types.ts";
 
 const debug = createDebug("devtool-mcp-server:connector");
-const clientSetupSwitches = [
-  { key: "enable_devtool", value: true, required: true },
-  // `enable_quickjs_debug` is required for `Runtime.*` and `HeapProfiler.*` to work,
-  // so we enable it by default. It won't have effect if the devtool doesn't support quickjs debug.
-  // And it will not turn off `enable_v8` if it's already on, so it won't break v8 debug.
-  { key: "enable_quickjs_debug", value: true, required: true },
-] as const satisfies readonly {
-  key: GlobalKeys;
-  value: boolean;
-  required: boolean;
-}[];
+const pendingDirectSetupByTransport = new WeakMap<Transport, Set<string>>();
+
+function markPendingDirectSetup(transport: Transport, clientIds: Iterable<string>): void {
+  let set = pendingDirectSetupByTransport.get(transport);
+  if (!set) {
+    set = new Set();
+    pendingDirectSetupByTransport.set(transport, set);
+  }
+  for (const id of clientIds) {
+    set.add(id);
+  }
+}
+
+function consumePendingDirectSetup(transport: Transport, clientId: string): boolean {
+  const set = pendingDirectSetupByTransport.get(transport);
+  return set ? set.delete(clientId) : false;
+}
 
 interface OutputStream<O> extends AsyncDisposable, ReadableStream<O> {
   inputClosed: Promise<void>;
@@ -223,11 +230,7 @@ export class Connector {
 
   async listClients(): Promise<ClientList> {
     if (this.#daemonTransport) {
-      const daemonTransport = this.#daemonTransport;
-      const clients = await daemonTransport.listClients();
-      await Promise.allSettled(
-        clients.flatMap(({ id }) => this.#setupClient(daemonTransport, id)),
-      );
+      const clients = await this.#daemonTransport.listClients();
       debug("Using clients from daemon transport: %o", clients);
       return withTransports(clients, clients.transports ?? ["daemon"]);
     }
@@ -238,9 +241,7 @@ export class Connector {
     const hdtClientResults = await Promise.allSettled(
       this.#hdtTransports.map(async (transport) => {
         const clients = await transport.listClients();
-        await Promise.allSettled(
-          clients.flatMap(({ id }) => this.#setupClient(transport, id)),
-        );
+        markPendingDirectSetup(transport, clients.map(({ id }) => id));
         return { clients, id: transport.id };
       }),
     );
@@ -265,9 +266,7 @@ export class Connector {
       Promise.allSettled(
         clientListTransports.map(async (transport) => {
           const clients = await transport.listClients();
-          await Promise.allSettled(
-            clients.flatMap(({ id }) => this.#setupClient(transport, id)),
-          );
+          markPendingDirectSetup(transport, clients.map(({ id }) => id));
           return { clients, id: transport.id };
         }),
       ),
@@ -457,13 +456,13 @@ export class Connector {
 
   async getGlobalSwitch(clientId: string, key: GlobalKeys): Promise<boolean> {
     const signal = AbortSignal.timeout(10_000);
-    await using session = await this.#openClientSession(clientId, { signal });
+    await using session = await this.#openClientSession(clientId, { signal, skipDefaultSwitches: true });
     return await session.getGlobalSwitch(key, { signal });
   }
 
   async setGlobalSwitch(clientId: string, key: GlobalKeys, value: boolean): Promise<void> {
     const signal = AbortSignal.timeout(10_000);
-    await using session = await this.#openClientSession(clientId, { signal });
+    await using session = await this.#openClientSession(clientId, { signal, skipDefaultSwitches: true });
     await session.setGlobalSwitch(key, value, { signal });
   }
 
@@ -559,14 +558,40 @@ export class Connector {
       connectSignal.throwIfAborted();
     }
 
-    return createClientSession({
+    const canonicalClientId = ClientId.serialize(transportId, deviceId, port);
+    const session = createClientSession({
       conn,
-      canonicalClientId: ClientId.serialize(transportId, deviceId, port),
+      canonicalClientId,
       deviceId,
       port,
       transportName: transport.constructor.name,
       debug,
     });
+
+    if (
+      !options.skipDefaultSwitches
+      && !(transport instanceof DaemonTransport)
+      && consumePendingDirectSetup(transport, canonicalClientId)
+    ) {
+      for (const { key, value } of DEFAULT_CLIENT_SWITCHES) {
+        if (options.signal?.aborted) break;
+        try {
+          await session.setGlobalSwitch(key, value, {
+            signal: options.signal,
+            timeoutMs: 3_000,
+          });
+        } catch (err) {
+          debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
+        }
+      }
+      if (options.signal?.aborted) {
+        markPendingDirectSetup(transport, [canonicalClientId]);
+        await session.close().catch(() => {});
+        options.signal.throwIfAborted();
+      }
+    }
+
+    return session;
   }
 
   #resolveClientId(clientId: string): ClientId {
@@ -727,7 +752,7 @@ export class Connector {
     const discoverySignal = AbortSignal.timeout(5_000);
     const results = await Promise.allSettled(targets.map(async ({ deviceId, port }) => {
       const numericPort = requireNumericPort(port);
-      const info = await this.#discoverAndSetupClient(transport, deviceId, numericPort, discoverySignal);
+      const info = await this.#discoverClient(transport, deviceId, numericPort, discoverySignal);
       return { id: ClientId.serialize(transport.id, deviceId, numericPort), info, port: numericPort };
     }));
 
@@ -737,10 +762,11 @@ export class Connector {
     if (clients.length === 0) {
       discoverySignal.throwIfAborted();
     }
+    markPendingDirectSetup(transport, clients.map(({ id }) => id));
     return clients;
   }
 
-  async #discoverAndSetupClient(
+  async #discoverClient(
     transport: Transport,
     deviceId: string,
     port: number,
@@ -748,7 +774,7 @@ export class Connector {
   ): Promise<AppInfo> {
     await using session = await this.#openClientSession(
       ClientId.serialize(transport.id, deviceId, port),
-      { signal: discoverySignal },
+      { signal: discoverySignal, skipDefaultSwitches: true },
       transport,
     );
     const registerPromise = session.waitForMessage(isInitializeResponse, {
@@ -757,32 +783,7 @@ export class Connector {
     });
     session.send({ event: "Initialize", data: port } satisfies InitializeRequest);
     const [register] = await Promise.all([registerPromise, session.writesSettled]);
-
-    for (const { key, value, required } of clientSetupSwitches) {
-      try {
-        await session.setGlobalSwitch(key, value, { timeoutMs: 3_000 });
-      } catch (err) {
-        debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
-        if (required) throw err;
-      }
-    }
     return register.data.info;
-  }
-
-  async #setupClient(transport: Transport, clientId: string): Promise<void> {
-    const { deviceId, port } = this.#resolveClientId(clientId);
-    try {
-      await using session = await this.#openClientSession(clientId, { connectTimeoutMs: 3_000 }, transport);
-      for (const { key, value } of clientSetupSwitches) {
-        try {
-          await session.setGlobalSwitch(key, value, { timeoutMs: 3_000 });
-        } catch (err) {
-          debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
-        }
-      }
-    } catch (err) {
-      debug(`setupClient ${deviceId}:${port} session failed %O`, err);
-    }
   }
 }
 
