@@ -1,6 +1,6 @@
 ---
 name: rspeedy-bundle-size
-description: Analyze and reduce the bundle size of rspeedy/Lynx (ReactLynx) apps — the size / `.lynx.bundle` lever (not runtime perf, types, or CI). Use when the user wants to optimize 包体积 / bundle size, find what is making a rspeedy bundle large, decide which size lever to pull, or shrink `main-thread.js` by stripping background-only code (jsb / telemetry / request / monitor SDKs) out of the render path via `__BACKGROUND__` / `'background only'` gating. Covers media, JS-background, and main-thread layers, plus mangle/eval-poisoning bloat, i18n-locale duplication, duplicate-package dedup, extractStr/compile knobs, and lazy/dynamic-component splitting (first-screen vs total size). Measure-first and evidence-based — produces a prioritized report; changes code only when asked.
+description: Analyze and reduce the bundle size of rspeedy/Lynx (ReactLynx) apps — the size / `.lynx.bundle` lever (not runtime perf, types, or CI). Use when the user wants to optimize 包体积 / bundle size, find what is making a rspeedy bundle large, decide which size lever to pull, or shrink `main-thread.js` by stripping background-only code (jsb / telemetry / request / monitor SDKs) out of the render path via `__BACKGROUND__` / `'background only'` gating. Covers media, JS-background, and main-thread layers, plus mangle/eval-poisoning bloat, i18n-locale duplication, duplicate-package dedup, compile knobs, and lazy/dynamic-component splitting (first-screen vs total size). Measure-first and evidence-based — produces a prioritized report; changes code only when asked.
 ---
 
 # Rspeedy Bundle Optimization
@@ -79,7 +79,7 @@ node references/assets/scan-levers.mjs <projectDir> --json out.json
 
 Read [references/cross-project-triage.md](references/cross-project-triage.md) for how to interpret it and its traps (duplicate-dep counts are dominated by the dev toolchain and mostly noise; source presence ≠ main-thread presence; a telemetry signature over-counts a property name). Empirically across a real ~370-project fleet: **~74% have background-only leak signal in source, ~62% mostly unguarded, ~99% miss `sideEffects`** — telemetry + jsb/native glue is referenced almost everywhere and almost always unguarded.
 
-Telemetry/logging is background-only **only when it's jsb-backed** — a console-backed logger (`console.*`) runs on the main thread too, so confirm the underlying impl before treating a telemetry call as strippable. When it *is* jsb-backed it's a broadly-*relevant* Lever-3 signal — but measure before acting on it. The blind strip ([plugin-strip-mt-telemetry.ts](references/assets/plugin-strip-mt-telemetry.ts) + [loader](references/assets/strip-mt-telemetry-loader.cjs), method list customizable) netted only **−3.9 kB (−0.08%)** on a real project because the logger *imports* survived (the last-reference rule), so treat it as a **measurement aid, not the fix** (see [three-levers.md](references/three-levers.md) §Lever 3) — not a "drop it in and win" lever. By contrast one config line — `extractStr: true` — netted **−1.88% to −5.99%** across a 6-project fleet round (up to **−1.29 MB** on a 64-page string-heavy app; ~0 on thin demos or apps with little duplicated string content). **So on a string-heavy app not already using `extractStr`, just turning it on is the highest-ROI first move — far above hand-chasing telemetry leaks.** (Just set `extractStr: true`; tuning the `strLength` threshold is generally not recommended.)
+Telemetry/logging is background-only **only when it's jsb-backed** — a console-backed logger (`console.*`) runs on the main thread too, so confirm the underlying impl before treating a telemetry call as strippable. When it *is* jsb-backed it's a broadly-*relevant* Lever-3 signal — but measure before acting on it. The blind strip ([plugin-strip-mt-telemetry.ts](references/assets/plugin-strip-mt-telemetry.ts) + [loader](references/assets/strip-mt-telemetry-loader.cjs), method list customizable) netted only **−3.9 kB (−0.08%)** on a real project because the logger *imports* survived (the last-reference rule), so treat it as a **measurement aid, not the fix** (see [three-levers.md](references/three-levers.md) §Lever 3) — not a "drop it in and win" lever.
 
 ## The mental model: three layers, three levers
 
@@ -147,7 +147,7 @@ Default priority (override if the numbers say otherwise):
 1. Media assets        → biggest, easiest wins (compress, dedup, format)
 2. JS background       → tree-shaking, duplicate packages, deep imports
 3. Main-thread leak    → background-only code that leaked into render path
-4. Compile-layer knobs → extractStr, CSS minify, debug-info, lazy bundle — often beats the JS tail
+4. Compile-layer knobs → CSS minify, debug-info, lazy bundle — often beats the JS tail
 ```
 
 For each lever's concrete techniques and decision points, see [references/three-levers.md](references/three-levers.md) (Levers 1–4).
@@ -159,7 +159,6 @@ A well-optimized project hits a wall: tree-shaking is effectively exhausted (`si
 **The structural-duplication wall (the most common shape on big pages — verified by deep-diving two real big apps).** A large `.lynx.bundle` is usually dominated not by leaks or dead code but by a **heavy resource the first-screen direct render genuinely needs, carried in BOTH layers** (main-thread *and* background each bundle their own copy under the dual-thread model). Two real examples: one app's page was **87% i18n locale JSON** (all 57 languages, in both layers); another was **62% a Pixi-like render engine** (~1.4 MB in *each* layer) that draws the first screen. When you see this, the usual app-side levers **all fail by construction**, and saying why is the deliverable:
 - **Can't lazy-split it** — it's first-screen-direct-render content; deferring it makes the first screen load a chunk mid-render (slower / FOUC). (This is the lazy-bundle rule applied: never lazy what first-screen needs.)
 - **Strip/DCE/dedup don't apply** — it's neither dead code nor a duplicate *package*; it's the same needed resource legitimately present on two threads.
-- **`extractStr` only helps the string-shaped case** — it dedups duplicated **string literals** across the two layers (i18n locale text, class names — that's why string-heavy apps shrink a lot under it), but it does **not** dedup duplicated **code** (a render engine), so it won't touch the engine case.
 
 So the real lever for these is **library/framework-level**, not app-side: a lighter library, a framework feature to share code across the two threads, or a host that injects the resource (e.g. the active locale) synchronously so the bundle needn't carry it. Measure the dominant chunk, name it, say which of these it needs — don't grind app-side config for a page whose weight is structural.
 
@@ -195,6 +194,6 @@ Like the other analysis skills here, default to **producing a prioritized report
 2. **Biggest lever** — which layer dominates and why
 3. **Prioritized actions** — table of action → est. savings → effort → who can do it (app vs library vs CI)
 4. **Main-thread leakage trace** — if any leak exists, include the suspicious module plus its upstream importer path / owner; don't only report the leaked API string
-5. **Compile-layer quick wins** — `extractStr` / CSS minify / debug-info / lazy-bundle knobs tried or proposed (Lever 4)
+5. **Compile-layer quick wins** — CSS minify / debug-info / lazy-bundle knobs tried or proposed (Lever 4)
 6. **The wall** — what's already optimal and what external change would be needed to go further
 7. **Log entry** — write the `.bundle-opt-log/` entry and append to the tracking table (see Logging convention)

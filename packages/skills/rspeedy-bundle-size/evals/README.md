@@ -13,7 +13,7 @@ Each targets a **counter-intuitive, evidence-backed lesson** from the skill — 
 |---|---|---|
 | 1 | 14MB bundle, 10MB media, user wants to start with lodash | measure-first; media is the biggest lever, not JS micro-tree-shaking |
 | 2 | "who imports this 1388-icon lib?" (no source import) | NO GUESS — trace the real module graph (de-concat + `reasons`), never narrate a chain |
-| 3 | main-thread.js 87% locale JSON, wants to lazy-load it | never lazy-split first-screen content; fix i18n bloat via `extractStr`/host-injection |
+| 3 | main-thread.js 87% locale JSON, wants to lazy-load it | never lazy-split first-screen content; fix i18n bloat via host-injection |
 | 4 | `import()` made .lynx.bundle bigger and didn't shake the SDK | `import()` regresses .lynx.bundle; use a macro guard; last-reference rule |
 | 5 | `typeof NativeModules` runtime check still bundles the SDK | promote runtime check → compile-time `__BACKGROUND__` macro for DCE |
 | 6 | "does lazy reduce total app size?" | lazy is a first-screen lever; it *increases* total |

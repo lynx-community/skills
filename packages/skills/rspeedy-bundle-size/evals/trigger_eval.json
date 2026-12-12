@@ -28,10 +28,6 @@
     "should_trigger": true
   },
   {
-    "query": "extractStr 这个配置对减小 Lynx 的 .lynx.bundle 有用吗?该怎么开",
-    "should_trigger": true
-  },
-  {
     "query": "Will using lazy / dynamic import to split components into dynamic bundles reduce my Lynx app's TOTAL bundle size?",
     "should_trigger": true
   },
