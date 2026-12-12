@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { collectParsedScripts } from '@lynx-js/devtool-connector/_internal/command';
 import { clientId, sessionId } from '../../schema/index.ts';
 import { defineTool } from '../defineTool.ts';
 
@@ -17,28 +18,16 @@ export const ListScripts = /*#__PURE__*/ defineTool({
     sessionId,
   },
   async handler({ params, extra }, response, context) {
-    const connector = context.connector();
-
-    await using session = await connector.openCDPSession(
+    const scripts = await collectParsedScripts(
+      context.connector(),
       params.clientId,
       params.sessionId,
-      { signal: extra.signal },
+      {
+        idleMs: 500,
+        maxMs: 5_000,
+        signal: extra.signal,
+      },
     );
-
-    const events = session.events({
-      idleMs: 200,
-      maxMs: 2_000,
-      signal: extra.signal,
-    });
-
-    session.send('Debugger.enable');
-
-    const scripts: { scriptId: string; url: string; }[] = [];
-    for await (const message of events) {
-      if (message.method === 'Debugger.scriptParsed') {
-        scripts.push(message.params as { scriptId: string; url: string; });
-      }
-    }
 
     response.appendLines(
       ...scripts.map(({ scriptId, url }) =>
