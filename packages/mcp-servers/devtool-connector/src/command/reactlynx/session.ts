@@ -1,9 +1,9 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { ReadableStream, type ReadableStreamReadResult } from "node:stream/web";
 import { createDebug } from "obug";
 import type { CDPSessionMessage, Connector } from "../../index.ts";
+import { createManagedEventStream } from "../../session.ts";
 import { applyOperationV2, applyRootOrder, createRendererState, type RendererState } from "./protocol.ts";
 
 const debug = createDebug("devtool-mcp-server:reactlynx");
@@ -139,67 +139,6 @@ function parseSessionMessage(value: CDPSessionMessage): SessionStreamEvent | nul
   }
 }
 
-async function raceRead<T>(
-  read: Promise<ReadableStreamReadResult<T>>,
-  timeoutMs: number,
-): Promise<ReadableStreamReadResult<T> | "timeout"> {
-  const { promise: timeout, resolve } = Promise.withResolvers<"timeout">();
-  using timer = setTimeout(resolve, timeoutMs, "timeout");
-  timer.unref();
-  return await Promise.race([read, timeout]);
-}
-
-async function* readUntilIdle<T>(
-  stream: ReadableStream<T>,
-  options: {
-    idleMs: number | (() => number);
-    maxMs: number;
-    onIdle?: () => boolean;
-  },
-): AsyncGenerator<T> {
-  const reader = stream.getReader();
-  const startedAt = Date.now();
-  let terminated = false;
-  let pendingRead: Promise<ReadableStreamReadResult<T>> | undefined;
-  try {
-    for (;;) {
-      const elapsedMs = Date.now() - startedAt;
-      if (elapsedMs >= options.maxMs) {
-        await reader.cancel();
-        terminated = true;
-        return;
-      }
-
-      pendingRead ??= reader.read();
-      const idleMs = typeof options.idleMs === "function" ? options.idleMs() : options.idleMs;
-      const remainingMs = options.maxMs - elapsedMs;
-      const deadlineWins = remainingMs <= idleMs;
-      const result = await raceRead(pendingRead, Math.min(idleMs, remainingMs));
-      if (result === "timeout") {
-        if (deadlineWins || Date.now() - startedAt >= options.maxMs) {
-          await reader.cancel();
-          terminated = true;
-          return;
-        }
-        if (options.onIdle?.()) continue;
-        await reader.cancel();
-        terminated = true;
-        return;
-      }
-
-      pendingRead = undefined;
-      if (result.done) {
-        terminated = true;
-        return;
-      }
-      yield result.value;
-    }
-  } finally {
-    if (!terminated) await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-}
-
 /** Drive one short-lived Preact DevTools VM-event exchange. */
 export async function runReactLynxSession(
   options: RunReactLynxSessionOptions,
@@ -230,51 +169,15 @@ export async function runReactLynxSession(
   let sessionTerminated = false;
   let sessionTerminalReason: unknown;
   let pendingAckTokens = new Set<symbol>();
-
-  let eventController!: ReadableStreamDefaultController<SessionStreamEvent>;
-  let eventsEnded = false;
-  const closeEvents = () => {
-    if (eventsEnded) return;
-    eventsEnded = true;
-    offAny();
-    try {
-      eventController.close();
-    } catch {
-      // Already closed or cancelled.
-    }
-  };
-  const failEvents = (err: unknown) => {
-    if (eventsEnded) return;
-    eventsEnded = true;
-    offAny();
-    eventController.error(err);
-  };
-
-  const eventStream = new ReadableStream<SessionStreamEvent>({
-    start(controller) {
-      eventController = controller;
-    },
-    cancel() {
-      eventsEnded = true;
-      offAny();
-    },
-  });
-
-  const offAny = session.onAny(message => {
-    if (eventsEnded) return;
-    const event = parseSessionMessage(message);
-    if (event !== null) eventController.enqueue(event);
-  });
+  let pushEvent: ((event: SessionStreamEvent) => void) | undefined;
 
   void session.closed.then(
     () => {
       sessionTerminated = true;
-      closeEvents();
     },
     err => {
       sessionTerminated = true;
       sessionTerminalReason = err;
-      failEvents(err);
     },
   );
 
@@ -292,8 +195,8 @@ export async function runReactLynxSession(
       .call(frame.method, frame.params, signal ? { signal } : undefined)
       .then(
         () => {
-          if (pendingAckTokens.delete(token) && pendingAckTokens.size === 0 && !eventsEnded) {
-            eventController.enqueue({ kind: "outbound-acked" });
+          if (pendingAckTokens.delete(token) && pendingAckTokens.size === 0) {
+            pushEvent?.({ kind: "outbound-acked" });
           }
         },
         err => {
@@ -302,16 +205,13 @@ export async function runReactLynxSession(
           // CDP protocol errors on fire-and-forget VM events do not terminate the session,
           // whereas transport/write errors reject `session.closed` and fail the stream.
           if (err instanceof Error && err.message.startsWith("CDP request error:")) {
-            if (pendingAckTokens.size === 0 && !eventsEnded) {
-              eventController.enqueue({ kind: "outbound-acked" });
+            if (pendingAckTokens.size === 0) {
+              pushEvent?.({ kind: "outbound-acked" });
             }
           }
         },
       );
   };
-
-  if (sendInit) sendInput(buildReactLynxOutboundFrame("init"));
-  for (const frame of outbound) sendInput(frame);
 
   const state = createRendererState();
   let framesSeen = 0;
@@ -329,8 +229,21 @@ export async function runReactLynxSession(
     }
   });
 
-  for await (
-    const event of readUntilIdle(eventStream, {
+  const eventStream = createManagedEventStream<SessionStreamEvent>({
+    closed: session.closed,
+    subscribe(push) {
+      pushEvent = push;
+      const offAny = session.onAny(message => {
+        const event = parseSessionMessage(message);
+        if (event !== null) push(event);
+      });
+      return () => {
+        pushEvent = undefined;
+        offAny();
+      };
+    },
+    streamOptions: {
+      signal,
       idleMs: () => {
         if (snapshotPending) return snapshotIdleMs;
         if (framesSeen === 0 && wantsTree) return initialTreeIdleMs;
@@ -362,8 +275,13 @@ export async function runReactLynxSession(
         sendInput(buildReactLynxOutboundFrame(followUp[0], followUp[1]));
         return true;
       },
-    })
-  ) {
+    },
+  });
+
+  if (sendInit) sendInput(buildReactLynxOutboundFrame("init"));
+  for (const frame of outbound) sendInput(frame);
+
+  for await (const event of eventStream) {
     if (event.kind === "outbound-acked") continue;
     if (event.kind === "context-cleared") {
       debug("execution context cleared mid-session; discarding pre-reload state");
