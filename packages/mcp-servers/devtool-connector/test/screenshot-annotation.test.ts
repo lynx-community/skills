@@ -47,6 +47,45 @@ function pixel(image: ReturnType<typeof jpeg.decode>, x: number, y: number): [nu
   return [image.data[offset]!, image.data[offset + 1]!, image.data[offset + 2]!];
 }
 
+test("annotateScreenshot preserves RGB colors in a simulator JPEG with RGB component IDs", () => {
+  // An 8x8 frame captured from a solid #f8f6f0 LynxView.
+  const frame = { x: 0, y: 0, width: 8, height: 8 };
+  const rgbJpeg = Buffer.from(
+    "/9j/7gAOQWRvYmUAZAAAAAAA/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+      + "/8AAEQgACAAIA1IRAEcRAEIRAP/EABQAAQAAAAAAAAAAAAAAAAAAAAr/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oADANSAEcAQgAAPwB4B2BwD//Z",
+    "base64",
+  );
+
+  // Keep the scan and frame component IDs in sync. Only APP14 identifies
+  // the numeric-ID variant as RGB. Only SOF identifies the untagged one.
+  const numeric = Buffer.from(rgbJpeg);
+  const sof = numeric.indexOf(Buffer.from([0xFF, 0xC0]));
+  const sos = numeric.indexOf(Buffer.from([0xFF, 0xDA]));
+  for (let i = 0; i < 3; i++) {
+    numeric[sof + 10 + i * 3] = i + 1;
+    numeric[sos + 5 + i * 2] = i + 1;
+  }
+  const untagged = Buffer.concat([rgbJpeg.subarray(0, 2), rgbJpeg.subarray(18)]);
+  for (const input of [rgbJpeg, numeric, untagged]) {
+    const result = annotateScreenshot({ jpeg: input, frame, viewport: frame, refs: [] });
+    const [red, green, blue] = pixel(jpeg.decode(result.jpeg), 4, 4);
+    assert.ok(Math.abs(red - 248) < 5 && Math.abs(green - 246) < 5 && Math.abs(blue - 240) < 5);
+  }
+});
+
+test("annotateScreenshot keeps the default color conversion for YCbCr JPEGs", () => {
+  const frame = { x: 0, y: 0, width: 80, height: 80 };
+  const data = Buffer.alloc(80 * 80 * 4, Buffer.from([32, 128, 224, 255]));
+  const result = annotateScreenshot({
+    jpeg: jpeg.encode({ width: 80, height: 80, data }, 95).data,
+    frame,
+    viewport: frame,
+    refs: [makeRef("@e1", { x: 10, y: 15, width: 20, height: 20 })],
+  });
+  const [red, green, blue] = pixel(jpeg.decode(result.jpeg), 70, 70);
+  assert.ok(Math.abs(red - 32) < 5 && Math.abs(green - 128) < 5 && Math.abs(blue - 224) < 5);
+});
+
 test("annotateScreenshot draws numbered refs into one JPEG and returns matching pixel boxes", () => {
   const result = annotateScreenshot({
     jpeg: makeJpeg(200, 400),

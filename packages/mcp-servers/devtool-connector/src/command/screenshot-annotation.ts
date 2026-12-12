@@ -359,6 +359,40 @@ export interface AnnotatedScreenshot {
   annotations: ScreenshotAnnotation[];
 }
 
+// jpeg-js assumes YCbCr for three components, even when the simulator writes RGB.
+function isRgbJpeg(data: Buffer): boolean {
+  let adobeTransform: number | undefined;
+  let rgbComponents = false;
+  let threeComponents = false;
+  let offset = 2; // Skip SOI.
+  while (offset + 4 <= data.length && data[offset] === 0xFF) {
+    const marker = data[offset + 1]!;
+    if (marker === 0xFF) {
+      offset++;
+      continue;
+    }
+    if (marker === 0xDA || marker === 0xD9) break; // Start of scan or end of image.
+    const length = data.readUInt16BE(offset + 2);
+    if (length < 2 || offset + 2 + length > data.length) break;
+    // Match libjpeg's precedence for three-component JPEGs. APP14 can
+    // precede or follow the frame header, so scan up to the first SOS.
+    if (marker === 0xE0 && length >= 16 && data.toString("latin1", offset + 4, offset + 9) === "JFIF\0") {
+      return false;
+    }
+    if (marker === 0xEE && length >= 14 && data.toString("latin1", offset + 4, offset + 9) === "Adobe") {
+      adobeTransform = data[offset + 15];
+    }
+    if (marker === 0xC0 || marker === 0xC1 || marker === 0xC2) {
+      // SOF stores the component count followed by three bytes per component.
+      threeComponents = length === 17 && data[offset + 9] === 3;
+      rgbComponents = threeComponents && data[offset + 10] === 0x52 && data[offset + 13] === 0x47
+        && data[offset + 16] === 0x42;
+    }
+    offset += 2 + length;
+  }
+  return threeComponents && (adobeTransform === undefined ? rgbComponents : adobeTransform === 0);
+}
+
 /** Draw numbered snapshot refs into a JPEG and return matching pixel-space metadata. */
 export function annotateScreenshot(options: AnnotateScreenshotOptions): AnnotatedScreenshot {
   if (options.viewport.width <= 0 || options.viewport.height <= 0) {
@@ -379,6 +413,7 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
   try {
     image = jpeg.decode(options.jpeg, {
       useTArray: true,
+      ...(isRgbJpeg(options.jpeg) ? { colorTransform: false } : {}),
       formatAsRGBA: true,
       maxResolutionInMP: 32,
       maxMemoryUsageInMB: 256,
