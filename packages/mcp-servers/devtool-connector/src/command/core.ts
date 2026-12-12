@@ -801,10 +801,10 @@ export class ActionCore {
         });
         this.#snapshots.set(snapshotKey, { createdAt: Date.now(), viewport, refs: updated });
       }
-      let annotated: ReturnType<typeof annotateScreenshot> | undefined;
+      let annotated: Awaited<ReturnType<typeof annotateScreenshot>> | undefined;
       if (snapshot?.viewport && frameBounds) {
         try {
-          annotated = annotateScreenshot({
+          annotated = await annotateScreenshot({
             jpeg: Buffer.from(jpegBase64, "base64"),
             refs: snapshot.refs,
             frame: frameBounds,

@@ -1,7 +1,6 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import * as jpeg from "jpeg-js";
 import type { ScreenshotAnnotation } from "./contract.ts";
 import {
   type Box,
@@ -359,8 +358,23 @@ export interface AnnotatedScreenshot {
   annotations: ScreenshotAnnotation[];
 }
 
+async function decodeJpeg(input: Buffer): Promise<RasterImage> {
+  if (input[0] !== 0xFF || input[1] !== 0xD8) throw new Error("Expected JPEG");
+  const { default: sharp } = await import("sharp");
+  const { data, info } = await sharp(input, { limitInputPixels: 32_000_000 })
+    .ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  return { data, width: info.width, height: info.height };
+}
+
+async function encodeJpeg(image: RasterImage, quality: number): Promise<Buffer> {
+  const { default: sharp } = await import("sharp");
+  const { data, width, height } = image;
+  return sharp(data, { raw: { width, height, channels: 4 } })
+    .jpeg({ quality, chromaSubsampling: "4:4:4" }).toBuffer();
+}
+
 /** Draw numbered snapshot refs into a JPEG and return matching pixel-space metadata. */
-export function annotateScreenshot(options: AnnotateScreenshotOptions): AnnotatedScreenshot {
+export async function annotateScreenshot(options: AnnotateScreenshotOptions): Promise<AnnotatedScreenshot> {
   if (options.viewport.width <= 0 || options.viewport.height <= 0) {
     throw new ScreenshotAnnotationError("The snapshot viewport must have positive dimensions.");
   }
@@ -377,12 +391,7 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
 
   let image: RasterImage;
   try {
-    image = jpeg.decode(options.jpeg, {
-      useTArray: true,
-      formatAsRGBA: true,
-      maxResolutionInMP: 32,
-      maxMemoryUsageInMB: 256,
-    });
+    image = await decodeJpeg(options.jpeg);
   } catch (error) {
     throw new ScreenshotAnnotationError("The captured frame is not a decodable JPEG.", { cause: error });
   }
@@ -464,9 +473,9 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
   }
 
   try {
-    const encoded = jpeg.encode(image, options.quality ?? 80);
+    const encoded = await encodeJpeg(image, options.quality ?? 80);
     return {
-      jpeg: Buffer.from(encoded.data),
+      jpeg: encoded,
       width: image.width,
       height: image.height,
       annotations,
