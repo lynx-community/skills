@@ -582,6 +582,12 @@ importers:
 
   packages/skills/vanilla-lynx:
     devDependencies:
+      '@lynx-js/lynx-runtime':
+        specifier: 0.0.2
+        version: 0.0.2
+      '@rgrove/parse-xml':
+        specifier: ^4.2.0
+        version: 4.2.3
       '@rslib/core':
         specifier: catalog:rstack
         version: 1.1.2(@microsoft/api-extractor@7.60.2(@types/node@26.6.11))(core-js@3.51.0)(typescript@7.0.2)
@@ -927,6 +933,10 @@ packages:
     engines: {node: '>=14'}
     hasBin: true
 
+  '@lynx-js/lynx-runtime@0.0.2':
+    resolution: {integrity: sha512-A9VJ1WSDlCPF+X5pkkUFVxyAtUPdfm01/lOcFzc+30PvBI7x5HLWbLYV5YuX8Hk3lgEymwQxYn8t7mDNZBaB5Q==}
+    engines: {node: ^20 || ^22 || ^24}
+
   '@lynx-js/skill-lynx-openui@0.0.3':
     resolution: {integrity: sha512-KBc8mCI0LseL8pxcYWntMkUuGd9A6Wm03sXiFFUjRenX8U2KmB1yo+e36grvV3/iAQzzLbdaxeFTZv/HGorsQQ==}
     engines: {node: '>=18'}
@@ -990,6 +1000,10 @@ packages:
   '@publint/pack@0.1.7':
     resolution: {integrity: sha512-4EDEmvxWtgsCnnVeBvtFIFZtUhPPt1+bA9JrSwU4Sa//6oKtzCSlGGXYJr44OD9aGISymbieJ4mCKHUygUDU+g==}
     engines: {node: '>=18'}
+
+  '@rgrove/parse-xml@4.2.3':
+    resolution: {integrity: sha512-Jhlb+0zYez1T1yXUQs3F1qAtFuJljBVNdy9TKmLDauAXkxsOXopKYOyQ5Wm6SvP3fycav0GviX4Y15WWhGetMw==}
+    engines: {node: '>=14.0.0'}
 
   '@rsbuild/core@2.3.9':
     resolution: {integrity: sha512-lEgUWcZi7vGOKQZx+eqAM3Y5Cm6gAp7i80Bu6r73EoQgslH7cd6GGUnPwK5aPeYn7mjG0XKnZJ0pd6YEHQKIzw==}
@@ -3251,6 +3265,8 @@ snapshots:
 
   '@lynx-js/lynx-api-docs@0.3.11': {}
 
+  '@lynx-js/lynx-runtime@0.0.2': {}
+
   '@lynx-js/skill-lynx-openui@0.0.3': {}
 
   '@lynx-js/skill-lynx-trace-analysis@0.0.12': {}
@@ -3366,6 +3382,8 @@ snapshots:
   '@publint/pack@0.1.7':
     dependencies:
       tinyexec: 1.4.0
+
+  '@rgrove/parse-xml@4.2.3': {}
 
   '@rsbuild/core@2.3.9(core-js@3.51.0)':
     dependencies:

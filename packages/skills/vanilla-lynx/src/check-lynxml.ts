@@ -14,6 +14,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { compilePageTags, pageMainScript } from './page-tags.ts';
+
 export type ScriptThread = 'main' | 'background';
 
 export type IssueCode =
@@ -48,6 +50,7 @@ interface ParsedEnvelope {
   style: ParsedSection | undefined;
   mainScript: ParsedSection | undefined;
   backgroundScript: ParsedSection | undefined;
+  page?: { start: number; end: number; statements: string[]; };
 }
 
 interface TemplateElementNode extends AcornNode {
@@ -601,6 +604,26 @@ interface ParsedAttribute {
   value: string;
 }
 
+function findPageSectionEnd(source: string, start: number): number {
+  const openEnd = findStartTagEnd(source, start);
+  if (openEnd < 0) return source.length;
+  if (source[openEnd - 1] === '/') return openEnd + 1;
+  const boundaries = /<!--|<!\[CDATA\[|<\?|<\/page[\t\n\r ]*>/g;
+  boundaries.lastIndex = openEnd + 1;
+  for (let match; (match = boundaries.exec(source));) {
+    if (match[0].startsWith('</')) return boundaries.lastIndex;
+    const terminator = match[0] === COMMENT_START
+      ? COMMENT_END
+      : match[0] === CDATA_START
+      ? ']]>'
+      : '?>';
+    const end = source.indexOf(terminator, boundaries.lastIndex);
+    if (end < 0) break;
+    boundaries.lastIndex = end + terminator.length;
+  }
+  return source.length;
+}
+
 function parseQuotedAttributes(attributes: string): ParsedAttribute[] | null {
   const parsed: ParsedAttribute[] = [];
   let cursor = 0;
@@ -731,6 +754,7 @@ function parseEnvelope(
   source: string,
   lineStarts: number[],
   issues: CheckIssue[],
+  tagSource = false,
 ): ParsedEnvelope | null {
   const addEnvelopeError = (
     offset: number,
@@ -901,6 +925,7 @@ function parseEnvelope(
   let style: ParsedSection | undefined;
   let mainScript: ParsedSection | undefined;
   let backgroundScript: ParsedSection | undefined;
+  let page: ParsedEnvelope['page'];
   let maxRankSeen = -1;
   let lastClosedTagName: 'style' | 'script' | undefined;
   let rootClosed = false;
@@ -937,6 +962,35 @@ function parseEnvelope(
     }
 
     const sectionStart = position;
+    if (
+      tagSource
+      && (isOpeningTag(source, position, 'page')
+        || source.startsWith('<page/>', position))
+    ) {
+      if (page || maxRankSeen > 0) {
+        return addEnvelopeError(
+          position,
+          'Place exactly one <page> after any style and before any scripts.',
+        );
+      }
+      const start = position;
+      const end = findPageSectionEnd(source, start);
+      const statements = compilePageTags(
+        source.slice(start, end),
+        (offset, message) => {
+          const { line, column } = offsetToLineColumn(
+            lineStarts,
+            source.length,
+            start + offset,
+          );
+          throw new Error(`${line}:${column} ${message}`);
+        },
+      );
+      page = { start, end, statements };
+      position = end;
+      maxRankSeen = 0.5;
+      continue;
+    }
     const tagEnd = findStartTagEnd(source, position);
     if (tagEnd === -1) {
       return addEnvelopeError(sectionStart, 'Unterminated opening tag.');
@@ -1102,13 +1156,16 @@ function parseEnvelope(
   if (position !== source.length) {
     return addEnvelopeError(position, 'Unexpected content after `</lynx>`.');
   }
-  if (mainScript === undefined) {
+  if (tagSource && !page) {
+    return addEnvelopeError(position, 'Expected one <page> in tag source.');
+  }
+  if (!tagSource && mainScript === undefined) {
     return addEnvelopeError(
       position,
       'Missing required `<script thread="main">` block.',
     );
   }
-  if (trimASCIIWhitespace(mainScript.content).length === 0) {
+  if (mainScript && trimASCIIWhitespace(mainScript.content).length === 0) {
     return addEnvelopeError(
       mainScript.contentStart,
       '`<script thread="main">` must not be empty.',
@@ -1116,7 +1173,7 @@ function parseEnvelope(
     );
   }
 
-  return { style, mainScript, backgroundScript };
+  return { style, mainScript, backgroundScript, ...(page && { page }) };
 }
 
 function isAstNode(value: unknown): value is AstNode {
@@ -1373,6 +1430,7 @@ function analyzeScriptSection(
   lineStarts: number[],
   sourceLength: number,
   issues: CheckIssue[],
+  injectedGlobals: readonly string[] = [],
 ): void {
   let program: AstNode;
   let offsetAdjust = 0;
@@ -1675,6 +1733,8 @@ function analyzeScriptSection(
     }
     list.push(eagerRhsGuard);
   };
+
+  for (const name of injectedGlobals) registerCustomGlobal(name);
 
   const reportOrRegisterGlobalWrite = (
     reportNode: AstNode,
@@ -2100,9 +2160,59 @@ export function checkLynxmlSource(source: string): CheckResult {
   };
 }
 
+export function convertPageTags(source: string): string {
+  const issues: CheckIssue[] = [];
+  const lineStarts = buildLineStarts(source);
+  const envelope = parseEnvelope(source, lineStarts, issues, true);
+  if (!envelope?.page) {
+    const issue = issues[0]!;
+    throw new Error(`${issue.line}:${issue.column} ${issue.message}`);
+  }
+  const { mainScript, page } = envelope;
+  const generated = pageMainScript(page.statements, mainScript?.content);
+  let output: string;
+  if (mainScript) {
+    analyzeScriptSection(
+      mainScript,
+      'main',
+      lineStarts,
+      source.length,
+      issues,
+      [
+        'LynxRuntime',
+      ],
+    );
+    if (issues.length) {
+      throw new Error(
+        issues.map(issue => `${issue.line}:${issue.column} ${issue.message}`)
+          .join('\n'),
+      );
+    }
+    output = source.slice(0, page.start)
+      + source.slice(page.end, mainScript.contentStart)
+      + generated
+      + source.slice(mainScript.contentStart + mainScript.content.length);
+  } else {
+    output = source.slice(0, page.start)
+      + `<script thread="main">${generated}</script>`
+      + source.slice(page.end);
+  }
+  const result = checkLynxmlSource(output);
+  if (!result.ok) {
+    const details = result.issues.map(issue =>
+      `${issue.line}:${issue.column} ${issue.message}`
+    );
+    throw new Error(
+      `Converted artifact failed validation:\n${details.join('\n')}`,
+    );
+  }
+  return output;
+}
+
 function formatUsage(): string {
   return [
     'Usage: node check-lynxml.mjs [--json] <file.lynxml|-> [...]',
+    '       node check-lynxml.mjs --convert-tags <tag-source|-> > page.lynxml',
     '',
     'Statically validates build-free Lynx XML (.lynxml) artifacts:',
     '  - Document envelope (`<!doctype lynx>`, `<lynx engine-version="..." [config=\'...\']>`, canonical block order)',
@@ -2112,6 +2222,28 @@ function formatUsage(): string {
 }
 
 function runCli(argv: string[]): void {
+  if (argv.includes('--convert-tags')) {
+    const [option, input] = argv;
+    if (
+      argv.length !== 2 || option !== '--convert-tags' || !input
+      || (input.startsWith('-') && input !== '-')
+    ) {
+      console.error(formatUsage());
+      process.exitCode = 1;
+      return;
+    }
+    try {
+      process.stdout.write(
+        convertPageTags(readFileSync(input === '-' ? 0 : input, 'utf8')),
+      );
+    } catch (error) {
+      console.error(
+        `${input}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exitCode = 1;
+    }
+    return;
+  }
   let jsonOutput = false;
   const targets: string[] = [];
 

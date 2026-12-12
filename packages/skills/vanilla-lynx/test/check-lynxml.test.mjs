@@ -8,7 +8,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { checkLynxmlSource } from '../scripts/check-lynxml.mjs';
+import {
+  checkLynxmlSource,
+  convertPageTags,
+} from '../scripts/check-lynxml.mjs';
 
 const execFileAsync = promisify(execFile);
 const packageRoot = new URL('../', import.meta.url);
@@ -25,7 +28,9 @@ test('bundled example .lynxml artifacts pass static validation', async () => {
   for (const name of entries) {
     const source = await readFile(new URL(name, examplesDir), 'utf8');
     assert.deepEqual(
-      checkLynxmlSource(source),
+      checkLynxmlSource(
+        name.endsWith('.tags.lynxml') ? convertPageTags(source) : source,
+      ),
       { ok: true, issues: [] },
       `${name} should have zero validation issues`,
     );
@@ -39,6 +44,8 @@ test('bundled script preserves shebang, node-only imports, and third-party licen
     'bundled script must start with node shebang on line 1',
   );
   assert.match(scriptContent, /--- acorn \(MIT\) ---/);
+  assert.match(scriptContent, /--- @lynx-js\/lynx-runtime \(Apache-2.0\) ---/);
+  assert.match(scriptContent, /--- @rgrove\/parse-xml \(ISC\) ---/);
   assert.match(scriptContent, /--- eslint-scope \(BSD-2-Clause\) ---/);
   assert.match(
     scriptContent,
