@@ -15,9 +15,11 @@ agent-lynx screenshot --annotate -o page.jpeg --json
 agent-lynx tap @e2 --snapshot
 ```
 
-The daemon caches the complete fresh snapshot, but the image draws a sparse actionable projection: visible refs with a direct action event, editable fields, explicit test targets, and scroll containers. Generic layout, text, and image refs remain usable from the snapshot without covering the screenshot. Near-identical parent-child targets are collapsed; independently actionable overlapping targets use contrasting colors. A viewport-sized scroll container is represented by a corner badge instead of a full-frame border.
+The daemon caches the complete fresh snapshot, but the image draws a sparse actionable projection: visible refs with a direct action event, editable fields, explicit test targets, and scroll containers. Generic layout, text, and image refs remain usable from the snapshot without covering the screenshot. Near-identical parent-child targets are collapsed; independently actionable overlapping targets use contrasting colors. Scroll containers whose visible area covers at least 65% of the viewport get a corner badge without a border.
 
-Boxes are clipped to the snapshot viewport, then converted from Lynx logical coordinates to image pixels using the full `Page.screencastFrame` logical dimensions (`metadata.deviceWidth` and `metadata.deviceHeight`). The viewport may be inset within that frame, so it is never used as the image-scaling origin. The command refuses to annotate when this coordinate metadata is missing or its aspect ratio disagrees with the JPEG instead of guessing a transform. Label and stroke sizes are capped at high device-pixel ratios, and label placement avoids other labels and actionable boxes when space permits.
+Use `data.annotations[].box` to locate a target in the JPEG. It covers the part visible within the snapshot viewport, all ancestor scroll containers, and the captured frame. `data.snapshot.refs[].box` keeps the original layout in Lynx logical coordinates.
+
+The command maps logical coordinates to image pixels using the full `Page.screencastFrame` logical dimensions (`metadata.deviceWidth` and `metadata.deviceHeight`). The viewport may be inset within that frame, so it is never used as the image-scaling origin. The command refuses to annotate when this coordinate metadata is missing or its aspect ratio disagrees with the JPEG instead of guessing a transform. Label and stroke sizes are capped at high device-pixel ratios, and label placement avoids other labels and actionable boxes when space permits.
 
 ## Daemon and target rules
 
