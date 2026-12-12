@@ -135,7 +135,7 @@ function screenshotConnector(
   metadata?: { deviceWidth: number; deviceHeight: number },
 ): Connector {
   return Object.assign(base, {
-    async openCDPSession() {
+    async openCDPSession(clientId: string, sessionId: number) {
       let frameListener: ((params: unknown, event: unknown) => void) | undefined;
       return {
         closed: new Promise<void>(() => {}),
@@ -189,9 +189,12 @@ function screenshotConnector(
           }
         },
         async call(method: string, params?: unknown) {
-          inputMessages.push({ method, params });
-          timeline?.push(method);
-          return {} as never;
+          if (method === "Page.screencastFrameAck" || method === "Page.stopScreencast") {
+            inputMessages.push({ method, params });
+            timeline?.push(method);
+            return {} as never;
+          }
+          return base.sendCDPMessage(clientId, sessionId, method, params as never) as never;
         },
         async close() {},
         async [Symbol.asyncDispose]() {},
@@ -1750,5 +1753,107 @@ describe("ActionCore", () => {
       4,
       "fill + validateRef + touchTap + setValue + snapshotAfter should share one openCDPSession",
     );
+  });
+
+  test("annotated screenshot shares one CDP session and wait recovers across mid-poll session drops", async () => {
+    const sourceJpeg = whiteJpeg(300, 500).toString("base64");
+    const domEnableCounts: number[] = [];
+    let connectCount = 0;
+    let dropFirstWaitPoll = false;
+
+    const connector = new Connector([{
+      id: "android",
+      async close() {},
+      async listAvailableTargets() {
+        return [{ deviceId: "device", port: 8901 }];
+      },
+      async connect<TInput = unknown, TOutput = unknown>() {
+        connectCount += 1;
+        let sessionDomEnable = 0;
+        domEnableCounts.push(0);
+        const connIdx = domEnableCounts.length - 1;
+        let outputController!: ReadableStreamDefaultController<TOutput>;
+        const readable = new ReadableStream<TOutput>({
+          start(controller) {
+            outputController = controller;
+          },
+        });
+        const writable = new WritableStream<TInput>({
+          write(chunk) {
+            const raw = chunk as {
+              data?: { data?: { session_id?: number; message?: { id: number; method: string; params?: unknown } } };
+            };
+            const message = raw.data?.data?.message;
+            if (!message) return;
+            const sessionId = raw.data?.data?.session_id ?? 3;
+            const sendCdp = (payload: Record<string, unknown>) => {
+              outputController.enqueue({
+                event: "Customized",
+                data: {
+                  type: "CDP",
+                  data: { session_id: sessionId, message: JSON.stringify(payload) },
+                },
+              } as TOutput);
+            };
+            if (message.method === "DOM.enable") {
+              sessionDomEnable += 1;
+              domEnableCounts[connIdx] = sessionDomEnable;
+              sendCdp({ id: message.id, result: {} });
+              return;
+            }
+            if (message.method === "Page.startScreencast") {
+              sendCdp({ id: message.id, result: {} });
+              sendCdp({
+                method: "Page.screencastFrame",
+                params: { data: sourceJpeg, metadata: { deviceWidth: 300, deviceHeight: 500 } },
+              });
+              return;
+            }
+            if (message.method === "DOM.getDocumentWithBoxModel") {
+              if (dropFirstWaitPoll) {
+                dropFirstWaitPoll = false;
+                outputController.close();
+                return;
+              }
+              sendCdp({ id: message.id, result: { root: page({ text: "Recovered" }), compress: false } });
+              return;
+            }
+            if (message.method === "DOM.getNodeForLocation") {
+              sendCdp({ id: message.id, result: { nodeId: 4 } });
+              return;
+            }
+            sendCdp({ id: message.id, result: {} });
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {
+            try {
+              outputController.close();
+            } catch {
+              // Already closed.
+            }
+          },
+        };
+      },
+    }]);
+
+    const core = new ActionCore();
+    const target = { clientId: "android:device:8901", sessionId: 3 };
+
+    const shot = await core.execute("screenshot", { ...target, annotate: true }, { connector });
+    assert.equal(shot.ok, true, shot.error?.message);
+    assert.equal(connectCount, 1, "captureScreenshotFrame + annotate buildSnapshot should share one CDPSession");
+
+    dropFirstWaitPoll = true;
+    const waited = await core.execute(
+      "wait",
+      { ...target, text: "Recovered", timeout: 500, interval: 5 },
+      { connector },
+    );
+    assert.equal(waited.ok, true, waited.error?.message);
+    assert.equal(connectCount, 3, "wait should reopen a fresh CDPSession when a session closes mid-poll");
+    assert.deepEqual(domEnableCounts, [1, 1, 1], "each open CDPSession should enable DOM compression at most once");
   });
 });
