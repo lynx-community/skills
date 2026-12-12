@@ -9,12 +9,24 @@ import { ListGlobalSwitch } from '../../src/tools/App/ListGlobalSwitch.ts';
 import { SetGlobalSwitch } from '../../src/tools/App/SetGlobalSwitch.ts';
 import { createToolContext } from '../utils/testTool.ts';
 
-const createMockConnector = (overrides: Record<string, unknown> = {}) => ({
-  getGlobalSwitch: async () => false,
-  setGlobalSwitch: async () => {},
-  sendListSessionMessage: async () => [{ session_id: 'mock_session' }],
-  ...overrides,
-});
+const createMockConnector = (overrides: Record<string, unknown> = {}) => {
+  const getGlobalSwitch = (
+    overrides['getGlobalSwitch'] as
+      | ((clientId: string, key: string) => Promise<boolean>)
+      | undefined
+  ) ?? (async () => false);
+  return {
+    getGlobalSwitch,
+    setGlobalSwitch: async () => {},
+    sendListSessionMessage: async () => [{ session_id: 'mock_session' }],
+    openClientSession: async (clientId: string) => ({
+      getGlobalSwitch: (key: string) => getGlobalSwitch(clientId, key),
+      close: async () => {},
+      [Symbol.asyncDispose]: async () => {},
+    }),
+    ...overrides,
+  };
+};
 
 describe('App global switch tools', () => {
   const testClientId = 'test-client-id';

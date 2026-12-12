@@ -214,32 +214,42 @@ describe('evaluate', () => {
       };
     });
     const connector = {
-      async sendCDPMessage(
-        clientId: string,
-        sessionId: number,
-        method: string,
-        params: Record<string, unknown> = {},
-        isMainThread = false,
-      ): Promise<EvaluateResult> {
-        const session = sessions.get(sessionId);
-        assert.ok(session);
-        sentMessages.push({
-          clientId,
-          sessionId,
-          method,
-          params,
-          isMainThread,
-        });
+      async openCDPSession(clientId: string, sessionId: number) {
+        return {
+          closed: Promise.resolve(),
+          async call(
+            method: string,
+            params: Record<string, unknown> = {},
+            options?: { isMainThread?: boolean; },
+          ): Promise<EvaluateResult> {
+            const session = sessions.get(sessionId);
+            assert.ok(session);
+            sentMessages.push({
+              clientId,
+              sessionId,
+              method,
+              params,
+              isMainThread: options?.isMainThread ?? false,
+            });
 
-        if (method === 'Debugger.enable') {
-          if (sessionId === 7) return firstEnable;
-          session.currentDebugAppId = session.currentAppId;
-          return { result: { type: 'object', value: { debuggerId: '-1' } } };
-        }
+            if (method === 'Debugger.enable') {
+              if (sessionId === 7) return firstEnable;
+              session.currentDebugAppId = session.currentAppId;
+              return {
+                result: { type: 'object', value: { debuggerId: '-1' } },
+              };
+            }
 
-        assert.equal(method, 'Runtime.evaluate');
-        const value = runInNewContext(params['expression'] as string, session);
-        return { result: { type: typeof value, value } };
+            assert.equal(method, 'Runtime.evaluate');
+            const value = runInNewContext(
+              params['expression'] as string,
+              session,
+            );
+            return { result: { type: typeof value, value } };
+          },
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
       },
     };
 
@@ -310,13 +320,16 @@ describe('evaluate', () => {
   test('does not evaluate when selecting the background debugger fails', async () => {
     const methods: string[] = [];
     const connector = {
-      async sendCDPMessage(
-        _clientId: string,
-        _sessionId: number,
-        method: string,
-      ): Promise<never> {
-        methods.push(method);
-        throw new Error('Debugger.enable failed');
+      async openCDPSession() {
+        return {
+          closed: Promise.resolve(),
+          async call(method: string): Promise<never> {
+            methods.push(method);
+            throw new Error('Debugger.enable failed');
+          },
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
       },
     };
 
