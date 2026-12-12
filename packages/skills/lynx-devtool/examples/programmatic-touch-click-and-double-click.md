@@ -1,6 +1,6 @@
 # Programmatic Touch: Click and Double Click
 
-This example uses the Connector API directly (no CLI command chaining) and sends multiple `Input.emulateTouchFromMouseEvent` messages on one session via `connector.openCDPSession`.
+This example uses the Connector API directly (no CLI command chaining) and reuses `connector.openCDPSession` so DOM node IDs and `Input.emulateTouchFromMouseEvent` gesture sequences stay on one ordered CDP connection.
 
 It demonstrates:
 
@@ -46,52 +46,32 @@ function centerOfQuad(quad) {
 }
 
 async function getPointFromDom(selector) {
-  const document = await connector.sendCDPMessage(
-    clientId,
-    sessionId,
-    "DOM.getDocument",
-    { depth: 0 },
-  );
-  const rootNodeId = document.result.root.nodeId;
+  await using cdpSession = await connector.openCDPSession(clientId, sessionId);
 
-  const query = await connector.sendCDPMessage(
-    clientId,
-    sessionId,
-    "DOM.querySelector",
-    { nodeId: rootNodeId, selector },
-  );
-  const nodeId = query.result.nodeId;
+  const document = await cdpSession.call("DOM.getDocument", { depth: 0 });
+  const rootNodeId = document.root.nodeId;
+
+  const query = await cdpSession.call("DOM.querySelector", {
+    nodeId: rootNodeId,
+    selector,
+  });
+  const nodeId = query.nodeId;
   if (!nodeId) {
     throw new Error(`No node matched selector: ${selector}`);
   }
 
-  await connector.sendCDPMessage(
-    clientId,
-    sessionId,
-    "DOM.scrollIntoViewIfNeeded",
-    { nodeId },
-  );
+  await cdpSession.call("DOM.scrollIntoViewIfNeeded", { nodeId });
 
-  const box = await connector.sendCDPMessage(
-    clientId,
-    sessionId,
-    "DOM.getBoxModel",
-    { nodeId },
-  );
-  const point = centerOfQuad(box.result.model.content);
+  const box = await cdpSession.call("DOM.getBoxModel", { nodeId });
+  const point = centerOfQuad(box.model.content);
 
-  const hit = await connector.sendCDPMessage(
-    clientId,
-    sessionId,
-    "DOM.getNodeForLocation",
-    point,
-  );
-  if (!hit.result.nodeId) {
+  const hit = await cdpSession.call("DOM.getNodeForLocation", point);
+  if (!hit.nodeId) {
     throw new Error(
       `Computed point did not hit a node: ${JSON.stringify(point)}`,
     );
   }
-  console.log("tap target", { selector, nodeId, point, hit: hit.result });
+  console.log("tap target", { selector, nodeId, point, hit });
 
   return point;
 }
@@ -218,7 +198,7 @@ await run();
 
 ## Notes
 
-- `openCDPSession` keeps multiple CDP input messages ordered on one connection.
+- `openCDPSession` keeps DOM node IDs and multiple CDP input messages on one connection, and `cdpSession.call` returns the unwrapped CDP `result` payload directly.
 - Message order in the stream controls gesture order.
 - Use CDP DOM methods for click coordinates; do not pick points from screenshots.
 - Points computed from `DOM.getBoxModel` can be passed directly to `Input.emulateTouchFromMouseEvent`.
