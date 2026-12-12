@@ -5,6 +5,8 @@ import * as jpeg from "jpeg-js";
 import type { ScreenshotAnnotation } from "./contract.ts";
 import {
   type Box,
+  getVisibleBox,
+  intersectBoxes,
   SNAPSHOT_REF_ANNOTATION_ROLE,
   type SnapshotRef,
   type SnapshotRefAnnotationRole,
@@ -15,15 +17,6 @@ export class ScreenshotAnnotationError extends Error {
     super(message, options);
     this.name = "ScreenshotAnnotationError";
   }
-}
-
-function intersectBoxes(left: Box, right: Box): Box | null {
-  const x = Math.max(left.x, right.x);
-  const y = Math.max(left.y, right.y);
-  const maxX = Math.min(left.x + left.width, right.x + right.width);
-  const maxY = Math.min(left.y + left.height, right.y + right.height);
-  if (maxX <= x || maxY <= y) return null;
-  return { x, y, width: maxX - x, height: maxY - y };
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -170,7 +163,8 @@ interface AnnotationCandidate {
   ref: SnapshotRef;
   number: number;
   role: Exclude<SnapshotRefAnnotationRole, "generic">;
-  visibleBox: Box;
+  /** Use layout within the viewport for deduplication. Scroll clipping can make distinct actions look identical. */
+  viewportBox: Box;
 }
 
 function annotationRole(ref: SnapshotRef): SnapshotRefAnnotationRole {
@@ -217,12 +211,12 @@ function representsSameTarget(
   ) {
     return false;
   }
-  const leftArea = boxArea(left.visibleBox);
-  const rightArea = boxArea(right.visibleBox);
+  const leftArea = boxArea(left.viewportBox);
+  const rightArea = boxArea(right.viewportBox);
   const smallerArea = Math.min(leftArea, rightArea);
   const largerArea = Math.max(leftArea, rightArea);
   if (smallerArea <= 0 || largerArea <= 0) return false;
-  return overlapArea(left.visibleBox, right.visibleBox) / smallerArea >= 0.95
+  return overlapArea(left.viewportBox, right.viewportBox) / smallerArea >= 0.95
     && smallerArea / largerArea >= 0.7;
 }
 
@@ -243,17 +237,17 @@ function selectAnnotationRefs(
   for (const ref of refs) {
     if (!ref.flags.interactive || !ref.flags.visible) continue;
     const number = annotationNumber(ref.ref);
-    const visibleBox = intersectBoxes(ref.box, viewport);
+    const viewportBox = intersectBoxes(ref.box, viewport);
     const role = annotationRole(ref);
-    if (number === null || visibleBox === null || role === "generic") continue;
-    candidates.push({ ref, number, role, visibleBox });
+    if (number === null || viewportBox === null || role === "generic") continue;
+    candidates.push({ ref, number, role, viewportBox });
   }
 
   const retained: AnnotationCandidate[] = [];
   for (
     const candidate of [...candidates].sort((left, right) =>
       ROLE_PRIORITY[right.role] - ROLE_PRIORITY[left.role]
-      || boxArea(right.visibleBox) - boxArea(left.visibleBox)
+      || boxArea(right.viewportBox) - boxArea(left.viewportBox)
       || left.number - right.number
     )
   ) {
@@ -400,7 +394,9 @@ export function annotateScreenshot(options: AnnotateScreenshotOptions): Annotate
   }
   const entries: Array<Omit<RenderAnnotation, "colorIndex">> = [];
   for (const candidate of selectAnnotationRefs(options.refs, options.viewport)) {
-    const { ref, number, role, visibleBox } = candidate;
+    const { ref, number, role, viewportBox } = candidate;
+    const visibleBox = intersectBoxes(getVisibleBox(ref), viewportBox);
+    if (visibleBox === null) continue;
     const frameVisibleBox = intersectBoxes(visibleBox, options.frame);
     if (frameVisibleBox === null) continue;
     const x = clamp(Math.floor((frameVisibleBox.x - options.frame.x) * scaleX), 0, image.width);
