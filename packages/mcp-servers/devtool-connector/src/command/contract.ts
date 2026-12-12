@@ -103,15 +103,29 @@ export interface CommandMap {
   };
   screenshot: {
     params: SessionTarget & { fullscreen?: boolean; annotate?: boolean };
-    data: {
-      clientId: string;
-      sessionId: number;
-      jpegBase64: string;
-      width?: number;
-      height?: number;
-      snapshot?: SnapshotData;
-      annotations?: ScreenshotAnnotation[];
-    };
+    data:
+      & {
+        clientId: string;
+        sessionId: number;
+      }
+      & (
+        | {
+          jpegBase64: string;
+          pngBase64?: never;
+          width?: never;
+          height?: never;
+          snapshot?: never;
+          annotations?: never;
+        }
+        | {
+          pngBase64: string;
+          jpegBase64?: never;
+          width: number;
+          height: number;
+          snapshot: SnapshotData;
+          annotations: ScreenshotAnnotation[];
+        }
+      );
   };
   tap: {
     params: SessionTarget & { ref: string; snapshotAfter?: boolean };

@@ -49,7 +49,7 @@ export function registerScreenshotCommand(
     )
     .option(
       '-o, --output <path>',
-      'JPEG output path (default: screenshot-<timestamp>.jpeg).',
+      'Output path (default: screenshot-<timestamp>.png with --annotate, .jpeg otherwise).',
     )
     .option(...JSON_OPTION);
 
@@ -69,6 +69,18 @@ export function registerScreenshotCommand(
         command,
         options,
         async () => {
+          if (
+            options.annotate && options.output
+            && /\.jpe?g$/iu.test(options.output)
+          ) {
+            return fail(
+              'screenshot',
+              'Annotated screenshots use PNG. Use a .png output path.',
+              {
+                reason: 'bad-params',
+              },
+            );
+          }
           const result = await getCommandClient(context).execute('screenshot', {
             ...(options.client ? { clientId: options.client } : {}),
             ...(options.session ? { sessionId: Number(options.session) } : {}),
@@ -77,8 +89,23 @@ export function registerScreenshotCommand(
           });
           if (!result.ok) return result;
 
-          const filePath = options.output ?? `screenshot-${Date.now()}.jpeg`;
-          const jpeg = Buffer.from(result.data.jpegBase64, 'base64');
+          const extension = options.annotate ? 'png' : 'jpeg';
+          const filePath = options.output
+            ?? `screenshot-${Date.now()}.${extension}`;
+          const image = options.annotate
+            ? result.data.pngBase64
+            : result.data.jpegBase64;
+          if (!image) {
+            return fail(
+              'screenshot',
+              'The connector returned an unexpected screenshot format.',
+              {
+                reason: 'invalid-response',
+                recoverable: true,
+                nextActions: ['Restart the connector daemon and retry.'],
+              },
+            );
+          }
           const data: ScreenshotCommandResult = {
             clientId: result.data.clientId,
             sessionId: result.data.sessionId,
@@ -107,7 +134,7 @@ export function registerScreenshotCommand(
             data.snapshot = result.data.snapshot;
             data.annotations = result.data.annotations;
           }
-          await writeFile(filePath, jpeg);
+          await writeFile(filePath, image, 'base64');
 
           return {
             ok: true,
