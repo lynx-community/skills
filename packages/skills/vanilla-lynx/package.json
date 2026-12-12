@@ -17,10 +17,12 @@
   ],
   "scripts": {
     "build": "rslib build",
-    "test": "pnpm typecheck && node --test test/check-lynxml.test.mjs",
+    "test": "pnpm typecheck && node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@lynx-js/lynx-runtime": "0.0.2",
+    "@rgrove/parse-xml": "^4.2.0",
     "@rslib/core": "catalog:rstack",
     "@types/node": "^26.6.11",
     "acorn": "^8.19.0",

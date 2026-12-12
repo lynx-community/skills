@@ -111,6 +111,7 @@
       "expectations": [
         "The answer produces one complete `.lynxml` document beginning with `<!doctype lynx>` and containing one lowercase `lynx` root with a non-empty quoted `engine-version`.",
         "The document places CSS in a direct-child `style` block and Element PAPI code in a direct-child `<script thread=\"main\">` block, with all source blocks and the root closed.",
+        "A request for `.lynxml` alone does not trigger an intermediate `<page>` tree or tag conversion.",
         "The main script creates Page, View, Text, and RawText nodes with Element PAPI; each RawText is a direct child of Text and later text updates retain the Text parent.",
         "The local counter interaction uses the runtime event name `tap`, supplies all four listener arguments, and removes the same listener tuple during cleanup.",
         "The initial render relies on the SDK flush path, while the later counter mutation calls `__FlushElementTree()` after its final UI change.",
@@ -218,6 +219,30 @@
         "The child listener passes `event.ref` to `__StopPropagation`, allowing other listeners on that target to run; it does not pass the payload object, use browser methods, or substitute `__StopImmediatePropagation`.",
         "Teardown subscribes to `__DestroyLifetime` on `lynx.getNative()` and removes the node and context listeners with their matching handler references and options.",
         "The answer keeps Event PAPI on the Fiber main thread, treats cross-thread Context messages as asynchronous, and does not send ElementRef, ElementEventRef, or raw runtime events across threads."
+      ],
+      "files": []
+    },
+    {
+      "id": 16,
+      "name": "explicit-tag-syntax-to-sdk-artifact",
+      "prompt": "用标签语法写一个单文件 Vanilla Lynx 名片，保留我能编辑的 <page> 源码，也给我能直接交给 Lynx SDK 的 .lynxml。名片有头像和文字，没有交互。",
+      "expected_output": "Editable tag source and a separate validated SDK artifact for the same card.",
+      "expectations": [
+        "The editable source wraps the UI in exactly one page element and uses supported image and text nodes.",
+        "The bundled converter is used explicitly; the deliverable for the SDK creates the same UI with main-thread Element PAPI and contains no top-level page markup.",
+        "Static UI needs no author-written main script, background script, JSX, or Rspeedy build."
+      ],
+      "files": []
+    },
+    {
+      "id": 17,
+      "name": "query-and-update-tag-authored-node",
+      "prompt": "Write a Vanilla Lynx counter using UI tags. Give me both the editable tag source and the SDK-loadable .lynxml. Each tap should update the existing number without rebuilding the page.",
+      "expected_output": "An editable counter and its converted SDK artifact. Direct main-thread statements look up the mounted nodes with Fiber selectors and update the retained text leaf.",
+      "expectations": [
+        "The editable source gives stable IDs to the tap target and the label. The separate SDK artifact uses main-thread Fiber calls, not a top-level page tag.",
+        "Main-thread statements get the Page with __GetPageElement() and look up the tagged targets with __QuerySelector(page, selector, {}) without declaring a readiness hook; they handle missing matches.",
+        "The tap handler updates the existing RawText handle and flushes once; LynxRuntime.onDestroy removes the matching tap listener without a separate Native destroy subscription."
       ],
       "files": []
     }
