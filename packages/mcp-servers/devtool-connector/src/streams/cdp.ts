@@ -1,7 +1,11 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { promisify } from "node:util";
+import { inflate } from "node:zlib";
 import { nextRequestId } from "../request-id.ts";
+
+const inflateAsync = promisify(inflate);
 import type { CDPRequestMessage, CDPResponseMessage } from "../types.ts";
 import {
   CustomizedRequestTransformStream,
@@ -45,16 +49,6 @@ const COMPRESSED_CDP_PAYLOAD_FIELDS: Readonly<Record<string, string>> = {
   "UITree.getLynxUITree": "root",
 };
 
-function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
-  if (typeof Buffer === "function") {
-    const decoded = Buffer.from(base64, "base64");
-    const bytes = new Uint8Array(decoded.byteLength);
-    bytes.set(decoded);
-    return bytes;
-  }
-  return Uint8Array.from(atob(base64), ch => ch.charCodeAt(0));
-}
-
 /**
  * Inflate compressed CDP payloads (`DOM.getDocument`, `DOM.getDocumentWithBoxModel`,
  * `DOM.describeNode`, `UITree.getLynxUITree`) when `compress === true`.
@@ -72,9 +66,8 @@ export async function decompressCDPResult<Output>(method: string, result: Output
   }
 
   try {
-    const bytes = decodeBase64(payload);
-    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
-    const parsed: unknown = JSON.parse(await new Response(stream).text());
+    const inflated = await inflateAsync(Buffer.from(payload, "base64"));
+    const parsed: unknown = JSON.parse(inflated.toString("utf8"));
     return {
       ...record,
       [field]: parsed,

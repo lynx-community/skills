@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { addAbortListener } from "node:events";
 import { ReadableStream, type TransformStream } from "node:stream/web";
 import { createDebug } from "obug";
 import {
@@ -216,9 +217,74 @@ export interface ClientSession extends AsyncDisposable {
   close(): Promise<void>;
 }
 
+type CloseListener = (error: unknown, hasError: boolean) => void;
+
+interface CloseState {
+  readonly closed: Promise<void>;
+  readonly ended: boolean;
+  readonly hasError: boolean;
+  readonly error: unknown;
+  onClose(listener: CloseListener): () => void;
+  finish(error?: unknown, hasError?: boolean): boolean;
+}
+
+function createCloseState(): CloseState {
+  const { promise: closed, resolve, reject } = Promise.withResolvers<void>();
+  void closed.catch(() => {});
+  const listeners = new Set<CloseListener>();
+  let ended = false;
+  let hasError = false;
+  let closeError: unknown;
+
+  return {
+    closed,
+    get ended() {
+      return ended;
+    },
+    get hasError() {
+      return hasError;
+    },
+    get error() {
+      return closeError;
+    },
+    onClose(listener: CloseListener): () => void {
+      if (ended) {
+        listener(closeError, hasError);
+        return () => {};
+      }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    finish(error?: unknown, isError = false): boolean {
+      if (ended) return false;
+      ended = true;
+      if (isError) {
+        hasError = true;
+        closeError = error;
+        reject(error);
+      } else {
+        resolve();
+      }
+      for (const listener of [...listeners]) {
+        listeners.delete(listener);
+        try {
+          listener(closeError, hasError);
+        } catch {
+          // Listener errors must not break teardown.
+        }
+      }
+      return true;
+    },
+  };
+}
+
 interface InternalClientSession extends ClientSession {
   readonly clientId: string;
   readonly transportName: string;
+  readonly onClose: (listener: CloseListener) => () => void;
+  notifyOperationAborted(): void;
 }
 
 type Pipeline = {
@@ -348,11 +414,11 @@ function combineSignals(
 }
 
 function createManagedEventStream<T>(options: {
-  closed: Promise<void>;
+  onClose: (listener: CloseListener) => () => void;
   subscribe: (push: (item: T) => void) => () => void;
   streamOptions?: CDPSessionStreamOptions | undefined;
 }): AsyncIterableIterator<T> {
-  const { closed, subscribe, streamOptions } = options;
+  const { onClose, subscribe, streamOptions } = options;
   const signal = streamOptions?.signal;
   const idleMs = streamOptions?.idleMs;
   const maxMs = streamOptions?.maxMs;
@@ -382,10 +448,15 @@ function createManagedEventStream<T>(options: {
     }
   };
 
+  let abortSub: Disposable | undefined;
+  let offClose = () => {};
+
   const cleanup = () => {
     clearTimers();
     unsubscribe();
-    signal?.removeEventListener("abort", onAbort);
+    offClose();
+    abortSub?.[Symbol.dispose]();
+    abortSub = undefined;
   };
 
   const finishDone = () => {
@@ -446,7 +517,7 @@ function createManagedEventStream<T>(options: {
     if (signal.aborted) {
       finishError(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
     } else {
-      signal.addEventListener("abort", onAbort, { once: true });
+      abortSub = addAbortListener(signal, onAbort);
     }
   }
 
@@ -455,7 +526,10 @@ function createManagedEventStream<T>(options: {
       maxTimer = setTimeout(finishDone, maxMs);
     }
     scheduleIdle();
-    void closed.then(finishDone, finishError);
+    offClose = onClose((err, isError) => {
+      if (isError) finishError(err);
+      else finishDone();
+    });
   }
 
   const iterator: AsyncIterableIterator<T> = {
@@ -890,40 +964,30 @@ export class Connector {
       method: string;
       resolve: (value: unknown) => void;
       reject: (reason: unknown) => void;
-      cleanupAbort?: () => void;
+      abortSub?: Disposable;
     }
 
+    const closeState = createCloseState();
     const pending = new Map<number, PendingRequest>();
     const methodListeners = new Map<string, Set<(params: unknown, event: CDPEventMessage) => void>>();
     const anyListeners = new Set<(message: CDPSessionMessage) => void>();
 
-    let ended = false;
-    let closeReason: unknown;
-    let hasCloseError = false;
-    let resolveClosed!: () => void;
-    let rejectClosed!: (reason: unknown) => void;
-    const closed = new Promise<void>((res, rej) => {
-      resolveClosed = res;
-      rejectClosed = rej;
-    });
-    void closed.catch(() => {});
+    let offRaw = () => {};
+    let offParentClose = () => {};
 
     const finishCdp = (err?: unknown, hasError = false) => {
-      if (ended) return;
-      ended = true;
+      if (closeState.ended) return;
       offRaw();
+      offParentClose();
       if (hasError) {
-        hasCloseError = true;
-        closeReason = err;
         for (const req of pending.values()) {
-          req.cleanupAbort?.();
+          req.abortSub?.[Symbol.dispose]();
           req.reject(err);
         }
         pending.clear();
-        rejectClosed(err);
       } else {
         for (const req of pending.values()) {
-          req.cleanupAbort?.();
+          req.abortSub?.[Symbol.dispose]();
           req.reject(
             new Error(
               `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for a response to method ${req.method} on clientId: ${clientSession.clientId}.`,
@@ -931,15 +995,15 @@ export class Connector {
           );
         }
         pending.clear();
-        resolveClosed();
       }
       methodListeners.clear();
       anyListeners.clear();
+      closeState.finish(err, hasError);
     };
 
-    const offRaw = clientSession.onMessage((raw) => {
-      if (ended) return;
-      if (isListSessionResponse(raw)) {
+    offRaw = clientSession.onMessage((raw) => {
+      if (closeState.ended) return;
+      if (sessionId >= 0 && isListSessionResponse(raw)) {
         const sessions = raw.data.data;
         if (Array.isArray(sessions) && !sessions.some(s => s?.session_id === sessionId)) {
           finishCdp();
@@ -970,7 +1034,7 @@ export class Connector {
         const req = pending.get(message.id);
         if (req) {
           pending.delete(message.id);
-          req.cleanupAbort?.();
+          req.abortSub?.[Symbol.dispose]();
           if (message.error !== undefined) {
             req.reject(
               new Error(`CDP request error: ${message.error.message}`, {
@@ -1004,10 +1068,9 @@ export class Connector {
       }
     });
 
-    void clientSession.closed.then(
-      () => finishCdp(),
-      (err) => finishCdp(err, true),
-    );
+    offParentClose = clientSession.onClose((err, isError) => {
+      finishCdp(err, isError);
+    });
 
     const close = async (): Promise<void> => {
       finishCdp(new Error("CDPSession closed"), true);
@@ -1019,7 +1082,7 @@ export class Connector {
       listener: (params: Params, event: CDPEventMessage<Params>) => void,
       listenerOptions?: { signal?: AbortSignal | undefined },
     ): () => void => {
-      if (ended || listenerOptions?.signal?.aborted) {
+      if (closeState.ended || listenerOptions?.signal?.aborted) {
         return () => {};
       }
       let set = methodListeners.get(method);
@@ -1030,14 +1093,18 @@ export class Connector {
       const wrapped = listener as (params: unknown, event: CDPEventMessage) => void;
       set.add(wrapped);
 
+      let abortSub: Disposable | undefined;
       const unsubscribe = () => {
         set?.delete(wrapped);
         if (set?.size === 0) {
           methodListeners.delete(method);
         }
-        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
       };
-      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      if (listenerOptions?.signal) {
+        abortSub = addAbortListener(listenerOptions.signal, unsubscribe);
+      }
       return unsubscribe;
     };
 
@@ -1045,15 +1112,19 @@ export class Connector {
       listener: (message: CDPSessionMessage) => void,
       listenerOptions?: { signal?: AbortSignal | undefined },
     ): () => void => {
-      if (ended || listenerOptions?.signal?.aborted) {
+      if (closeState.ended || listenerOptions?.signal?.aborted) {
         return () => {};
       }
       anyListeners.add(listener);
+      let abortSub: Disposable | undefined;
       const unsubscribe = () => {
         anyListeners.delete(listener);
-        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
       };
-      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      if (listenerOptions?.signal) {
+        abortSub = addAbortListener(listenerOptions.signal, unsubscribe);
+      }
       return unsubscribe;
     };
 
@@ -1063,10 +1134,11 @@ export class Connector {
     ): Promise<Params> => {
       const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
       if (callSignal?.aborted) {
+        clientSession.notifyOperationAborted();
         return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
       }
-      if (ended) {
-        if (hasCloseError) return Promise.reject(closeReason);
+      if (closeState.ended) {
+        if (closeState.hasError) return Promise.reject(closeState.error);
         return Promise.reject(
           new Error(
             `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for event ${method} on clientId: ${clientSession.clientId}.`,
@@ -1074,47 +1146,56 @@ export class Connector {
         );
       }
 
-      return new Promise<Params>((resolve, reject) => {
-        let settled = false;
-        const finish = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          offEvent();
-          callSignal?.removeEventListener("abort", onAbort);
-          fn();
-        };
-        const onAbort = () => {
-          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
-        };
-        if (callSignal) {
-          callSignal.addEventListener("abort", onAbort, { once: true });
-        }
+      const { promise, resolve, reject } = Promise.withResolvers<Params>();
+      let settled = false;
+      let abortSub: Disposable | undefined;
+      let offClose = () => {};
+      let offEvent = () => {};
 
-        const offEvent = on<Params>(method, (params, event) => {
-          try {
-            if (waitOptions.filter && !waitOptions.filter(params, event)) {
-              return;
-            }
-          } catch (err) {
-            finish(() => reject(err));
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        offEvent();
+        offClose();
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
+        fn();
+      };
+
+      if (callSignal) {
+        abortSub = addAbortListener(callSignal, () => {
+          clientSession.notifyOperationAborted();
+          finish(() => reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError")));
+        });
+      }
+
+      offEvent = on<Params>(method, (params, event) => {
+        try {
+          if (waitOptions.filter && !waitOptions.filter(params, event)) {
             return;
           }
-          finish(() => resolve(params));
-        });
+        } catch (err) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() => resolve(params));
+      });
 
-        void closed.then(
-          () => {
-            finish(() =>
-              reject(
-                new Error(
-                  `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for event ${method} on clientId: ${clientSession.clientId}.`,
-                ),
-              )
-            );
-          },
-          (err) => finish(() => reject(err)),
+      offClose = closeState.onClose((err, isError) => {
+        if (isError) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() =>
+          reject(
+            new Error(
+              `Transport ${clientSession.transportName} ended cleanly (EOF) while waiting for event ${method} on clientId: ${clientSession.clientId}.`,
+            ),
+          )
         );
       });
+
+      return promise;
     };
 
     function events<Params = unknown>(
@@ -1128,13 +1209,13 @@ export class Connector {
     ): AsyncIterableIterator<CDPEventMessage<Params>> | AsyncIterableIterator<CDPSessionMessage> {
       if (typeof methodOrOptions === "string") {
         return createManagedEventStream<CDPEventMessage<Params>>({
-          closed,
+          onClose: closeState.onClose,
           streamOptions: maybeOptions,
           subscribe: (push) => on<Params>(methodOrOptions, (_params, event) => push(event)),
         });
       }
       return createManagedEventStream<CDPSessionMessage>({
-        closed,
+        onClose: closeState.onClose,
         streamOptions: methodOrOptions,
         subscribe: (push) => onAny(push),
       });
@@ -1149,17 +1230,19 @@ export class Connector {
           }`,
         );
       }
-      signal?.throwIfAborted();
-      options.signal?.throwIfAborted();
-      if (ended) {
-        if (hasCloseError) throw closeReason;
+      if (signal?.aborted) {
+        clientSession.notifyOperationAborted();
+        signal.throwIfAborted();
+      }
+      if (closeState.ended) {
+        if (closeState.hasError) throw closeState.error;
         throw new Error(`CDPSession for clientId: ${clientId} sessionId: ${sessionId} is already closed.`);
       }
       return isMainThread;
     };
 
     return {
-      closed,
+      closed: closeState.closed,
       send<Params = never>(
         method: string,
         params?: Params,
@@ -1186,39 +1269,39 @@ export class Connector {
         const { signal } = sendOptions;
 
         const id = nextRequestId();
-        const rawResult = await new Promise<unknown>((resolve, reject) => {
-          const entry: PendingRequest = { method, resolve, reject };
-          if (signal) {
-            const onAbort = () => {
-              if (!pending.delete(id)) return;
-              reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
-            };
-            signal.addEventListener("abort", onAbort, { once: true });
-            entry.cleanupAbort = () => signal.removeEventListener("abort", onAbort);
-          }
-          pending.set(id, entry);
+        const { promise, resolve, reject } = Promise.withResolvers<unknown>();
+        const entry: PendingRequest = { method, resolve, reject };
+        if (signal) {
+          entry.abortSub = addAbortListener(signal, () => {
+            if (!pending.delete(id)) return;
+            entry.abortSub?.[Symbol.dispose]();
+            clientSession.notifyOperationAborted();
+            reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+          });
+        }
+        pending.set(id, entry);
 
-          try {
-            clientSession.sendCustomized(
-              "CDP",
-              {
-                id,
-                method,
-                ...(params === undefined ? {} : { params }),
-                ...(isMainThread ? { sessionId: "Main" } : {}),
-              },
-              sessionId,
-            );
-          } catch (err) {
-            if (pending.delete(id)) {
-              entry.cleanupAbort?.();
-            }
-            reject(err);
+        try {
+          clientSession.sendCustomized(
+            "CDP",
+            {
+              id,
+              method,
+              ...(params === undefined ? {} : { params }),
+              ...(isMainThread ? { sessionId: "Main" } : {}),
+            },
+            sessionId,
+          );
+        } catch (err) {
+          if (pending.delete(id)) {
+            entry.abortSub?.[Symbol.dispose]();
           }
-        });
+          reject(err);
+        }
 
+        const rawResult = await promise;
         await clientSession.writesSettled;
-        return await decompressCDPResult(method, rawResult as Output);
+        return decompressCDPResult(method, rawResult as Output);
       },
       waitForEvent,
       events,
@@ -1296,79 +1379,63 @@ export class Connector {
         signal: options.signal,
       });
 
+    if (options.signal?.aborted) {
+      try {
+        await conn[Symbol.asyncDispose]();
+      } catch {
+        // Ignore cleanup failure when connect signal is already aborted.
+      }
+      options.signal.throwIfAborted();
+    }
+
     const canonicalClientId = ClientId.serialize(transportId, deviceId, port);
     const transportName = transport.constructor.name;
+    const closeState = createCloseState();
     const listeners = new Set<(message: Response) => void>();
 
-    let ended = false;
-    let closeError: unknown;
-    let hasCloseError = false;
-    let resolveClosed!: () => void;
-    let rejectClosed!: (reason: unknown) => void;
-    const closed = new Promise<void>((res, rej) => {
-      resolveClosed = res;
-      rejectClosed = rej;
-    });
-    void closed.catch(() => {});
-
     let writeChain: Promise<void> = Promise.resolve();
+    let pendingWrites = 0;
+    let abortedWhileWriting = false;
+    let sinkBroken = false;
     let disposePromise: Promise<void> | undefined;
 
     const reader = conn.readable.getReader();
 
-    const disposeConn = (): Promise<void> => {
+    const disposeConn = (flushPendingWrites: boolean): Promise<void> => {
       disposePromise ??= (async () => {
         debug(`connect ${deviceId}:${port} close connection`);
-        await writeChain.catch(() => {});
-        await conn[Symbol.asyncDispose]();
+        if (flushPendingWrites) {
+          await writeChain.catch(() => {});
+          await conn[Symbol.asyncDispose]();
+        } else {
+          const disposed = conn[Symbol.asyncDispose]();
+          await writeChain.catch(() => {});
+          await disposed;
+        }
       })();
       void disposePromise.catch(() => {});
       return disposePromise;
     };
 
     const finishSession = (err?: unknown, isError = false) => {
-      if (ended) return;
-      ended = true;
-      options.signal?.removeEventListener("abort", onSessionAbort);
+      if (closeState.ended) return;
       listeners.clear();
-      if (isError) {
-        hasCloseError = true;
-        closeError = err;
-        rejectClosed(err);
-      } else {
-        resolveClosed();
-      }
+      closeState.finish(err, isError);
     };
 
-    const onSessionAbort = () => {
-      const reason = options.signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
-      finishSession(reason, true);
-      void reader.cancel(reason).catch(() => {});
-      void disposeConn();
-    };
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        onSessionAbort();
-      } else {
-        options.signal.addEventListener("abort", onSessionAbort, { once: true });
+    const notifyOperationAborted = () => {
+      if (pendingWrites > 0) {
+        abortedWhileWriting = true;
       }
-    }
+    };
 
     void (async () => {
       try {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) {
-            if (!ended) {
-              if (options.signal?.aborted) {
-                finishSession(
-                  options.signal.reason ?? new DOMException("The operation was aborted", "AbortError"),
-                  true,
-                );
-              } else {
-                finishSession();
-              }
+            if (!closeState.ended) {
+              finishSession();
             }
             break;
           }
@@ -1382,8 +1449,7 @@ export class Connector {
           }
         }
       } catch (err) {
-        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
-        finishSession(failure, true);
+        finishSession(err, true);
       } finally {
         try {
           reader.releaseLock();
@@ -1394,27 +1460,31 @@ export class Connector {
     })();
 
     const send = (envelope: unknown): void => {
-      options.signal?.throwIfAborted();
-      if (ended) {
-        if (hasCloseError) throw closeError;
+      if (closeState.ended) {
+        if (closeState.hasError) throw closeState.error;
         throw new Error(`ClientSession for clientId: ${canonicalClientId} is already closed.`);
       }
       const transformed = injectPortClientId(envelope, port);
+      pendingWrites += 1;
       writeChain = writeChain.then(async () => {
-        if (ended) return;
-        const writer = conn.writable.getWriter();
         try {
-          debug(`connect ${deviceId}:${port} input stream send %o`, JSON.stringify(transformed));
-          await writer.write(transformed);
+          if (sinkBroken) return;
+          const writer = conn.writable.getWriter();
+          try {
+            debug(`connect ${deviceId}:${port} input stream send %o`, JSON.stringify(transformed));
+            await writer.write(transformed);
+          } finally {
+            writer.releaseLock();
+          }
         } finally {
-          writer.releaseLock();
+          pendingWrites -= 1;
         }
       });
       void writeChain.catch((err) => {
-        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
-        debug(`connect ${deviceId}:${port} input stream err %O`, failure);
-        finishSession(failure, true);
-        void reader.cancel(failure).catch(() => {});
+        sinkBroken = true;
+        debug(`connect ${deviceId}:${port} input stream err %O`, err);
+        finishSession(err, true);
+        void reader.cancel(err).catch(() => {});
       });
     };
 
@@ -1444,15 +1514,19 @@ export class Connector {
       listener: (message: Response) => void,
       listenerOptions?: { signal?: AbortSignal | undefined },
     ): () => void => {
-      if (ended || listenerOptions?.signal?.aborted) {
+      if (closeState.ended || listenerOptions?.signal?.aborted) {
         return () => {};
       }
       listeners.add(listener);
+      let abortSub: Disposable | undefined;
       const unsubscribe = () => {
         listeners.delete(listener);
-        listenerOptions?.signal?.removeEventListener("abort", unsubscribe);
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
       };
-      listenerOptions?.signal?.addEventListener("abort", unsubscribe, { once: true });
+      if (listenerOptions?.signal) {
+        abortSub = addAbortListener(listenerOptions.signal, unsubscribe);
+      }
       return unsubscribe;
     };
 
@@ -1483,10 +1557,11 @@ export class Connector {
       const description = waitOptions.description ?? "request";
       const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
       if (callSignal?.aborted) {
+        notifyOperationAborted();
         return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
       }
-      if (ended) {
-        if (hasCloseError) return Promise.reject(closeError);
+      if (closeState.ended) {
+        if (closeState.hasError) return Promise.reject(closeState.error);
         return Promise.reject(
           new Error(
             `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
@@ -1494,45 +1569,54 @@ export class Connector {
         );
       }
 
-      return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        const finish = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          off();
-          callSignal?.removeEventListener("abort", onAbort);
-          fn();
-        };
-        const onAbort = () => {
-          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
-        };
-        if (callSignal) {
-          callSignal.addEventListener("abort", onAbort, { once: true });
-        }
+      const { promise, resolve, reject } = Promise.withResolvers<T>();
+      let settled = false;
+      let abortSub: Disposable | undefined;
+      let offClose = () => {};
+      let off = () => {};
 
-        const off = onMessage((msg) => {
-          try {
-            if (!predicate(msg)) return;
-          } catch (err) {
-            finish(() => reject(err));
-            return;
-          }
-          finish(() => resolve(msg as unknown as T));
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        off();
+        offClose();
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
+        fn();
+      };
+
+      if (callSignal) {
+        abortSub = addAbortListener(callSignal, () => {
+          notifyOperationAborted();
+          finish(() => reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError")));
         });
+      }
 
-        void closed.then(
-          () => {
-            finish(() =>
-              reject(
-                new Error(
-                  `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
-                ),
-              )
-            );
-          },
-          (err) => finish(() => reject(err)),
+      off = onMessage((msg) => {
+        try {
+          if (!predicate(msg)) return;
+        } catch (err) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() => resolve(msg as unknown as T));
+      });
+
+      offClose = closeState.onClose((err, isError) => {
+        if (isError) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() =>
+          reject(
+            new Error(
+              `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+            ),
+          )
         );
       });
+
+      return promise;
     }
 
     const onCustomized = <T = unknown>(
@@ -1546,9 +1630,10 @@ export class Connector {
           try {
             detail = extractCustomizedEnvelopeDetail<T>(raw, type, undefined, customizedOptions?.sessionId);
           } catch (err) {
+            sinkBroken = true;
             finishSession(err, true);
             void reader.cancel(err).catch(() => {});
-            void disposeConn();
+            void disposeConn(false);
             return;
           }
           if (!detail) return;
@@ -1565,10 +1650,11 @@ export class Connector {
       const description = waitOptions.description ?? `Customized ${type}`;
       const callSignal = combineSignals(waitOptions.signal, waitOptions.timeoutMs);
       if (callSignal?.aborted) {
+        notifyOperationAborted();
         return Promise.reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
       }
-      if (ended) {
-        if (hasCloseError) return Promise.reject(closeError);
+      if (closeState.ended) {
+        if (closeState.hasError) return Promise.reject(closeState.error);
         return Promise.reject(
           new Error(
             `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
@@ -1576,53 +1662,62 @@ export class Connector {
         );
       }
 
-      return new Promise<T>((resolve, reject) => {
-        let settled = false;
-        const finish = (fn: () => void) => {
-          if (settled) return;
-          settled = true;
-          off();
-          callSignal?.removeEventListener("abort", onAbort);
-          fn();
-        };
-        const onAbort = () => {
-          finish(() => reject(callSignal?.reason ?? new DOMException("The operation was aborted", "AbortError")));
-        };
-        if (callSignal) {
-          callSignal.addEventListener("abort", onAbort, { once: true });
-        }
+      const { promise, resolve, reject } = Promise.withResolvers<T>();
+      let settled = false;
+      let abortSub: Disposable | undefined;
+      let offClose = () => {};
+      let off = () => {};
 
-        const off = onMessage((raw) => {
-          let detail: CustomizedEventEnvelope<T> | undefined;
-          try {
-            detail = extractCustomizedEnvelopeDetail<T>(raw, type, waitOptions.id, waitOptions.sessionId);
-            if (!detail) return;
-            if (waitOptions.filter && !waitOptions.filter(detail.message, detail)) return;
-          } catch (err) {
-            finish(() => reject(err));
-            return;
-          }
-          finish(() => resolve(detail.message));
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        off();
+        offClose();
+        abortSub?.[Symbol.dispose]();
+        abortSub = undefined;
+        fn();
+      };
+
+      if (callSignal) {
+        abortSub = addAbortListener(callSignal, () => {
+          notifyOperationAborted();
+          finish(() => reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError")));
         });
+      }
 
-        void closed.then(
-          () => {
-            finish(() =>
-              reject(
-                new Error(
-                  `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
-                ),
-              )
-            );
-          },
-          (err) => finish(() => reject(err)),
+      off = onMessage((raw) => {
+        let detail: CustomizedEventEnvelope<T> | undefined;
+        try {
+          detail = extractCustomizedEnvelopeDetail<T>(raw, type, waitOptions.id, waitOptions.sessionId);
+          if (!detail) return;
+          if (waitOptions.filter && !waitOptions.filter(detail.message, detail)) return;
+        } catch (err) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() => resolve(detail.message));
+      });
+
+      offClose = closeState.onClose((err, isError) => {
+        if (isError) {
+          finish(() => reject(err));
+          return;
+        }
+        finish(() =>
+          reject(
+            new Error(
+              `Transport ${transportName} ended cleanly (EOF) while waiting for a response to ${description} on clientId: ${canonicalClientId}.`,
+            ),
+          )
         );
       });
+
+      return promise;
     };
 
     const messages = (streamOptions?: CDPSessionStreamOptions): AsyncIterableIterator<Response> => {
       return createManagedEventStream<Response>({
-        closed,
+        onClose: closeState.onClose,
         streamOptions,
         subscribe: (push) => onMessage(push),
       });
@@ -1633,7 +1728,7 @@ export class Connector {
       streamOptions?: ClientCustomizedStreamOptions,
     ): AsyncIterableIterator<CustomizedEventEnvelope<T>> => {
       return createManagedEventStream<CustomizedEventEnvelope<T>>({
-        closed,
+        onClose: closeState.onClose,
         streamOptions,
         subscribe: (push) =>
           onCustomized<T>(
@@ -1645,13 +1740,15 @@ export class Connector {
     };
 
     const close = async (): Promise<void> => {
-      const hadError = hasCloseError;
-      const priorError = closeError;
+      const hadError = closeState.hasError;
+      const priorError = closeState.error;
+      const shouldFlush = !sinkBroken && !abortedWhileWriting;
+      if (!shouldFlush) sinkBroken = true;
       const disposeReason = new Error("ClientSession closed");
       finishSession(disposeReason, true);
       await reader.cancel(hadError ? priorError : disposeReason).catch(() => {});
       try {
-        await disposeConn();
+        await disposeConn(shouldFlush);
       } catch (err) {
         if (!hadError) {
           throw err;
@@ -1661,12 +1758,14 @@ export class Connector {
     };
 
     return {
-      closed,
+      closed: closeState.closed,
       get writesSettled() {
         return writeChain;
       },
       clientId: canonicalClientId,
       transportName,
+      onClose: closeState.onClose,
+      notifyOperationAborted,
       send,
       sendCustomized,
       waitForMessage,
@@ -1948,18 +2047,12 @@ export class Connector {
   async #setupClient(transport: Transport, clientId: string): Promise<void> {
     const { deviceId, port } = this.#resolveClientId(clientId);
     let session: InternalClientSession | undefined;
-    const connectController = new AbortController();
-    const connectTimer = setTimeout(
-      () => connectController.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-      3_000,
-    );
-    connectTimer.unref();
     try {
       session = await this.#openClientSession(
         clientId,
-        { signal: connectController.signal },
+        { signal: AbortSignal.timeout(3_000) },
         transport,
-      ).finally(() => clearTimeout(connectTimer));
+      );
       for (const { key, value } of clientSetupSwitches) {
         try {
           const id = nextRequestId();

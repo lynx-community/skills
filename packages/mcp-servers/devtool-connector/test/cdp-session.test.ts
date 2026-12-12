@@ -349,4 +349,34 @@ describe("Connector.openCDPSession", () => {
     );
     await assert.rejects(session.closed, error => error === writeFailure);
   });
+
+  test("keeps app-global sessionId -1 sessions open across SessionList updates and flushes send() before close", async () => {
+    const harness = createFakeCdpTransport({
+      onMessage({ message }, reply) {
+        if (message.method === "Memory.getAllMemoryUsage") {
+          reply({ id: message.id, result: { totalBytes: 4096 } }, -1);
+        }
+      },
+    });
+    const connector = new Connector([harness.transport]);
+    const setupController = new AbortController();
+
+    {
+      await using session = await connector.openCDPSession(harness.clientId, -1, {
+        signal: setupController.signal,
+      });
+      // Dial-only connect signals must not kill an already established session.
+      setupController.abort(new Error("setup deadline elapsed"));
+      harness.emitSessionList([42]);
+      const usage = await session.call<{ totalBytes: number }>("Memory.getAllMemoryUsage");
+      assert.deepEqual(usage, { totalBytes: 4096 });
+      session.send("Tracing.end");
+    }
+
+    assert.equal(harness.disposeCount, 1);
+    assert.deepEqual(harness.recorded.map(entry => entry.message.method), [
+      "Memory.getAllMemoryUsage",
+      "Tracing.end",
+    ]);
+  });
 });
