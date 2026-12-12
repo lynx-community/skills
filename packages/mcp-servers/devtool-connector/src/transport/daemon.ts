@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { randomInt } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { TransformStream, WritableStream } from "node:stream/web";
 import type { ReadableStream } from "node:stream/web";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -255,10 +256,7 @@ export class DaemonTransport implements ClientTransport {
     const { wsStreams } = await import("./ws-stream.ts");
     const wss = wsStreams.create(url);
 
-    const abortHandler = () => {
-      wss.close();
-    };
-    signal?.addEventListener("abort", abortHandler, { once: true });
+    const abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
 
     wss.closed.catch(() => {
       debug("WebSocket to daemon closed");
@@ -303,13 +301,13 @@ export class DaemonTransport implements ClientTransport {
         readable,
         writable,
         async [Symbol.asyncDispose]() {
-          signal?.removeEventListener("abort", abortHandler);
+          abortListener?.[Symbol.dispose]();
           wss.close();
           await wss.closed.catch(() => {});
         },
       };
     } catch (err) {
-      signal?.removeEventListener("abort", abortHandler);
+      abortListener?.[Symbol.dispose]();
       try {
         wss.close();
       } catch { /* ignore */ }
