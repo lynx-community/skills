@@ -253,6 +253,9 @@ importers:
         specifier: catalog:adb
         version: 3.0.0-beta.5
     devDependencies:
+      '@jsquash/jpeg':
+        specifier: ^1.6.0
+        version: 1.6.0
       '@rslib/core':
         specifier: catalog:rstack
         version: 1.1.2(@microsoft/api-extractor@7.60.2(@types/node@26.6.11))(core-js@3.51.0)(typescript@7.0.2)
@@ -277,6 +280,9 @@ importers:
       dprint:
         specifier: ^0.66.3
         version: 0.66.3
+      image-size:
+        specifier: ^2.0.2
+        version: 2.3.0
       jpeg-js:
         specifier: ^0.4.4
         version: 0.4.4
@@ -901,6 +907,9 @@ packages:
     engines: {node: '>=20'}
     peerDependencies:
       hono: ^4 || ^5.0.0-0
+
+  '@jsquash/jpeg@1.6.0':
+    resolution: {integrity: sha512-zwN46Awh1VM6gXlIcALwb5WzqK5H2e6+Awcs1QP8AvS8ohsK/sbE4esvmH4jhlhW7+CgiUUww66vg0aTnlSIMA==}
 
   '@lynx-js/css-defines@0.0.18':
     resolution: {integrity: sha512-llRQy2S46Bqx3QTIEqd/G07P4CgREjlQ37ACku1c+3GKhifA8aOMtuI24lY9ivwi6DtFugpvFpo0OLv9lS2Zwg==}
@@ -2141,6 +2150,11 @@ packages:
     resolution: {integrity: sha512-yemi4pMf51WKT7khInJqAvsIGzoqYXblnsz0ql8tM+yi1EKYTY1evX4NAbJrLL/Aanr2HyZeluqU+Oi7MGHokw==}
     engines: {node: ^12.13.0 || ^14.15.0 || >=16.0.0}
 
+  image-size@2.3.0:
+    resolution: {integrity: sha512-OirTT5/ya5cES3zMK1MHMIZMI+ibRSbLLoggn6dKJxdGI257GjXjmTz2+a5DzCSXrItGJuJb9H4pWYVMtUQ5JQ==}
+    engines: {node: '>=22'}
+    hasBin: true
+
   immer@10.2.0:
     resolution: {integrity: sha512-d/+XTN3zfODyjr89gM3mPq1WNX2B8pYsu7eORitdwyA2sBubnTl3laYlBk4sXY5FUa5qTZGBDPJICVbvqzjlbw==}
 
@@ -3223,6 +3237,8 @@ snapshots:
   '@hono/node-server@2.1.11(hono@4.13.23)':
     dependencies:
       hono: 4.13.23
+
+  '@jsquash/jpeg@1.6.0': {}
 
   '@lynx-js/css-defines@0.0.18': {}
 
@@ -4555,6 +4571,8 @@ snapshots:
   ignore-walk@5.0.1:
     dependencies:
       minimatch: 5.1.9
+
+  image-size@2.3.0: {}
 
   immer@10.2.0: {}
 
