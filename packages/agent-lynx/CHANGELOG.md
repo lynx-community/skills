@@ -1,5 +1,19 @@
 # agent-lynx
 
+## 0.16.5
+
+### Patch Changes
+
+- Reuse one `CDPSession` in background `evaluateExpression` and across `takeContentScreenshot` polling and cleanup.
+- Reuse a single openCDPSession across Recording.end and IO.read chunks in recorder end.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Reuse one `ClientSession` across debug-mode switch setup and start RPCs in `recorder start` and `trace start`.
+- Raise minimum Node.js engine requirement to `>=22.16.0`.
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+- Add `--with-debug-info` to `agent-lynx tasm decode` to fetch referenced `debugMetadataUrl` metadata and attach it as `debug-info` in `@lynx-js/debug-metadata` format.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.0
+
 ## 0.16.4
 
 ### Patch Changes
