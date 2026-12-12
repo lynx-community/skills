@@ -48,36 +48,34 @@ function createMockConnector(
           : { AppProcessName: options.appProcessName },
       }]);
     },
-    getGlobalSwitch(_clientId: string, key: string) {
-      calls.push({ method: 'getGlobalSwitch', args: [key] });
-      return Promise.resolve(debugMode);
-    },
-    setGlobalSwitch(_clientId: string, key: string, value: boolean) {
-      calls.push({ method: 'setGlobalSwitch', args: [key, value] });
-      debugMode = value;
-      return Promise.resolve();
-    },
-    sendCDPMessage(
-      _clientId: string,
-      sessionId: number,
-      method: string,
-      params: unknown,
-    ) {
-      calls.push({
-        method: 'sendCDPMessage',
-        args: [sessionId, method, params],
-      });
-      if (method === 'Tracing.start' && options.startError) {
-        return Promise.reject(options.startError);
-      }
-      if (method === 'IO.read') {
-        ioReadCount++;
-        if (options.ioReadErrorAt === ioReadCount) {
-          return Promise.reject(new Error('IO.read failed'));
-        }
-        return Promise.resolve(options.ioChunks?.shift() ?? { eof: true });
-      }
-      return Promise.resolve({});
+    async openClientSession() {
+      return {
+        getGlobalSwitch(key: string) {
+          calls.push({ method: 'getGlobalSwitch', args: [key] });
+          return Promise.resolve(debugMode);
+        },
+        setGlobalSwitch(key: string, value: boolean) {
+          calls.push({ method: 'setGlobalSwitch', args: [key, value] });
+          debugMode = value;
+          return Promise.resolve();
+        },
+        openCDPSession(sessionId: number) {
+          return {
+            call(method: string, params: unknown) {
+              calls.push({
+                method: 'sendCDPMessage',
+                args: [sessionId, method, params],
+              });
+              if (method === 'Tracing.start' && options.startError) {
+                return Promise.reject(options.startError);
+              }
+              return Promise.resolve({});
+            },
+            async [Symbol.asyncDispose]() {},
+          };
+        },
+        async [Symbol.asyncDispose]() {},
+      };
     },
     async openCDPSession(_clientId: string, sessionId: number) {
       const requests: Array<{ method: string; params: unknown; }> = [];
@@ -298,18 +296,20 @@ describe('trace start command', () => {
       }]);
       t.mock.method(
         Connector.prototype,
-        'sendCDPMessage',
-        async (
-          _clientId: string,
-          _sessionId: number,
-          method: string,
-          params: unknown,
-        ) => {
-          if (method === 'Tracing.start') {
-            startParams.push(params as Record<string, unknown>);
-          }
-          return {};
-        },
+        'openClientSession',
+        async () =>
+          ({
+            openCDPSession: () => ({
+              call: async (method: string, params: unknown) => {
+                if (method === 'Tracing.start') {
+                  startParams.push(params as Record<string, unknown>);
+                }
+                return {};
+              },
+              [Symbol.asyncDispose]: async () => {},
+            }),
+            [Symbol.asyncDispose]: async () => {},
+          }) as never,
       );
       t.mock.method(console, 'log', () => {});
 
@@ -353,18 +353,20 @@ describe('trace start command', () => {
     }]);
     t.mock.method(
       Connector.prototype,
-      'sendCDPMessage',
-      async (
-        _clientId: string,
-        _sessionId: number,
-        method: string,
-        params: unknown,
-      ) => {
-        if (method === 'Tracing.start') {
-          startParams.push(params as Record<string, unknown>);
-        }
-        return {};
-      },
+      'openClientSession',
+      async () =>
+        ({
+          openCDPSession: () => ({
+            call: async (method: string, params: unknown) => {
+              if (method === 'Tracing.start') {
+                startParams.push(params as Record<string, unknown>);
+              }
+              return {};
+            },
+            [Symbol.asyncDispose]: async () => {},
+          }),
+          [Symbol.asyncDispose]: async () => {},
+        }) as never,
     );
     t.mock.method(console, 'log', () => {});
 

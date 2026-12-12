@@ -3,10 +3,9 @@
 // LICENSE file in the root directory of this source tree.
 
 import {
-  type ClientSession,
-  createCorrelatedFilter,
-  isGetGlobalSwitchResponse,
-  nextRequestId,
+  GLOBAL_SWITCH_KEYS,
+  type GlobalKeys,
+  listGlobalSwitches,
 } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
@@ -17,30 +16,11 @@ import {
   resolveClient,
 } from './utils.ts';
 
-const GLOBAL_SWITCH_KEYS = [
-  'enable_devtool',
-  'enable_logbox',
-  'enable_debug_mode',
-  'enable_dom_tree',
-  'enable_quickjs_debug',
-  'enable_quickjs_cache',
-  'enable_v8',
-  'enable_cdp_domain_dom',
-  'enable_cdp_domain_css',
-  'enable_cdp_domain_page',
-  'enable_long_press_menu',
-  'enable_highlight_touch',
-  'enable_preview_screen_shot',
-  'enable_pixel_copy',
-  'enable_fsp_screenshot',
-] as const;
-
-type GlobalSwitchKey = (typeof GLOBAL_SWITCH_KEYS)[number];
 const GLOBAL_SWITCH_KEYS_HELP = GLOBAL_SWITCH_KEYS.join(' | ');
 
-function parseKey(input: string): GlobalSwitchKey {
+function parseKey(input: string): GlobalKeys {
   if ((GLOBAL_SWITCH_KEYS as readonly string[]).includes(input)) {
-    return input as GlobalSwitchKey;
+    return input as GlobalKeys;
   }
 
   throw new Error(
@@ -65,74 +45,9 @@ export function registerGlobalSwitchCommand(
       const { connector, clientId } = await resolveClient(context, options);
 
       logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST, {});
-
-      const parseSwitchValue = (message: unknown): boolean => {
-        if (typeof message === 'object' && message !== null) {
-          const globalValue = (message as { global_value?: unknown; })
-            .global_value;
-          return globalValue === 'true' || globalValue === true;
-        }
-        return message === 'true' || message === true;
-      };
-
-      const readOnSession = async (
-        session: ClientSession,
-        key: GlobalSwitchKey,
-      ): Promise<boolean> => {
-        const id = nextRequestId();
-        const signal = AbortSignal.timeout(10_000);
-        const responsePromise = session.waitForMessage(
-          createCorrelatedFilter(isGetGlobalSwitchResponse, id),
-          {
-            description: 'Customized GetGlobalSwitch',
-            signal,
-          },
-        );
-        session.sendCustomized('GetGlobalSwitch', { global_key: key }, -1, id);
-        const [{ data: { data: { message } } }] = await Promise.all([
-          responsePromise,
-          session.writesSettled,
-        ]);
-        return parseSwitchValue(message);
-      };
-
-      const switches: Array<
-        { key: GlobalSwitchKey; value?: boolean; error?: string; }
-      > = [];
-      let session: ClientSession | undefined;
-      const sessionUnavailable =
-        typeof connector.openClientSession !== 'function';
-
-      try {
-        for (const key of GLOBAL_SWITCH_KEYS) {
-          try {
-            let value: boolean;
-            if (!sessionUnavailable) {
-              session ??= await connector.openClientSession(clientId);
-              value = await readOnSession(session, key);
-            } else {
-              value = await connector.getGlobalSwitch(clientId, key);
-            }
-            switches.push({ key, value });
-          } catch (error) {
-            if (session) {
-              await session.close().catch(() => {});
-              session = undefined;
-            }
-            if (options.failFast) {
-              throw error;
-            }
-
-            switches.push({
-              key,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-      } finally {
-        await session?.close().catch(() => {});
-      }
-
+      const switches = await listGlobalSwitches(connector, clientId, {
+        failFast: Boolean(options.failFast),
+      });
       logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS, {
         m1: switches.length,
       });

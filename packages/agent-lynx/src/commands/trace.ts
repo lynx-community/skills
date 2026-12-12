@@ -2,14 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import {
-  type ClientSession,
-  Connector,
-  createCorrelatedFilter,
-  isGetGlobalSwitchResponse,
-  isSetGlobalSwitchResponse,
-  nextRequestId,
-} from '@lynx-js/devtool-connector';
+import { Connector } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -83,16 +76,10 @@ export interface TraceReadDataResult {
   bytesWritten: number;
 }
 
-type TraceConnector =
-  & Pick<
-    Connector,
-    | 'getGlobalSwitch'
-    | 'listClients'
-    | 'openCDPSession'
-    | 'sendCDPMessage'
-    | 'setGlobalSwitch'
-  >
-  & Partial<Pick<Connector, 'openClientSession'>>;
+type TraceConnector = Pick<
+  Connector,
+  'listClients' | 'openCDPSession' | 'openClientSession'
+>;
 
 interface TraceIOReadResult {
   data?: string;
@@ -167,113 +154,27 @@ function normalizeTraceStartError(error: unknown): Error {
   return error;
 }
 
-function parseTraceSwitchValue(message: unknown): boolean {
-  if (typeof message === 'object' && message !== null) {
-    const globalValue = (message as { global_value?: unknown; }).global_value;
-    return globalValue === 'true' || globalValue === true;
-  }
-  return message === 'true' || message === true;
-}
-
-async function getTraceSwitchOnSession(
-  session: ClientSession,
-  key: typeof DEBUG_MODE_KEY,
-): Promise<boolean> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForMessage(
-    createCorrelatedFilter(isGetGlobalSwitchResponse, id),
-    {
-      description: 'Customized GetGlobalSwitch',
-      signal,
-    },
-  );
-  session.sendCustomized('GetGlobalSwitch', { global_key: key }, -1, id);
-  const [{ data: { data: { message } } }] = await Promise.all([
-    responsePromise,
-    session.writesSettled,
-  ]);
-  return parseTraceSwitchValue(message);
-}
-
-async function setTraceSwitchOnSession(
-  session: ClientSession,
-  key: typeof DEBUG_MODE_KEY,
-  value: boolean,
-): Promise<void> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForMessage(
-    createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-    {
-      description: 'Customized SetGlobalSwitch',
-      signal,
-    },
-  );
-  session.sendCustomized(
-    'SetGlobalSwitch',
-    { global_key: key, global_value: value },
-    -1,
-    id,
-  );
-  await Promise.all([responsePromise, session.writesSettled]);
-}
-
-async function callTraceSessionlessCdp(
-  session: ClientSession,
-  method: string,
-  params: Record<string, unknown>,
-): Promise<void> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForCustomized<{
-    error?: { message?: string; };
-  }>('CDP', {
-    id,
-    sessionId: -1,
-    signal,
-  });
-  session.sendCustomized('CDP', { id, method, params }, -1);
-  const [parsed] = await Promise.all([responsePromise, session.writesSettled]);
-  if (parsed.error) {
-    throw new Error(
-      `CDP request error: ${
-        parsed.error.message ?? JSON.stringify(parsed.error)
-      }`,
-      { cause: parsed },
-    );
-  }
-}
-
 export async function runTraceStart(
   connector: TraceConnector,
   clientId: string,
   options: TraceStartOptions,
   commandName = DEFAULT_CLI_PLACEHOLDER,
 ): Promise<TraceStartResult> {
-  let session: ClientSession | undefined;
   try {
     const clients = await connector.listClients();
     const client = clients.find(candidate => candidate.id === clientId);
+    await using session = await connector.openClientSession(clientId, {
+      connectTimeoutMs: 10_000,
+    });
 
     // The original trace recorder only toggles this app-level switch for
     // Android-style clients. iOS/Profile clients do not expose AppProcessName.
     if (client?.info.AppProcessName) {
-      session = typeof connector.openClientSession === 'function'
-        ? await connector.openClientSession(clientId)
-        : undefined;
-      const enabled = session
-        ? await getTraceSwitchOnSession(session, DEBUG_MODE_KEY)
-        : await connector.getGlobalSwitch(clientId, DEBUG_MODE_KEY);
-      if (!enabled) {
+      if (!(await session.getGlobalSwitch(DEBUG_MODE_KEY))) {
         logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE, {
           d1: clientId,
         });
-        if (session) {
-          await setTraceSwitchOnSession(session, DEBUG_MODE_KEY, true);
-        } else {
-          await connector.setGlobalSwitch(clientId, DEBUG_MODE_KEY, true);
-        }
+        await session.setGlobalSwitch(DEBUG_MODE_KEY, true);
         logMonitor(MonitorCode.COMMAND_TRACE_ENABLE_DEBUG_MODE_SUCCESS, {
           d1: clientId,
         });
@@ -302,16 +203,8 @@ export async function runTraceStart(
         enableCompress: true,
       },
     };
-    if (session) {
-      await callTraceSessionlessCdp(session, 'Tracing.start', startParams);
-    } else {
-      await connector.sendCDPMessage(
-        clientId,
-        -1,
-        'Tracing.start',
-        startParams,
-      );
-    }
+    await using cdp = session.openCDPSession(-1);
+    await cdp.call('Tracing.start', startParams, { timeoutMs: 10_000 });
 
     return {
       started: true,
@@ -321,8 +214,6 @@ export async function runTraceStart(
     };
   } catch (error) {
     throw normalizeTraceStartError(error);
-  } finally {
-    await session?.close();
   }
 }
 
@@ -499,15 +390,16 @@ export async function runTraceReadData(
       // eslint-disable-next-line n/no-unsupported-features/node-builtins -- Node 18+ exposes AbortSignal.timeout.
       const closeSignal = AbortSignal.timeout(IO_CLOSE_TIMEOUT_MS);
       await waitForStreamIO(
-        session
-          ? session.call(
+        (async () => {
+          session ??= await connector.openCDPSession(clientId, -1, {
+            signal: closeSignal,
+          });
+          await session.call(
             'IO.close',
             { handle: streamHandle },
             { signal: closeSignal },
-          )
-          : connector.sendCDPMessage(clientId, -1, 'IO.close', {
-            handle: streamHandle,
-          }),
+          );
+        })(),
         closeSignal,
         `IO.close timed out for trace stream ${streamHandle}.`,
       ).catch(() => {});

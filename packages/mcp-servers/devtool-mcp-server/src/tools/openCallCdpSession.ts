@@ -19,24 +19,8 @@ export async function openCallCdpSession(
   sessionId: number,
   requestSignal?: AbortSignal,
 ): Promise<CDPSession> {
-  const connectController = new AbortController();
-  const connectTimer = setTimeout(
-    () =>
-      connectController.abort(
-        new DOMException(
-          'The operation was aborted due to timeout',
-          'TimeoutError',
-        ),
-      ),
-    DEFAULT_CDP_CALL_TIMEOUT_MS,
-  );
-  connectTimer.unref();
-
-  const sessionSignal = requestSignal
-    ? AbortSignal.any([requestSignal, connectController.signal])
-    : connectController.signal;
-
-  return await connector
-    .openCDPSession(clientId, sessionId, { signal: sessionSignal })
-    .finally(() => clearTimeout(connectTimer));
+  return await connector.openCDPSession(clientId, sessionId, {
+    signal: requestSignal,
+    connectTimeoutMs: DEFAULT_CDP_CALL_TIMEOUT_MS,
+  });
 }
