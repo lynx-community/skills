@@ -32,7 +32,7 @@
   "devDependencies": {
     "@modelcontextprotocol/sdk": "catalog:mcp_sdk",
     "@rslib/core": "catalog:rstack",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@yume-chan/adb-server-node-tcp": "catalog:adb",
     "rsbuild-plugin-publint": "^1.0.0",
     "typescript": "^7.0.2",

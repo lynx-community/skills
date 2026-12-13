@@ -43,7 +43,7 @@
   "devDependencies": {
     "@jsquash/jpeg": "^1.6.0",
     "@rslib/core": "catalog:rstack",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/semver": "^7.8.0",
     "@types/ws": "^8.18.2",
     "@yume-chan/adb-server-node-tcp": "catalog:adb",
