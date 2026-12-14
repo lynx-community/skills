@@ -739,9 +739,13 @@ export class ActionCore {
       if (key.startsWith(`${clientId}:`)) this.#snapshots.delete(key);
     }
     try {
+      await using scoped = annotate || cached
+        ? await openScopedSessionConnector(ctx.connector, clientId, sessionId, signal)
+        : undefined;
       const capturedFrame = await captureScreenshotFrame(ctx.connector, clientId, sessionId, {
         fullscreen,
         quality: 80,
+        session: scoped?.session,
         signal,
       });
       const jpegBase64 = capturedFrame.data;
@@ -762,7 +766,7 @@ export class ActionCore {
             ],
           });
         }
-        const { viewport, refs } = await buildSnapshot(ctx.connector, clientId, sessionId, signal);
+        const { viewport, refs } = await buildSnapshot(scoped!.connector, clientId, sessionId, signal);
         if (!viewport || viewport.width <= 0 || viewport.height <= 0) {
           return fail("screenshot", "The current snapshot has no usable viewport for screenshot annotation.", {
             reason: "unsupported-target",
@@ -776,7 +780,7 @@ export class ActionCore {
         snapshot = { clientId, sessionId, viewport, refs };
         this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
       } else if (cached) {
-        const { viewport, refs } = await buildSnapshotStructure(ctx.connector, clientId, sessionId, signal);
+        const { viewport, refs } = await buildSnapshotStructure(scoped!.connector, clientId, sessionId, signal);
         const byNode = new Map(refs.values().map(ref => [ref.nodeId, ref] as const));
         const byBackend = new Map(
           refs.values()
@@ -1174,61 +1178,98 @@ export class ActionCore {
         nextActions: ["agent-lynx snapshot"],
       });
 
-    await using scopedSession = await openScopedSessionConnector(ctx.connector, clientId, sessionId, signal);
-    const pollConnector = scopedSession.connector;
-
-    for (;;) {
-      signal.throwIfAborted();
-      // Text and ref identity are both available in the DOM structure. Avoid
-      // spending the wait deadline on paint/editable enrichment before match.
-      const snapshot = await runBeforeDeadline(
-        deadline,
-        signal,
-        operationSignal => buildSnapshotStructure(pollConnector, clientId, sessionId, operationSignal),
-      );
-      if (snapshot === WAIT_DEADLINE) {
-        yield timeoutResult();
-        return;
-      }
-      const { viewport, refs } = snapshot;
-      const elapsedMs = Date.now() - startedAt;
-      const matched = by === "text"
-        ? refs.some(ref => ref.text.includes(query))
-        : refs.some(ref => sameSnapshotNode(ref, expectedRef!));
-      if (by === "text") {
-        this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
-      }
-
-      if (matched) {
-        if (by === "ref") {
-          const enriched = await runBeforeDeadline(
-            deadline,
-            signal,
-            operationSignal => enrichSnapshot(pollConnector, clientId, sessionId, snapshot, operationSignal),
-          );
-          if (enriched !== WAIT_DEADLINE) {
-            this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
+    let scopedSession = await openScopedSessionConnector(ctx.connector, clientId, sessionId, signal);
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        if (scopedSession.isClosed()) {
+          await scopedSession[Symbol.asyncDispose]();
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) {
+            yield timeoutResult();
+            return;
+          }
+          try {
+            scopedSession = await openScopedSessionConnector(ctx.connector, clientId, sessionId, signal, remainingMs);
+          } catch (err) {
+            if (!signal.aborted && Date.now() >= deadline) {
+              yield timeoutResult();
+              return;
+            }
+            throw err;
           }
         }
-        yield ok("wait", { clientId, sessionId, matched: true, by, query, elapsedMs });
-        return;
+        // Text and ref identity are both available in the DOM structure. Avoid
+        // spending the wait deadline on paint/editable enrichment before match.
+        let snapshot: Awaited<ReturnType<typeof buildSnapshotStructure>> | typeof WAIT_DEADLINE;
+        try {
+          snapshot = await runBeforeDeadline(
+            deadline,
+            signal,
+            operationSignal => buildSnapshotStructure(scopedSession.connector, clientId, sessionId, operationSignal),
+          );
+        } catch (err) {
+          if (!signal.aborted && scopedSession.isClosed() && Date.now() < deadline) {
+            await delay(Math.min(interval, Math.max(0, deadline - Date.now())), undefined, { signal });
+            continue;
+          }
+          throw err;
+        }
+        if (snapshot === WAIT_DEADLINE) {
+          yield timeoutResult();
+          return;
+        }
+        const { viewport, refs } = snapshot;
+        const elapsedMs = Date.now() - startedAt;
+        const matched = by === "text"
+          ? refs.some(ref => ref.text.includes(query))
+          : refs.some(ref => sameSnapshotNode(ref, expectedRef!));
+        if (by === "text") {
+          this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
+        }
+
+        if (matched) {
+          if (by === "ref") {
+            try {
+              const enriched = await runBeforeDeadline(
+                deadline,
+                signal,
+                operationSignal =>
+                  enrichSnapshot(scopedSession.connector, clientId, sessionId, snapshot, operationSignal),
+              );
+              if (enriched !== WAIT_DEADLINE) {
+                this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
+              }
+            } catch (err) {
+              if (signal.aborted || !scopedSession.isClosed()) throw err;
+            }
+          }
+          yield ok("wait", { clientId, sessionId, matched: true, by, query, elapsedMs });
+          return;
+        }
+        if (elapsedMs >= timeout) {
+          yield timeoutResult();
+          return;
+        }
+        if (emitProgress) {
+          yield ok("wait.progress", {
+            clientId,
+            sessionId,
+            matched: false,
+            by,
+            query,
+            elapsedMs,
+            refCount: refs.length,
+          });
+        }
+        await delay(Math.min(interval, Math.max(0, deadline - Date.now())), undefined, { signal });
       }
-      if (elapsedMs >= timeout) {
-        yield timeoutResult();
-        return;
+    } finally {
+      try {
+        await scopedSession[Symbol.asyncDispose]();
+      } catch {
+        // Ignore cleanup failure after wait loop finishes.
       }
-      if (emitProgress) {
-        yield ok("wait.progress", {
-          clientId,
-          sessionId,
-          matched: false,
-          by,
-          query,
-          elapsedMs,
-          refCount: refs.length,
-        });
-      }
-      await delay(Math.min(interval, Math.max(0, deadline - Date.now())), undefined, { signal });
     }
   }
 }

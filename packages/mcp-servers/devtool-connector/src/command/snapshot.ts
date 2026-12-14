@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { Connector } from "../index.ts";
+import { type CDPSession, Connector } from "../index.ts";
 import { decompressCDPResult } from "../streams/cdp.ts";
 
 /** A bounding box in CDP logical coordinates. */
@@ -605,14 +605,18 @@ export async function buildSnapshotStructure(
 ): Promise<SnapshotResult> {
   return await withSessionConnector(connector, clientId, sessionId, signal, async scoped => {
     signal?.throwIfAborted();
-    await scoped.sendCDPMessage<unknown, { useCompression: boolean }>(
-      clientId,
-      sessionId,
-      "DOM.enable",
-      { useCompression: true },
-      false,
-      signal,
-    );
+    const scopedState = (scoped as Connector & { [SCOPED_CDP_SESSION]?: ScopedSessionTarget })[SCOPED_CDP_SESSION];
+    if (!scopedState?.domEnabled) {
+      await scoped.sendCDPMessage<unknown, { useCompression: boolean }>(
+        clientId,
+        sessionId,
+        "DOM.enable",
+        { useCompression: true },
+        false,
+        signal,
+      );
+      if (scopedState) scopedState.domEnabled = true;
+    }
     signal?.throwIfAborted();
     const rawResult = await scoped.sendCDPMessage<{ root: DomNode | string; compress?: boolean }>(
       clientId,
@@ -643,6 +647,15 @@ const SCOPED_CDP_SESSION: unique symbol = Symbol("scopedCDPSession");
 interface ScopedSessionTarget {
   clientId: string;
   sessionId: number;
+  session: CDPSession;
+  domEnabled: boolean;
+  isClosed: () => boolean;
+}
+
+export interface ScopedSessionHandle extends AsyncDisposable {
+  connector: Connector;
+  session?: CDPSession | undefined;
+  isClosed: () => boolean;
 }
 
 export async function openScopedSessionConnector(
@@ -650,51 +663,66 @@ export async function openScopedSessionConnector(
   clientId: string,
   sessionId: number,
   signal: AbortSignal | undefined,
-): Promise<{ connector: Connector } & AsyncDisposable> {
-  if (!(connector instanceof Connector)) {
-    return {
-      connector,
-      async [Symbol.asyncDispose]() {},
-    };
-  }
+  connectTimeoutMs?: number,
+): Promise<ScopedSessionHandle> {
   const existing = (connector as Connector & { [SCOPED_CDP_SESSION]?: ScopedSessionTarget })[SCOPED_CDP_SESSION];
   if (existing && existing.clientId === clientId && existing.sessionId === sessionId) {
     return {
       connector,
+      session: existing.session,
+      isClosed: existing.isClosed,
       async [Symbol.asyncDispose]() {},
     };
   }
-  const session = await connector.openCDPSession(clientId, sessionId, { signal });
-  const scoped = Object.create(connector, {
-    [SCOPED_CDP_SESSION]: {
-      value: { clientId, sessionId } satisfies ScopedSessionTarget,
+  if (!(connector instanceof Connector)) {
+    return {
+      connector,
+      isClosed: () => false,
+      async [Symbol.asyncDispose]() {},
+    };
+  }
+  const session = await connector.openCDPSession(clientId, sessionId, {
+    ...(signal ? { signal } : {}),
+    ...(connectTimeoutMs !== undefined ? { connectTimeoutMs } : {}),
+  });
+  let closed = false;
+  void session.closed.then(
+    () => {
+      closed = true;
     },
-    sendCDPMessage: {
-      value: <Output, Params = never>(
-        targetClientId: string,
-        targetSessionId: number,
-        method: string,
-        params?: Params,
-        isMainThread = false,
-        requestSignal?: AbortSignal,
-      ): Promise<Output> => {
-        if (targetClientId !== clientId || targetSessionId !== sessionId || signal?.aborted) {
-          return connector.sendCDPMessage(
-            targetClientId,
-            targetSessionId,
-            method,
-            params,
-            isMainThread,
-            requestSignal,
-          );
-        }
-        return session.call<Output, Params>(method, params, { isMainThread, signal: requestSignal });
-      },
+    () => {
+      closed = true;
     },
-  }) as Connector;
+  );
+  const state: ScopedSessionTarget = {
+    clientId,
+    sessionId,
+    session,
+    domEnabled: false,
+    isClosed: () => closed,
+  };
+  const scoped = {
+    [SCOPED_CDP_SESSION]: state,
+    sendCDPMessage<Output, Params = never>(
+      targetClientId: string,
+      targetSessionId: number,
+      method: string,
+      params?: Params,
+      isMainThread = false,
+      requestSignal?: AbortSignal,
+    ): Promise<Output> {
+      if (targetClientId !== clientId || targetSessionId !== sessionId || signal?.aborted) {
+        return connector.sendCDPMessage(targetClientId, targetSessionId, method, params, isMainThread, requestSignal);
+      }
+      return session.call<Output, Params>(method, params, { isMainThread, signal: requestSignal });
+    },
+  } as unknown as Connector;
   return {
     connector: scoped,
+    session,
+    isClosed: state.isClosed,
     async [Symbol.asyncDispose]() {
+      closed = true;
       await session[Symbol.asyncDispose]();
     },
   };
