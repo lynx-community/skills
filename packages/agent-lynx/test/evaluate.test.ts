@@ -214,32 +214,42 @@ describe('evaluate', () => {
       };
     });
     const connector = {
-      async sendCDPMessage(
-        clientId: string,
-        sessionId: number,
-        method: string,
-        params: Record<string, unknown> = {},
-        isMainThread = false,
-      ): Promise<EvaluateResult> {
-        const session = sessions.get(sessionId);
-        assert.ok(session);
-        sentMessages.push({
-          clientId,
-          sessionId,
-          method,
-          params,
-          isMainThread,
-        });
+      async openCDPSession(clientId: string, sessionId: number) {
+        return {
+          closed: Promise.resolve(),
+          async call(
+            method: string,
+            params: Record<string, unknown> = {},
+            options?: { isMainThread?: boolean; },
+          ): Promise<EvaluateResult> {
+            const session = sessions.get(sessionId);
+            assert.ok(session);
+            sentMessages.push({
+              clientId,
+              sessionId,
+              method,
+              params,
+              isMainThread: options?.isMainThread ?? false,
+            });
 
-        if (method === 'Debugger.enable') {
-          if (sessionId === 7) return firstEnable;
-          session.currentDebugAppId = session.currentAppId;
-          return { result: { type: 'object', value: { debuggerId: '-1' } } };
-        }
+            if (method === 'Debugger.enable') {
+              if (sessionId === 7) return firstEnable;
+              session.currentDebugAppId = session.currentAppId;
+              return {
+                result: { type: 'object', value: { debuggerId: '-1' } },
+              };
+            }
 
-        assert.equal(method, 'Runtime.evaluate');
-        const value = runInNewContext(params['expression'] as string, session);
-        return { result: { type: typeof value, value } };
+            assert.equal(method, 'Runtime.evaluate');
+            const value = runInNewContext(
+              params['expression'] as string,
+              session,
+            );
+            return { result: { type: typeof value, value } };
+          },
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
       },
     };
 
@@ -310,13 +320,16 @@ describe('evaluate', () => {
   test('does not evaluate when selecting the background debugger fails', async () => {
     const methods: string[] = [];
     const connector = {
-      async sendCDPMessage(
-        _clientId: string,
-        _sessionId: number,
-        method: string,
-      ): Promise<never> {
-        methods.push(method);
-        throw new Error('Debugger.enable failed');
+      async openCDPSession() {
+        return {
+          closed: Promise.resolve(),
+          async call(method: string): Promise<never> {
+            methods.push(method);
+            throw new Error('Debugger.enable failed');
+          },
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
       },
     };
 
@@ -455,5 +468,71 @@ describe('evaluate', () => {
         ),
       /evaluate boom/,
     );
+  });
+
+  test('applies a 30s default timeout to half-open sessions while honoring explicit signal and timeoutMs', async (t) => {
+    const requestedTimeouts: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+      requestedTimeouts.push(ms);
+      return realTimeout(ms === 30_000 ? 15 : ms);
+    });
+
+    const hangUntilAborted = (signal?: AbortSignal) => {
+      if (signal?.aborted) {
+        return Promise.reject(signal.reason ?? new Error('aborted'));
+      }
+      return new Promise<never>((_resolve, reject) => {
+        signal?.addEventListener(
+          'abort',
+          () => reject(signal.reason ?? new Error('aborted')),
+          { once: true },
+        );
+      });
+    };
+
+    const halfOpenConnector = {
+      async openCDPSession(
+        _clientId: string,
+        _sessionId: number,
+        opts?: { signal?: AbortSignal; },
+      ) {
+        opts?.signal?.throwIfAborted();
+        return {
+          closed: Promise.resolve(),
+          call(
+            _method: string,
+            _params?: unknown,
+            callOpts?: { signal?: AbortSignal; },
+          ) {
+            return hangUntilAborted(callOpts?.signal);
+          },
+          async close() {},
+          async [Symbol.asyncDispose]() {},
+        };
+      },
+    } as unknown as Connector;
+
+    await assert.rejects(
+      () => evaluateExpression(halfOpenConnector, 'client', 1, '1 + 1'),
+      (err: unknown) => err instanceof Error && err.name === 'TimeoutError',
+    );
+    assert.deepEqual(requestedTimeouts, [30_000]);
+
+    requestedTimeouts.length = 0;
+    const callerController = new AbortController();
+    const pending = evaluateExpression(
+      halfOpenConnector,
+      'client',
+      1,
+      '1 + 1',
+      {
+        signal: callerController.signal,
+      },
+    );
+    assert.deepEqual(requestedTimeouts, []);
+    const reason = new Error('caller cancel');
+    callerController.abort(reason);
+    await assert.rejects(pending, err => err === reason);
   });
 });

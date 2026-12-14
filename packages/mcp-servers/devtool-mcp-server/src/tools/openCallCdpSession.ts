@@ -4,7 +4,7 @@
 
 import type { CDPSession, Connector } from '@lynx-js/devtool-connector';
 
-const DEFAULT_CDP_CALL_TIMEOUT_MS = 10_000;
+export const DEFAULT_CDP_CALL_TIMEOUT_MS = 10_000;
 
 export function createCdpCallSignal(requestSignal?: AbortSignal): AbortSignal {
   const timeoutSignal = AbortSignal.timeout(DEFAULT_CDP_CALL_TIMEOUT_MS);
@@ -19,24 +19,7 @@ export async function openCallCdpSession(
   sessionId: number,
   requestSignal?: AbortSignal,
 ): Promise<CDPSession> {
-  const connectController = new AbortController();
-  const connectTimer = setTimeout(
-    () =>
-      connectController.abort(
-        new DOMException(
-          'The operation was aborted due to timeout',
-          'TimeoutError',
-        ),
-      ),
-    DEFAULT_CDP_CALL_TIMEOUT_MS,
-  );
-  connectTimer.unref();
-
-  const sessionSignal = requestSignal
-    ? AbortSignal.any([requestSignal, connectController.signal])
-    : connectController.signal;
-
-  return await connector
-    .openCDPSession(clientId, sessionId, { signal: sessionSignal })
-    .finally(() => clearTimeout(connectTimer));
+  return await connector.openCDPSession(clientId, sessionId, {
+    signal: createCdpCallSignal(requestSignal),
+  });
 }
