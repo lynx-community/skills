@@ -5,101 +5,18 @@ import assert from "node:assert/strict";
 import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { DAEMON_WS_PATH } from "../src/daemon/protocol.ts";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { ClientId, Connector } from "../src/index.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
 import type {
-  ClientList,
   Connection,
   TargetTransport,
   TransportConnectOptions,
   TransportTarget,
 } from "../src/transport/transport.ts";
 
-class SlowDaemonSessionTransport extends DaemonTransport {
-  readonly #deviceId = "device under:test";
-  connectCalls = 0;
-
-  override async close(): Promise<void> {}
-
-  override async listClients(): Promise<ClientList> {
-    await sleep(10);
-    return [{
-      id: ClientId.serialize("fast-direct", this.#deviceId, 8901),
-      info: {
-        App: "FakeApp",
-        AppVersion: "1.0",
-        debugRouterId: "1",
-        debugRouterVersion: "1.0",
-        deviceModel: "FakeDevice",
-        network: "USB",
-        osVersion: "14",
-        sdkVersion: "1.0",
-      },
-    }];
-  }
-
-  async connect(): Promise<Connection<unknown, unknown>> {
-    this.connectCalls += 1;
-
-    let closeReadable: (() => void) | undefined;
-    let enqueueResponse: ((value: unknown) => void) | undefined;
-
-    const readable = new ReadableStream<unknown>({
-      start(controller) {
-        closeReadable = () => controller.close();
-        enqueueResponse = (value) => controller.enqueue(value);
-      },
-    });
-
-    const writable = new WritableStream<unknown>({
-      write: (chunk) => {
-        if (!this.#isListSessionRequest(chunk)) {
-          closeReadable?.();
-          return;
-        }
-
-        enqueueResponse?.({
-          event: "Customized",
-          data: {
-            type: "SessionList",
-            data: [
-              {
-                session_id: 101,
-                type: "lynx",
-                url: "https://example.test/session/101",
-              },
-            ],
-          },
-        });
-        closeReadable?.();
-      },
-      close: () => {
-        closeReadable?.();
-      },
-    });
-
-    return {
-      readable,
-      writable,
-      async [Symbol.asyncDispose]() {},
-    };
-  }
-
-  #isListSessionRequest(message: unknown): boolean {
-    return typeof message === "object"
-      && message !== null
-      && "event" in message
-      && message.event === "Customized"
-      && "data" in message
-      && typeof message.data === "object"
-      && message.data !== null
-      && "type" in message.data
-      && message.data.type === "ListSession";
-  }
-}
+class UnusedDaemonTransport extends DaemonTransport {}
 
 class FastDirectNoResponseTransport implements TargetTransport {
   readonly id = "fast-direct";
@@ -216,22 +133,14 @@ class PooledTargetTransport implements TargetTransport {
 }
 
 describe("Connector transport selection", () => {
-  test("prefers daemon transports over other transports for the same device", async (t: TestContext) => {
-    const daemonTransport = new SlowDaemonSessionTransport();
+  test("rejects combining DaemonTransport with direct transports in the same Connector", (t: TestContext) => {
+    const daemonTransport = new UnusedDaemonTransport();
     const directTransport = new FastDirectNoResponseTransport();
-    const connector = new Connector([directTransport, daemonTransport]);
 
-    const sessions = await connector.sendListSessionMessage(
-      ClientId.serialize(directTransport.id, "device under:test", 8901),
+    t.assert.throws(
+      () => new Connector([directTransport, daemonTransport]),
+      /DaemonTransport cannot be combined with other transports in the same Connector/,
     );
-
-    t.assert.deepStrictEqual(sessions, [{
-      session_id: 101,
-      type: "lynx",
-      url: "https://example.test/session/101",
-    }]);
-    t.assert.equal(daemonTransport.connectCalls, 1);
-    t.assert.equal(directTransport.connectCalls, 0);
   });
 
   test("a sole daemon routes requests through its healthy pool when fresh device discovery is empty or fails", async () => {

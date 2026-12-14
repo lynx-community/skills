@@ -3,13 +3,7 @@
 // LICENSE file in the root directory of this source tree.
 
 import type { Transport } from '@lynx-js/devtool-connector/transport';
-import {
-  AndroidTransport,
-  DaemonTransport,
-  DesktopTransport,
-  HDTTransport,
-  iOSTransport,
-} from '@lynx-js/devtool-connector/transport';
+import { DaemonTransport } from '@lynx-js/devtool-connector/transport';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { registerTool } from './registerTool.ts';
 import { coreTools } from './tools/index.ts';
@@ -26,7 +20,7 @@ export function setupCoreServer(
   mcpServer: McpServer,
   transports?: Transport[],
 ): void {
-  transports ??= createDefaultTransports();
+  transports ??= [new DaemonTransport()];
   for (const tool of coreTools) {
     registerTool(mcpServer, tool, transports);
   }
@@ -45,16 +39,6 @@ export function setupServer(
     ? transportsOrOptions
     : transportsOrOptions?.transports ?? [new DaemonTransport()];
   setupCoreServer(mcpServer, transports);
-}
-
-function createDefaultTransports(): Transport[] {
-  return [
-    ...HDTTransport.createTransports(),
-    new DaemonTransport(),
-    new iOSTransport(),
-    new AndroidTransport({ host: '127.0.0.1', port: 5037 }),
-    new DesktopTransport(),
-  ];
 }
 
 export type { Transport };
