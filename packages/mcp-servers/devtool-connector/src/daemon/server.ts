@@ -27,6 +27,7 @@ import {
   withTransports,
 } from "../transport/transport.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
+import { AnnotationWorker } from "./annotation-queue.ts";
 import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
 import {
   type ClientListEntry,
@@ -82,6 +83,7 @@ export class DevtoolDaemon {
   #pendingClientDiscovery: Promise<ClientListEntry[] & { transports: string[] }> | null = null;
   #deviceConnectionCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   #wsClients = new Map<number, WsClientSession>();
+  readonly #annotations = new AnnotationWorker();
   #commandControllers = new Set<AbortController>();
   #nextClientId = 0;
   #activeCommandRequests = 0;
@@ -255,6 +257,7 @@ export class DevtoolDaemon {
     this.#deviceConnectionCleanupTimers.clear();
 
     const shutdownResults = await Promise.allSettled([
+      this.#annotations.close(),
       ...this.#deviceConnections.values().map(conn => conn.dispose()),
       ...this.#pendingDeviceConnections.values(),
       ...this.#transports.map(transport => Promise.resolve().then(() => transport.close())),
@@ -480,7 +483,7 @@ export class DevtoolDaemon {
   }
 
   async #executeCommand(action: string, params: CommandObject, signal: AbortSignal): Promise<CommandResult> {
-    const context = { connector: this.#requireCommandConnector() };
+    const context = { connector: this.#requireCommandConnector(), annotateScreenshot: this.#annotations.annotate };
     if (!action.startsWith("simulator-")) return this.actionCore.execute(action, params, context, signal);
     try {
       const simulator = this.#transports.find(transport => transport instanceof LynxSimulatorTransport);
