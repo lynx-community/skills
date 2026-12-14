@@ -6,17 +6,28 @@ import type { ClientTarget } from "./client-id.ts";
 import { nextRequestId } from "./request-id.ts";
 import { decompressCDPResult } from "./streams/cdp.ts";
 import type { Connection } from "./transport/transport.ts";
-import { isListSessionResponse, type Response } from "./types.ts";
+import {
+  type AppResponseMessage,
+  createCorrelatedFilter,
+  GLOBAL_SWITCH_KEYS,
+  type GlobalKeys,
+  isGetGlobalSwitchResponse,
+  isListSessionResponse,
+  isSetGlobalSwitchResponse,
+  type Response,
+} from "./types.ts";
 
 export const MAIN_THREAD_SUPPORTED_DOMAINS = ["Debugger", "Runtime", "HeapProfiler", "Profiler"] as const;
 
 export interface CDPSessionOptions {
   signal?: AbortSignal | undefined;
+  connectTimeoutMs?: number | undefined;
 }
 
 export interface CDPSendOptions {
   isMainThread?: boolean | undefined;
   signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
 }
 
 export interface CDPEventMessage<Params = unknown> {
@@ -82,6 +93,18 @@ export interface CustomizedEventEnvelope<TMessage = unknown> {
 
 export interface ClientSessionOptions {
   signal?: AbortSignal | undefined;
+  connectTimeoutMs?: number | undefined;
+}
+
+export interface ClientCallOptions {
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
+}
+
+export interface GlobalSwitchEntry {
+  key: GlobalKeys;
+  value?: boolean;
+  error?: string;
 }
 
 export interface ClientWaitForMessageOptions {
@@ -108,6 +131,14 @@ export interface ClientSession extends AsyncDisposable {
   readonly writesSettled: Promise<void>;
   send(envelope: unknown): void;
   sendCustomized(type: string, message: unknown, sessionId?: number, id?: number): void;
+  getGlobalSwitch(key: GlobalKeys, options?: ClientCallOptions): Promise<boolean>;
+  setGlobalSwitch(key: GlobalKeys, value: boolean, options?: ClientCallOptions): Promise<void>;
+  callApp<Output = unknown, Params = never>(
+    method: string,
+    params?: Params,
+    options?: ClientCallOptions,
+  ): Promise<Output>;
+  openCDPSession(sessionId: number, options?: CDPSessionOptions): CDPSession;
   waitForMessage<T extends Response>(
     predicate: (message: Response) => message is T,
     options?: ClientWaitForMessageOptions,
@@ -720,6 +751,73 @@ export function createClientSession(params: {
         }),
     });
 
+  const getGlobalSwitch = async (key: GlobalKeys, callOptions: ClientCallOptions = {}): Promise<boolean> => {
+    const id = nextRequestId();
+    const responsePromise = waitForMessage(createCorrelatedFilter(isGetGlobalSwitchResponse, id), {
+      description: "Customized GetGlobalSwitch",
+      signal: callOptions.signal,
+      timeoutMs: callOptions.timeoutMs,
+    });
+    void responsePromise.catch(() => {});
+    sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
+    const [{ data: { data: { message } } }] = await Promise.all([responsePromise, writeChain]);
+    if (typeof message === "object") {
+      return message?.global_value === "true" || message?.global_value === true;
+    }
+    return message === "true" || message === true;
+  };
+
+  const setGlobalSwitch = async (
+    key: GlobalKeys,
+    value: boolean,
+    callOptions: ClientCallOptions = {},
+  ): Promise<void> => {
+    const id = nextRequestId();
+    const responsePromise = waitForMessage(createCorrelatedFilter(isSetGlobalSwitchResponse, id), {
+      description: "Customized SetGlobalSwitch",
+      signal: callOptions.signal,
+      timeoutMs: callOptions.timeoutMs,
+    });
+    void responsePromise.catch(() => {});
+    sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
+    await Promise.all([responsePromise, writeChain]);
+  };
+
+  const callApp = async <Output = unknown, Params = never>(
+    method: string,
+    params?: Params,
+    callOptions: ClientCallOptions = {},
+  ): Promise<Output> => {
+    const id = nextRequestId();
+    const responsePromise = waitForCustomized<AppResponseMessage>("App", {
+      id,
+      description: "Customized App",
+      signal: callOptions.signal,
+      timeoutMs: callOptions.timeoutMs,
+    });
+    void responsePromise.catch(() => {});
+    sendCustomized(
+      "App",
+      {
+        id,
+        method,
+        params: /** App message requires params to be an object */ { ...params },
+      },
+      -1,
+    );
+    const [message] = await Promise.all([responsePromise, writeChain]);
+    let parsed: { code: number | string; message: string };
+    try {
+      parsed = JSON.parse(message.result) as { code: number | string; message: string };
+    } catch (err) {
+      throw new Error("Failed to parse App response message", { cause: err });
+    }
+    if (/** Android */ parsed.code !== 0 && /** iOS */ parsed.code !== "0") {
+      throw new Error(`App request ${method} error: ${parsed.message}`, { cause: message });
+    }
+    return parsed as unknown as Output;
+  };
+
   const close = async (): Promise<void> => {
     const hadError = closeState.hasError();
     const priorError = closeState.error();
@@ -736,7 +834,7 @@ export function createClientSession(params: {
     }
   };
 
-  return {
+  const internalSession: InternalClientSession = {
     closed: closeState.closed,
     get writesSettled() {
       return writeChain;
@@ -747,6 +845,13 @@ export function createClientSession(params: {
     notifyOperationAborted,
     send,
     sendCustomized,
+    getGlobalSwitch,
+    setGlobalSwitch,
+    callApp,
+    openCDPSession(sessionId: number, cdpOptions: CDPSessionOptions = {}): CDPSession {
+      cdpOptions.signal?.throwIfAborted();
+      return createCDPSession(internalSession, canonicalClientId, sessionId, false);
+    },
     waitForMessage,
     waitForCustomized,
     messages: (streamOptions) =>
@@ -773,12 +878,48 @@ export function createClientSession(params: {
       await close();
     },
   };
+  return internalSession;
+}
+
+export async function listGlobalSwitches(
+  connector: { openClientSession(clientId: string, options?: ClientSessionOptions): Promise<ClientSession> },
+  clientId: string,
+  options: { signal?: AbortSignal | undefined; timeoutMs?: number | undefined; failFast?: boolean | undefined } = {},
+): Promise<GlobalSwitchEntry[]> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const switches: GlobalSwitchEntry[] = [];
+  let session: ClientSession | undefined;
+  try {
+    for (const key of GLOBAL_SWITCH_KEYS) {
+      options.signal?.throwIfAborted();
+      try {
+        session ??= await connector.openClientSession(clientId, {
+          signal: options.signal,
+          connectTimeoutMs: timeoutMs,
+        });
+        const value = await session.getGlobalSwitch(key, { signal: options.signal, timeoutMs });
+        switches.push({ key, value });
+      } catch (error) {
+        if (session) {
+          await session.close().catch(() => {});
+          session = undefined;
+        }
+        options.signal?.throwIfAborted();
+        if (options.failFast) throw error;
+        switches.push({ key, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    return switches;
+  } finally {
+    await session?.close().catch(() => {});
+  }
 }
 
 export function createCDPSession(
   clientSession: InternalClientSession,
   clientId: string,
   sessionId: number,
+  ownClientSession = true,
 ): CDPSession {
   interface PendingRequest {
     method: string;
@@ -818,7 +959,7 @@ export function createCDPSession(
       const sessions = raw.data.data;
       if (Array.isArray(sessions) && !sessions.some(s => s?.session_id === sessionId)) {
         finishCdp();
-        void clientSession.close().catch(() => {});
+        if (ownClientSession) void clientSession.close().catch(() => {});
         return;
       }
     }
@@ -828,7 +969,7 @@ export function createCDPSession(
       message = extractCustomizedEnvelopeDetail<CDPSessionMessage>(raw, "CDP", undefined, sessionId)?.message;
     } catch (err) {
       finishCdp(err, true);
-      void clientSession.close().catch(() => {});
+      if (ownClientSession) void clientSession.close().catch(() => {});
       return;
     }
     if (!message) return;
@@ -968,7 +1109,8 @@ export function createCDPSession(
 
   const close = async (): Promise<void> => {
     finishCdp(new Error("CDPSession closed"), true);
-    await clientSession.close();
+    if (ownClientSession) await clientSession.close();
+    else await clientSession.writesSettled;
   };
 
   return {
@@ -991,17 +1133,17 @@ export function createCDPSession(
       params?: Params,
       sendOptions: CDPSendOptions = {},
     ): Promise<Output> {
-      const isMainThread = validateSend(method, sendOptions);
-      const { signal } = sendOptions;
+      const callSignal = combineSignalWithTimeout(sendOptions.signal, sendOptions.timeoutMs);
+      const isMainThread = validateSend(method, { isMainThread: sendOptions.isMainThread, signal: callSignal });
       const id = nextRequestId();
       const { promise, resolve, reject } = Promise.withResolvers<unknown>();
       const entry: PendingRequest = { method, resolve, reject };
-      if (signal) {
-        entry.abortSub = addAbortListener(signal, () => {
+      if (callSignal) {
+        entry.abortSub = addAbortListener(callSignal, () => {
           if (!pending.delete(id)) return;
           entry.abortSub?.[Symbol.dispose]();
           clientSession.notifyOperationAborted();
-          reject(signal.reason ?? new DOMException("The operation was aborted", "AbortError"));
+          reject(callSignal.reason ?? new DOMException("The operation was aborted", "AbortError"));
         });
       }
       pending.set(id, entry);
