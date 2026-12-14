@@ -74,7 +74,15 @@ interface ObservedDaemonMetadata {
 type DaemonProbe =
   | { kind: "absent" }
   | { kind: "unknown" }
+  | { kind: "unresponsive" }
   | { kind: "daemon"; metadata: ObservedDaemonMetadata };
+
+type MetadataFetchResult =
+  | { kind: "daemon"; metadata: ObservedDaemonMetadata }
+  | { kind: "non_daemon" }
+  | { kind: "unavailable" };
+
+const UNRESPONSIVE_PROBE_GRACE_MS = 5_000;
 
 type ShutdownResult = "accepted" | "conflict" | "refused";
 
@@ -167,6 +175,7 @@ export class DaemonLifecycle {
   async #ensureCompatibleDaemon(port: number): Promise<string> {
     const url = `ws://127.0.0.1:${port}${DAEMON_WS_PATH}`;
     const deadline = performance.now() + DAEMON_CONVERGENCE_TIMEOUT_MS;
+    let unresponsiveSince: number | null = null;
 
     while (true) {
       const probe = await this.#probe(port);
@@ -175,6 +184,20 @@ export class DaemonLifecycle {
           `Port ${port} is occupied by an unknown process. Stop it or choose another port, then retry.`,
         );
       }
+
+      if (probe.kind === "unresponsive") {
+        const now = performance.now();
+        unresponsiveSince ??= now;
+        if (now - unresponsiveSince < UNRESPONSIVE_PROBE_GRACE_MS && now < deadline) {
+          debug("listener on port %d is TCP-reachable but did not answer metadata yet; retrying", port);
+          await sleep(200);
+          continue;
+        }
+        throw new DaemonLifecycleError(
+          `Port ${port} is occupied by an unknown process. Stop it or choose another port, then retry.`,
+        );
+      }
+      unresponsiveSince = null;
 
       if (probe.kind === "daemon" && this.#isCompatible(probe.metadata)) {
         debug("compatible daemon already running on port %d: %O", port, probe.metadata);
@@ -196,7 +219,7 @@ export class DaemonLifecycle {
           debug("daemon is ready on port %d: %O", port, started.metadata);
           return url;
         }
-        if (started.kind === "unknown") {
+        if (started.kind === "unknown" || started.kind === "unresponsive") {
           throw new DaemonLifecycleError(
             `Port ${port} was claimed by an unknown process while the connector daemon was starting.`,
           );
@@ -281,16 +304,18 @@ export class DaemonLifecycle {
 
   async #probe(port: number): Promise<DaemonProbe> {
     const firstMetadata = await this.#getMetadata(port);
-    if (firstMetadata) return { kind: "daemon", metadata: firstMetadata };
+    if (firstMetadata.kind === "daemon") return { kind: "daemon", metadata: firstMetadata.metadata };
+    if (firstMetadata.kind === "non_daemon") return { kind: "unknown" };
     if (!(await this.#isAlive(port))) return { kind: "absent" };
 
     // The listener can change generations between the metadata request and
-    // TCP probe. Re-read metadata before classifying it as an unknown process,
-    // otherwise an old daemon closing followed by a new daemon listening is
-    // misidentified from two observations of two different processes.
+    // TCP probe. Re-read metadata before classifying it as unresponsive or
+    // unknown, otherwise an old daemon closing followed by a new daemon
+    // listening is misidentified from two observations of two different processes.
     const secondMetadata = await this.#getMetadata(port);
-    if (secondMetadata) return { kind: "daemon", metadata: secondMetadata };
-    return await this.#isAlive(port) ? { kind: "unknown" } : { kind: "absent" };
+    if (secondMetadata.kind === "daemon") return { kind: "daemon", metadata: secondMetadata.metadata };
+    if (secondMetadata.kind === "non_daemon") return { kind: "unknown" };
+    return await this.#isAlive(port) ? { kind: "unresponsive" } : { kind: "absent" };
   }
 
   async #isAlive(port: number): Promise<boolean> {
@@ -310,10 +335,10 @@ export class DaemonLifecycle {
     });
   }
 
-  #getMetadata(port: number): Promise<ObservedDaemonMetadata | null> {
+  #getMetadata(port: number): Promise<MetadataFetchResult> {
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (value: ObservedDaemonMetadata | null) => {
+      const finish = (value: MetadataFetchResult) => {
         if (settled) return;
         settled = true;
         resolve(value);
@@ -330,25 +355,26 @@ export class DaemonLifecycle {
         response.on("data", (chunk: string) => {
           if (body.length < 16_384) body += chunk;
         });
-        response.on("aborted", () => finish(null));
-        response.on("error", () => finish(null));
+        response.on("aborted", () => finish({ kind: "unavailable" }));
+        response.on("error", () => finish({ kind: "unavailable" }));
         response.on("end", () => {
           if (response.statusCode !== 200) {
-            finish(null);
+            finish({ kind: "non_daemon" });
             return;
           }
           try {
-            finish(this.#parseMetadata(JSON.parse(body)));
+            const parsed = this.#parseMetadata(JSON.parse(body));
+            finish(parsed ? { kind: "daemon", metadata: parsed } : { kind: "non_daemon" });
           } catch {
-            finish(null);
+            finish({ kind: "non_daemon" });
           }
         });
       });
       request.on("timeout", () => {
-        finish(null);
+        finish({ kind: "unavailable" });
         request.destroy();
       });
-      request.on("error", () => finish(null));
+      request.on("error", () => finish({ kind: "unavailable" }));
     });
   }
 
