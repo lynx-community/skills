@@ -57,6 +57,8 @@ const IDLE_TIMEOUT_MS = 300_000;
 const DEVICE_CONN_GRACE_MS = 30_000;
 const DEVICE_DISCOVERY_TIMEOUT_MS = 2_500;
 const DEVICE_CONN_SETUP_TIMEOUT_MS = 5_000;
+const DEVICE_SUBSCRIBE_REGISTER_TIMEOUT_MS = 5_000;
+const DEVICE_SUBSCRIBE_CONN_SETUP_TIMEOUT_MS = 8_000;
 
 interface WsClientSession extends DeviceConnectionSubscriber {
   readonly id: number;
@@ -887,7 +889,10 @@ export class DevtoolDaemon {
           let conn = this.#findActiveDeviceConnection(s.transportId, s.deviceId, s.port);
           if (!conn) {
             const transport = await this.#findTransportWithDeviceId(s.deviceId, s.transportId);
-            conn = await this.#getOrCreateDeviceConnection(transport, s.deviceId, s.port);
+            conn = await this.#getOrCreateDeviceConnection(transport, s.deviceId, s.port, {
+              setupTimeoutMs: DEVICE_SUBSCRIBE_CONN_SETUP_TIMEOUT_MS,
+              registerTimeoutMs: DEVICE_SUBSCRIBE_REGISTER_TIMEOUT_MS,
+            });
           } else {
             this.#clearDeviceConnectionCleanup(conn.key);
           }
@@ -1085,7 +1090,10 @@ export class DevtoolDaemon {
     transport: Transport,
     deviceId: string,
     port: ClientTarget,
+    timeouts?: { setupTimeoutMs?: number; registerTimeoutMs?: number },
   ): Promise<DeviceConnection> {
+    const setupTimeoutMs = timeouts?.setupTimeoutMs ?? DEVICE_CONN_SETUP_TIMEOUT_MS;
+    const registerTimeoutMs = timeouts?.registerTimeoutMs ?? DEVICE_DISCOVERY_TIMEOUT_MS;
     const key = this.#deviceConnectionKey(transport, deviceId, port);
     if (this.#closed) {
       throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
@@ -1116,8 +1124,8 @@ export class DevtoolDaemon {
       // The signal is passed into transports, so keep the setup deadline clearable.
       // AbortSignal.timeout() would abort later even after this pooled connection succeeds.
       const setupTimeout = setTimeout(() => {
-        setupAbortController.abort(createDeviceConnectionSetupTimeoutError(key));
-      }, DEVICE_CONN_SETUP_TIMEOUT_MS);
+        setupAbortController.abort(createDeviceConnectionSetupTimeoutError(key, setupTimeoutMs));
+      }, setupTimeoutMs);
       const registerAbortController = new AbortController();
       let registerTimeout: ReturnType<typeof setTimeout> | undefined;
       const conn = new DeviceConnection(transport, {
@@ -1140,8 +1148,8 @@ export class DevtoolDaemon {
         if (!(transport instanceof HDTTransport)) {
           clearTimeout(setupTimeout);
           registerTimeout = setTimeout(() => {
-            registerAbortController.abort(createDeviceRegisterTimeoutError(key));
-          }, DEVICE_DISCOVERY_TIMEOUT_MS);
+            registerAbortController.abort(createDeviceRegisterTimeoutError(key, registerTimeoutMs));
+          }, registerTimeoutMs);
           await withAbortSignal(conn.waitUntilRegistered(), registerAbortController.signal);
           if (conn.isDisposed) {
             throw new Error(`Device connection ${key} closed immediately after Register`);
@@ -1353,14 +1361,14 @@ function websocketCloseReason(cause: unknown): string {
   return reason + suffix;
 }
 
-function createDeviceConnectionSetupTimeoutError(key: string): Error {
+function createDeviceConnectionSetupTimeoutError(key: string, timeoutMs = DEVICE_CONN_SETUP_TIMEOUT_MS): Error {
   return new Error(
-    `Timed out setting up device connection ${key} after ${DEVICE_CONN_SETUP_TIMEOUT_MS}ms`,
+    `Timed out setting up device connection ${key} after ${timeoutMs}ms`,
   );
 }
 
-function createDeviceRegisterTimeoutError(key: string): Error {
+function createDeviceRegisterTimeoutError(key: string, timeoutMs = DEVICE_DISCOVERY_TIMEOUT_MS): Error {
   return new Error(
-    `Timed out waiting for Register from device connection ${key} after ${DEVICE_DISCOVERY_TIMEOUT_MS}ms`,
+    `Timed out waiting for Register from device connection ${key} after ${timeoutMs}ms`,
   );
 }

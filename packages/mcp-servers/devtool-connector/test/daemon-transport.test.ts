@@ -227,7 +227,7 @@ test("DaemonTransport aborts a stalled subscribe with the caller reason", async 
     throw new Error("Timed out waiting for stalled subscribe to abort");
   }
   assert(error instanceof Error);
-  assert.equal(error.message, "Failed to subscribe to device:8901");
+  assert.equal(error.message, "Failed to subscribe to device:8901: caller canceled subscribe");
   assert.equal(error.cause, reason);
 
   const readCancelTimeout = Symbol("read cancel timeout");
@@ -298,7 +298,7 @@ test("DaemonTransport preserves the internal subscribe timeout cause", async (t)
 
   await assert.rejects(connecting, (error: unknown) => {
     assert(error instanceof Error);
-    assert.equal(error.message, "Failed to subscribe to device:8901");
+    assert.equal(error.message, "Failed to subscribe to device:8901: subscribe timed out");
     assert.equal(error.cause, internalTimeout);
     return true;
   });

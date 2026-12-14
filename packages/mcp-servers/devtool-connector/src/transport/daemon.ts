@@ -95,7 +95,7 @@ export class DaemonTransport implements ClientTransport {
     try {
       // Subscribe this WS session to the target device:port on the daemon
       const subscribeSignal = signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+        ? AbortSignal.any([signal, AbortSignal.timeout(15_000)])
         : undefined;
       await this.#controlRequestOnConn(
         conn,
@@ -109,8 +109,9 @@ export class DaemonTransport implements ClientTransport {
       );
     } catch (error) {
       await conn[Symbol.asyncDispose]();
+      const detail = error instanceof Error && error.message ? `: ${error.message}` : "";
       throw new Error(
-        `Failed to subscribe to ${deviceId}:${port}`,
+        `Failed to subscribe to ${deviceId}:${port}${detail}`,
         { cause: error },
       );
     }
