@@ -118,7 +118,11 @@ export class AndroidTransport implements TargetTransport {
   async connect<TInput = unknown, TOutput = unknown>(
     options: TransportConnectOptions,
   ): Promise<Connection<TOutput, TInput>> {
-    return connectWithPeertalk<TInput, TOutput>(opts => this.#connectRaw(opts), options);
+    return connectWithPeertalk<TInput, TOutput>(
+      opts => this.#connectRaw(opts),
+      options,
+      this.id === Platform.Android,
+    );
   }
 
   async close(): Promise<void> {

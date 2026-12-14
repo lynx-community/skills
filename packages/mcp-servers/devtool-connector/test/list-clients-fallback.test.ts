@@ -1,12 +1,15 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
+import { ClientId } from "../src/client-id.ts";
 import { Connector } from "../src/index.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
 import { HDTTransport } from "../src/transport/hdt.ts";
 import {
   type Client,
+  type ClientTransport,
   type Connection,
   DEFAULT_AVAILABLE_PORTS,
   type TargetTransport,
@@ -251,5 +254,136 @@ describe("Connector listClients fallback", () => {
     t.assert.deepStrictEqual(clients.transports, ["HDT-19783"]);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
     t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
+  });
+
+  test("keeps ClientTransport and spec-scoped TargetTransport active alongside HDT while skipping unscoped TargetTransport", async (t) => {
+    const makeResponder = <TInput = unknown, TOutput = unknown>(
+      port: number | string,
+      appName: string,
+    ): Connection<TOutput, TInput> => {
+      let enqueue: ((value: TOutput) => void) | undefined;
+      const readable = new ReadableStream<TOutput>({
+        start(controller) {
+          enqueue = value => controller.enqueue(value);
+        },
+      });
+      const writable = new WritableStream<TInput>({
+        write(chunk) {
+          const msg = chunk as { event?: string; data?: { type?: string; id?: number } };
+          if (msg.event === "Initialize") {
+            enqueue?.({
+              event: "Register",
+              data: {
+                id: typeof port === "number" ? port : 1,
+                info: {
+                  App: appName,
+                  AppVersion: "1.0.0",
+                  debugRouterId: String(port),
+                  debugRouterVersion: "1.0.0",
+                  deviceModel: "TestDevice",
+                  network: "WiFi",
+                  osVersion: "1.0",
+                  sdkVersion: "3.0.0",
+                },
+              },
+            } as TOutput);
+          } else if (msg.event === "Customized" && msg.data?.type === "SetGlobalSwitch") {
+            enqueue?.({
+              event: "Customized",
+              data: {
+                type: "SetGlobalSwitch",
+                ...(msg.data.id !== undefined ? { id: msg.data.id } : {}),
+                data: { client_id: port, session_id: -1, message: "ok" },
+              },
+            } as TOutput);
+          }
+        },
+      });
+      return {
+        readable,
+        writable,
+        async [Symbol.asyncDispose]() {},
+      };
+    };
+
+    const hdtTransport = new class extends EmptyHDTTransport {
+      override async listClients(): Promise<Client[]> {
+        await super.listClients();
+        return [{
+          id: ClientId.serialize(this.id, this.id, "usb-router"),
+          info: {
+            App: "LocalUsbApp",
+            AppVersion: "1.0.0",
+            debugRouterId: "usb-router",
+            debugRouterVersion: "1.0.0",
+            deviceModel: "LocalPhone",
+            network: "USB",
+            osVersion: "14",
+            sdkVersion: "3.0.0",
+          },
+        }];
+      }
+      override async connect<TInput = unknown, TOutput = unknown>(
+        options: TransportConnectOptions,
+      ): Promise<Connection<TOutput, TInput>> {
+        return makeResponder<TInput, TOutput>(options.port, "LocalUsbApp");
+      }
+    }();
+
+    const simulatorTransport: ClientTransport = {
+      id: "simulator",
+      async close() {},
+      async listClients() {
+        return [{
+          id: ClientId.serialize("simulator", "localhost", 51234),
+          info: {
+            App: "Lynx Simulator",
+            AppVersion: "0.0.33",
+            debugRouterId: "sim-1",
+            debugRouterVersion: "1.0.0",
+            deviceModel: "linux-x64",
+            network: "localhost",
+            osVersion: "6.0",
+            sdkVersion: "0.0.33",
+          },
+        }];
+      },
+      async connect<TInput = unknown, TOutput = unknown>(
+        options: TransportConnectOptions,
+      ): Promise<Connection<TOutput, TInput>> {
+        return makeResponder<TInput, TOutput>(options.port, "Lynx Simulator");
+      },
+    };
+
+    const scopedTargetTransport: TargetTransport = {
+      id: "android:10.0.0.3:5038",
+      async close() {},
+      async listAvailableTargets() {
+        return [{ deviceId: "remote-android-1", port: 8901 }];
+      },
+      async connect<TInput = unknown, TOutput = unknown>(
+        options: TransportConnectOptions,
+      ): Promise<Connection<TOutput, TInput>> {
+        return makeResponder<TInput, TOutput>(options.port, "RemoteAndroidApp");
+      },
+    };
+
+    const unscopedLocalTransport = new DirectFallbackProbeTransport(["local-usb"]);
+    const connector = new Connector([
+      hdtTransport,
+      simulatorTransport,
+      scopedTargetTransport,
+      unscopedLocalTransport,
+    ]);
+
+    const clients = await connector.listClients();
+
+    t.assert.equal(unscopedLocalTransport.listAvailableTargetsCalls, 0);
+    t.assert.deepStrictEqual(clients.map(c => c.id), [
+      "HDT-19783:HDT-19783:usb-router",
+      "simulator:localhost:51234",
+      "android%3A10.0.0.3%3A5038:remote-android-1:8901",
+    ]);
+    t.assert.deepStrictEqual(clients.transports, ["HDT-19783", "simulator", "android:10.0.0.3:5038"]);
   });
 });

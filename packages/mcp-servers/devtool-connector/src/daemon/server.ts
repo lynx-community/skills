@@ -73,6 +73,10 @@ interface WsClientSession extends DeviceConnectionSubscriber {
  * The daemon process. Holds real transports, manages persistent device
  * connections, and exposes a WebSocket server for DaemonTransport clients.
  */
+function isSpecScopedTransport(transport: Transport): boolean {
+  return typeof transport.id === "string" && ClientId.parseTransportId(transport.id).spec !== undefined;
+}
+
 export class DevtoolDaemon {
   #httpServer: http.Server;
   #wss: WebSocketServer | null = null;
@@ -958,39 +962,42 @@ export class DevtoolDaemon {
     const discoveryFailures: unknown[] = [];
     let lowerAuthorityFulfilled = false;
 
-    // 0. Return HDT clients if the multiplexing transport responded successfully.
+    // 0. Query HDT multiplexing transports first.
     const hdtClientResults = await Promise.allSettled(
       this.#hdtTransports.map(async transport => ({ clients: await transport.listClients(), id: transport.id })),
     );
     const fulfilledHDTClientResults = hdtClientResults
       .filter((r) => r.status === "fulfilled");
-    discoveryFailures.push(
-      ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
-    );
-    const hdtClients = fulfilledHDTClientResults.flatMap((r) => r.value.clients);
-    if (fulfilledHDTClientResults.length > 0) {
+    const hdtFulfilled = fulfilledHDTClientResults.length > 0;
+    if (!hdtFulfilled) {
+      discoveryFailures.push(
+        ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
+      );
+    } else {
+      lowerAuthorityFulfilled = true;
+      const hdtClients = fulfilledHDTClientResults.flatMap((r) => r.value.clients);
       debug("Using clients from HDT transport: %o", hdtClients);
-      return withTransports(
-        hdtClients.map(({ id, info }) => ({
-          id,
-          info,
-          type: "runtime" as const,
-        })),
-        fulfilledHDTClientResults.map(r => r.value.id),
-      ) as ClientListEntry[] & { transports: string[] };
+      for (const r of fulfilledHDTClientResults) {
+        transports.push(r.value.id);
+      }
+      for (const { id, info } of hdtClients) {
+        if (!entries.some((e) => e.id === id)) {
+          entries.push({ id, info, type: "runtime" });
+        }
+      }
     }
 
     // A failed HDT discovery does not release its physical device connection.
-    // Direct probing would disconnect callers still using that connection.
+    // Fail closed so callers see the HDT failure and unscoped probes do not run.
     if (
-      this.#deviceConnections.values().some(conn => conn.transport instanceof HDTTransport && !conn.isDisposed)
+      !hdtFulfilled
+      && this.#deviceConnections.values().some(conn => conn.transport instanceof HDTTransport && !conn.isDisposed)
     ) {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
     // 0.5. Collect clients from transports with listClients().
-    // These are added to the entries list but do NOT short-circuit discovery so
-    // that real device clients (Android, iOS, etc.) are still discovered.
+    // These are added to the entries list and do not contend with HDT.
     const clientListTransports = this.#transports
       .filter(t => !(t instanceof HDTTransport))
       .filter(isClientTransport);
@@ -1002,7 +1009,9 @@ export class DevtoolDaemon {
         lowerAuthorityFulfilled = true;
         transports.push(r.value.id);
         for (const { id, info } of r.value.clients) {
-          entries.push({ id, info, type: "runtime" });
+          if (!entries.some((e) => e.id === id)) {
+            entries.push({ id, info, type: "runtime" });
+          }
         }
       } else {
         discoveryFailures.push(r.reason);
@@ -1011,6 +1020,16 @@ export class DevtoolDaemon {
 
     // 1. Report already-connected device connections that completed handshake
     for (const [, conn] of this.#deviceConnections) {
+      if (conn.transport instanceof HDTTransport) {
+        continue;
+      }
+      if (
+        hdtFulfilled
+        && isTargetTransport(conn.transport)
+        && !isSpecScopedTransport(conn.transport)
+      ) {
+        continue;
+      }
       if (conn.appInfo && !conn.isDisposed) {
         const id = conn.key;
         if (entries.some((e) => e.id === id)) continue;
@@ -1025,11 +1044,12 @@ export class DevtoolDaemon {
       }
     }
 
-    // 2. Probe available unconnected targets across target transports
+    // 2. Probe available unconnected targets across non-contending target transports
     const allTargets: { transport: Transport; targets: readonly TransportTarget[] }[] = [];
     const transportResults = await Promise.allSettled(
       this.#transports
         .filter(isTargetTransport)
+        .filter((transport) => !hdtFulfilled || isSpecScopedTransport(transport))
         .map(async (transport) => ({
           transport,
           targets: await transport.listAvailableTargets(),

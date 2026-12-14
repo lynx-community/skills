@@ -275,6 +275,10 @@ describe("ActionCore", () => {
     assert.equal(result.ok, false);
     if (result.ok) assert.fail("expected empty discovery to fail");
     assert.match(result.error.message, /Discovery path: daemon, HDT-ws:\/\/127\.0\.0\.1:3005\/ws/u);
+    assert.match(
+      result.error.message,
+      /Local USB\/ADB\/Desktop direct probing was skipped because HDT responded/u,
+    );
   });
 
   test("list-sessions auto-resolves the first client and preserves an empty session snapshot", async () => {

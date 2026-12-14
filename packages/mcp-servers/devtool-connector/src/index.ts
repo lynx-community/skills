@@ -575,6 +575,10 @@ function attachAbortSignalToStream<T>(
   );
 }
 
+function isSpecScopedTransport(transport: Transport): boolean {
+  return typeof transport.id === "string" && ClientId.parseTransportId(transport.id).spec !== undefined;
+}
+
 export class Connector {
   #transports: Transport[];
   #hdtTransports: HDTTransport[];
@@ -615,20 +619,26 @@ export class Connector {
     );
     const fulfilledHDTClientResults = hdtClientResults
       .filter((r) => r.status === "fulfilled");
-    discoveryFailures.push(
-      ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
-    );
+    const hdtFulfilled = fulfilledHDTClientResults.length > 0;
+    if (!hdtFulfilled) {
+      discoveryFailures.push(
+        ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
+      );
+    }
     const hdtClients = fulfilledHDTClientResults.flatMap((r) => r.value.clients);
-    if (fulfilledHDTClientResults.length > 0) {
+    if (hdtFulfilled) {
       debug("Using clients from HDT transport: %o", hdtClients);
-      return withTransports(hdtClients, fulfilledHDTClientResults.map(r => r.value.id));
     }
 
-    // 2. Try direct connection for other transports.
+    // 2. Try other client registries and non-contending target transports.
+    // When HDT responded, skip unscoped local target transports so direct
+    // probing cannot evict HDT's physical device connections.
     const clientListTransports = this.#transports
       .filter(t => !(t instanceof HDTTransport))
       .filter(isClientTransport);
-    const targetProbeTransports = this.#transports.filter(isTargetTransport);
+    const targetProbeTransports = this.#transports
+      .filter(isTargetTransport)
+      .filter(t => !hdtFulfilled || isSpecScopedTransport(t));
 
     const [clientListResults, transportTargets] = await Promise.all([
       Promise.allSettled(
@@ -667,7 +677,8 @@ export class Connector {
     const fulfilledTransportTargets = transportTargets
       .filter(result => result.status === "fulfilled");
     if (
-      fulfilledClientListResults.length === 0
+      !hdtFulfilled
+      && fulfilledClientListResults.length === 0
       && fulfilledTransportTargets.length === 0
       && discoveryFailures.length > 0
     ) {
@@ -684,7 +695,8 @@ export class Connector {
     const fulfilledClientResults = results
       .filter((r) => r.status === "fulfilled");
     if (
-      fulfilledClientListResults.length === 0
+      !hdtFulfilled
+      && fulfilledClientListResults.length === 0
       && fulfilledClientResults.length === 0
       && results.length > 0
     ) {
@@ -697,14 +709,25 @@ export class Connector {
     }
 
     const fulfilledTransports = [
+      ...fulfilledHDTClientResults.map(r => r.value.id),
       ...fulfilledClientListResults.map(r => r.value.id),
       ...fulfilledTransportTargets.map(r => r.value.transport.id),
     ];
-    return withTransports(
-      [
+    const mergedClients: Client[] = [];
+    const seenIds = new Set<string>();
+    for (
+      const client of [
+        ...hdtClients,
         ...fulfilledClientListResults.flatMap((r) => r.value.clients),
         ...fulfilledClientResults.flatMap((r) => r.value),
-      ],
+      ]
+    ) {
+      if (seenIds.has(client.id)) continue;
+      seenIds.add(client.id);
+      mergedClients.push(client);
+    }
+    return withTransports(
+      mergedClients,
       fulfilledTransports.length > 0 ? fulfilledTransports : undefined,
     );
   }
