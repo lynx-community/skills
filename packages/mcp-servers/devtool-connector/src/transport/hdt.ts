@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { addAbortListener } from "node:events";
 import type { ReadableStream } from "node:stream/web";
 import { TransformStream, WritableStream } from "node:stream/web";
 import { createDebug } from "obug";
@@ -109,24 +110,17 @@ export class HDTTransport implements ClientTransport {
       const remainingMs = routeRecoveryDeadline - Date.now();
       if (activePort !== undefined || remainingMs <= 0 || streamClosed) return;
       signal?.throwIfAborted();
-      routeWaitPromise ??= new Promise<void>(resolve => {
-        resolveRouteWaiters = resolve;
-      });
+      if (!routeWaitPromise) {
+        const deferred = Promise.withResolvers<void>();
+        routeWaitPromise = deferred.promise;
+        resolveRouteWaiters = deferred.resolve;
+      }
       const waitPromise = routeWaitPromise;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(cleanupAndResolve, remainingMs);
-        const onAbort = () => {
-          clearTimeout(timer);
-          reject(signal?.reason);
-        };
-        function cleanupAndResolve() {
-          clearTimeout(timer);
-          signal?.removeEventListener("abort", onAbort);
-          resolve();
-        }
-        signal?.addEventListener("abort", onAbort, { once: true });
-        void waitPromise.then(cleanupAndResolve);
-      });
+      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      using _timer = setTimeout(() => resolve(), remainingMs);
+      using _abort = signal ? addAbortListener(signal, () => reject(signal.reason)) : undefined;
+      void waitPromise.then(() => resolve());
+      await promise;
     };
 
     const writable = new WritableStream<TInput>({
@@ -336,10 +330,7 @@ export class HDTTransport implements ClientTransport {
 
     const { wsStreams } = await import("./ws-stream.ts");
     const wss = wsStreams.create(this.#url);
-    const abortHandler = () => {
-      wss.close();
-    };
-    signal?.addEventListener("abort", abortHandler, { once: true });
+    const abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
 
     wss.closed.catch(() => {
       debug(`WebSocket connection to HDT on ${this.#url} closed.`);
@@ -367,14 +358,14 @@ export class HDTTransport implements ClientTransport {
         readable,
         writable,
         [Symbol.asyncDispose]: async () => {
-          signal?.removeEventListener("abort", abortHandler);
+          abortListener?.[Symbol.dispose]();
           wss.close();
           await wss.closed.catch(() => {});
           debug(`WebSocket connection to HDT on ${this.#url} closed.`);
         },
       };
     } catch (err) {
-      signal?.removeEventListener("abort", abortHandler);
+      abortListener?.[Symbol.dispose]();
       try {
         wss.close();
       } catch {

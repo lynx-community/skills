@@ -126,9 +126,9 @@ export function createWebSocketReadable(ws: WebSocket): ReadableStream<string> {
  * A lightweight wrapper around the `ws` WebSocket that exposes a
  * `WebSocketStream`-compatible interface (opened / closed / close).
  *
- * This allows `HDTTransport` and `DaemonTransport` to work on Node 18+
- * without depending on `undici`'s `WebSocketStream` (which requires
- * Node 22+).
+ * Keeps `HDTTransport` and `DaemonTransport` on the existing `ws` dependency
+ * with custom backpressure and close-code semantics until Node.js exposes a
+ * global built-in `WebSocketStream`.
  */
 export class WsWebSocketStream {
   #ws: WebSocket;
@@ -137,16 +137,16 @@ export class WsWebSocketStream {
   opened: Promise<{ readable: ReadableStream; writable: WritableStream }>;
   closed: Promise<void>;
 
-  #resolveClosed!: () => void;
-  #rejectClosed!: (err: unknown) => void;
+  #resolveClosed: () => void;
+  #rejectClosed: (err: unknown) => void;
 
   constructor(url: string) {
     this.#ws = new WebSocket(url);
 
-    this.closed = new Promise<void>((resolve, reject) => {
-      this.#resolveClosed = resolve;
-      this.#rejectClosed = reject;
-    });
+    const closed = Promise.withResolvers<void>();
+    this.closed = closed.promise;
+    this.#resolveClosed = closed.resolve;
+    this.#rejectClosed = closed.reject;
 
     this.opened = new Promise((resolve, reject) => {
       const ws = this.#ws;
