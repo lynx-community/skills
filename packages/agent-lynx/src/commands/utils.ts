@@ -2,7 +2,15 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { Connector } from '@lynx-js/devtool-connector';
+import {
+  type ClientSession,
+  Connector,
+  createCorrelatedFilter,
+  type GlobalKeys,
+  isGetGlobalSwitchResponse,
+  isSetGlobalSwitchResponse,
+  nextRequestId,
+} from '@lynx-js/devtool-connector';
 import type {
   CommandClient,
   getOriginalNodeSourceInfo,
@@ -357,4 +365,120 @@ export async function* readUntilIdle<T>(
     }
     reader.releaseLock();
   }
+}
+
+export interface SessionlessControl extends AsyncDisposable {
+  getGlobalSwitch(key: GlobalKeys): Promise<boolean>;
+  setGlobalSwitch(key: GlobalKeys, value: boolean): Promise<void>;
+  callCdp(method: string, params: Record<string, unknown>): Promise<void>;
+}
+
+/**
+ * Reuse one `ClientSession` across client-level switch checks and sessionless
+ * (`sessionId = -1`) CDP calls when `openClientSession` is available, while
+ * remaining compatible with lightweight unit-test Connector stubs.
+ */
+export async function openSessionlessControl(
+  connector:
+    & Pick<
+      Connector,
+      'getGlobalSwitch' | 'setGlobalSwitch' | 'sendCDPMessage'
+    >
+    & Partial<Pick<Connector, 'openClientSession'>>,
+  clientId: string,
+): Promise<SessionlessControl> {
+  if (typeof connector.openClientSession !== 'function') {
+    return {
+      getGlobalSwitch: key => connector.getGlobalSwitch(clientId, key),
+      setGlobalSwitch: (key, value) =>
+        connector.setGlobalSwitch(clientId, key, value),
+      async callCdp(method, params) {
+        await connector.sendCDPMessage(clientId, -1, method, params);
+      },
+      async [Symbol.asyncDispose]() {},
+    };
+  }
+
+  const openClientSession = connector.openClientSession.bind(connector);
+  let session: ClientSession | undefined;
+  const ensureSession = async (): Promise<ClientSession> => {
+    session ??= await openClientSession(clientId, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    return session;
+  };
+
+  return {
+    async getGlobalSwitch(key) {
+      const activeSession = await ensureSession();
+      const id = nextRequestId();
+      const responsePromise = activeSession.waitForMessage(
+        createCorrelatedFilter(isGetGlobalSwitchResponse, id),
+        { description: 'Customized GetGlobalSwitch', timeoutMs: 10_000 },
+      );
+      void responsePromise.catch(() => {});
+      const writesSettled = activeSession.writesSettled;
+      void writesSettled.catch(() => {});
+      activeSession.sendCustomized(
+        'GetGlobalSwitch',
+        { global_key: key },
+        -1,
+        id,
+      );
+      const [{ data: { data: { message } } }] = await Promise.all([
+        responsePromise,
+        writesSettled,
+      ]);
+      if (typeof message === 'object' && message !== null) {
+        const globalValue =
+          (message as { global_value?: unknown; }).global_value;
+        return globalValue === 'true' || globalValue === true;
+      }
+      return message === 'true' || message === true;
+    },
+    async setGlobalSwitch(key, value) {
+      const activeSession = await ensureSession();
+      const id = nextRequestId();
+      const responsePromise = activeSession.waitForMessage(
+        createCorrelatedFilter(isSetGlobalSwitchResponse, id),
+        { description: 'Customized SetGlobalSwitch', timeoutMs: 10_000 },
+      );
+      void responsePromise.catch(() => {});
+      const writesSettled = activeSession.writesSettled;
+      void writesSettled.catch(() => {});
+      activeSession.sendCustomized(
+        'SetGlobalSwitch',
+        { global_key: key, global_value: value },
+        -1,
+        id,
+      );
+      await Promise.all([responsePromise, writesSettled]);
+    },
+    async callCdp(method, params) {
+      if (!session) {
+        await connector.sendCDPMessage(clientId, -1, method, params);
+        return;
+      }
+      const id = nextRequestId();
+      const responsePromise = session.waitForCustomized<{
+        error?: { message?: string; };
+      }>('CDP', { id, sessionId: -1, timeoutMs: 10_000 });
+      void responsePromise.catch(() => {});
+      const writesSettled = session.writesSettled;
+      void writesSettled.catch(() => {});
+      session.sendCustomized('CDP', { id, method, params }, -1);
+      const [parsed] = await Promise.all([responsePromise, writesSettled]);
+      if (parsed.error) {
+        throw new Error(
+          `CDP request error: ${
+            parsed.error.message ?? JSON.stringify(parsed.error)
+          }`,
+          { cause: parsed },
+        );
+      }
+    },
+    async [Symbol.asyncDispose]() {
+      await session?.close();
+    },
+  };
 }

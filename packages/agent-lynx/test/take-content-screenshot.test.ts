@@ -202,19 +202,25 @@ function createRuntimeConnector(
   const expressions: string[] = [];
   return {
     expressions,
-    async sendCDPMessage(_clientId, _sessionId, method, params) {
-      if (method === 'Debugger.enable') {
-        return { debuggerId: '-1', engineType: 'PrimJS' };
-      }
-
-      const expression = (params as { expression: string; }).expression;
-      expressions.push(expression);
-      if (method !== 'Runtime.evaluate') {
-        throw new Error(`Unexpected CDP method: ${method}`);
-      }
-      return handler(expression, expressions.length);
+    async openCDPSession() {
+      return {
+        closed: Promise.resolve(),
+        async call(method: string, params?: unknown) {
+          if (method === 'Debugger.enable') {
+            return { debuggerId: '-1', engineType: 'PrimJS' };
+          }
+          const expression = (params as { expression: string; }).expression;
+          expressions.push(expression);
+          if (method !== 'Runtime.evaluate') {
+            throw new Error(`Unexpected CDP method: ${method}`);
+          }
+          return handler(expression, expressions.length);
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
-  } as Connector & { expressions: string[]; };
+  } as unknown as Connector & { expressions: string[]; };
 }
 
 function runtimeState(state: unknown): unknown {
@@ -323,4 +329,60 @@ test('takeContentScreenshot times out while the UI method is pending', async (t)
     /Timed out waiting for takeContentScreenshot/,
   );
   t.assert.match(connector.expressions.at(-1)!, /delete globalThis/);
+});
+
+test('takeContentScreenshot bounds half-open RPCs and finally cleanup to the deadline without hanging', async (t) => {
+  let callCount = 0;
+  const hangForTimeout = (timeoutMs?: number, signal?: AbortSignal) => {
+    const effective = signal
+      ?? (timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined);
+    if (effective?.aborted) {
+      return Promise.reject(
+        effective.reason ?? new DOMException('Timed out', 'TimeoutError'),
+      );
+    }
+    return new Promise<never>((_resolve, reject) => {
+      effective?.addEventListener(
+        'abort',
+        () =>
+          reject(
+            effective.reason ?? new DOMException('Timed out', 'TimeoutError'),
+          ),
+        { once: true },
+      );
+    });
+  };
+
+  const halfOpenConnector = {
+    async openCDPSession() {
+      return {
+        closed: Promise.resolve(),
+        async call(
+          method: string,
+          _params?: unknown,
+          opts?: { timeoutMs?: number; signal?: AbortSignal; },
+        ) {
+          callCount += 1;
+          if (method === 'Debugger.enable' && callCount === 1) {
+            return { debuggerId: '-1' };
+          }
+          return await hangForTimeout(opts?.timeoutMs, opts?.signal);
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
+    },
+  } as unknown as Connector;
+
+  await t.assert.rejects(
+    () =>
+      takeContentScreenshot(halfOpenConnector, 'client', 7, 'view', {
+        format: 'png',
+        scale: 1,
+        timeoutMs: 30,
+        stateKey: '__test_half_open',
+      }),
+    /Timed out waiting for takeContentScreenshot/,
+  );
+  t.assert.ok(callCount >= 3);
 });

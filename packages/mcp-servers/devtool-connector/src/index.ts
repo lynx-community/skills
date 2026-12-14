@@ -42,6 +42,7 @@ import {
   type AppResponseMessage,
   type CDPRequestMessage,
   createCorrelatedFilter,
+  GLOBAL_SWITCH_KEYS,
   type GlobalKeys,
   type InitializeRequest,
   isGetGlobalSwitchResponse,
@@ -156,6 +157,12 @@ export interface CDPSession extends AsyncDisposable {
 
 export interface ClientSessionOptions {
   signal?: AbortSignal | undefined;
+}
+
+export interface GlobalSwitchEntry {
+  key: GlobalKeys;
+  value?: boolean;
+  error?: string;
 }
 
 export interface CustomizedEventEnvelope<TMessage = unknown> {
@@ -2003,6 +2010,71 @@ export class Connector {
     } finally {
       await session?.close().catch(() => {});
     }
+  }
+}
+
+function parseGlobalSwitchMessage(message: unknown): boolean {
+  if (typeof message === "object" && message !== null) {
+    const value = (message as { global_value?: unknown }).global_value;
+    return value === "true" || value === true;
+  }
+  return message === "true" || message === true;
+}
+
+export async function listGlobalSwitches(
+  connector: {
+    getGlobalSwitch(clientId: string, key: GlobalKeys): Promise<boolean>;
+    openClientSession?: ((clientId: string, options?: ClientSessionOptions) => Promise<ClientSession>) | undefined;
+  },
+  clientId: string,
+  options: { signal?: AbortSignal | undefined; timeoutMs?: number | undefined; failFast?: boolean | undefined } = {},
+): Promise<GlobalSwitchEntry[]> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const switches: GlobalSwitchEntry[] = [];
+  let session: ClientSession | undefined;
+
+  try {
+    for (const key of GLOBAL_SWITCH_KEYS) {
+      options.signal?.throwIfAborted();
+      try {
+        let value: boolean;
+        if (typeof connector.openClientSession === "function") {
+          const connectSignal = combineSignals(options.signal, timeoutMs);
+          session ??= await connector.openClientSession(clientId, { signal: connectSignal });
+          const activeSession = session;
+          const id = nextRequestId();
+          const responsePromise = activeSession.waitForMessage(
+            createCorrelatedFilter(isGetGlobalSwitchResponse, id),
+            {
+              description: "Customized GetGlobalSwitch",
+              signal: options.signal,
+              timeoutMs,
+            },
+          );
+          const { data: { data: { message } } } = await awaitSessionExchange(activeSession, responsePromise, () => {
+            activeSession.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
+          });
+          value = parseGlobalSwitchMessage(message);
+        } else {
+          value = await connector.getGlobalSwitch(clientId, key);
+        }
+        switches.push({ key, value });
+      } catch (error) {
+        if (session) {
+          await session.close().catch(() => {});
+          session = undefined;
+        }
+        options.signal?.throwIfAborted();
+        if (options.failFast) throw error;
+        switches.push({
+          key,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return switches;
+  } finally {
+    await session?.close().catch(() => {});
   }
 }
 

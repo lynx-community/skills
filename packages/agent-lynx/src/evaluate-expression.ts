@@ -4,6 +4,8 @@
 
 import type { Connector } from '@lynx-js/devtool-connector';
 
+const DEFAULT_EVALUATE_TIMEOUT_MS = 30_000;
+
 export interface EvaluateOptions {
   thread?: string | undefined;
   silent?: boolean | undefined;
@@ -14,10 +16,31 @@ export interface EvaluateOptions {
   returnByValue?: boolean | undefined;
   awaitPromise?: boolean | undefined;
   includeCommandLineAPI?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
 }
 
 export function wrapExpression(expression: string): string {
-  return `(function(){var __a=globalThis.multiApps&&globalThis.multiApps[globalThis.currentDebugAppId||globalThis.currentAppId];var lynx=__a&&__a.lynx,nativeLynx=lynx&&lynx.getNativeLynx(),fetch=lynx&&lynx.fetch,NativeModules=lynx&&lynx.getApp().NativeModules;return(${expression});})()`;
+  return (
+    '(function(){'
+    + 'var __a=globalThis.multiApps&&globalThis.multiApps[globalThis.currentDebugAppId||globalThis.currentAppId];'
+    + 'var lynx=__a&&__a.lynx,nativeLynx=lynx&&lynx.getNativeLynx(),fetch=lynx&&lynx.fetch,NativeModules=lynx&&lynx.getApp().NativeModules;'
+    + 'return('
+    + expression
+    + '\n);})()'
+  );
+}
+
+function resolveEvaluateSignal(options: EvaluateOptions): AbortSignal {
+  const timeoutSignal = options.timeoutMs !== undefined
+    ? AbortSignal.timeout(options.timeoutMs)
+    : undefined;
+  if (options.signal && timeoutSignal) {
+    return AbortSignal.any([options.signal, timeoutSignal]);
+  }
+  return options.signal
+    ?? timeoutSignal
+    ?? AbortSignal.timeout(DEFAULT_EVALUATE_TIMEOUT_MS);
 }
 
 export async function evaluateExpression<Result = unknown>(
@@ -39,7 +62,7 @@ export async function evaluateExpression<Result = unknown>(
     );
   }
 
-  const params = Object.fromEntries(
+  const params: Record<string, unknown> = Object.fromEntries(
     [
       [
         'expression',
@@ -56,18 +79,18 @@ export async function evaluateExpression<Result = unknown>(
     ].filter(([, value]) => value !== undefined),
   );
 
+  const signal = resolveEvaluateSignal(options);
   if (thread === 'background') {
-    if (typeof connector.openCDPSession === 'function') {
-      await using session = await connector.openCDPSession(clientId, sessionId);
-      // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
-      await session.call('Debugger.enable', {});
-      return await session.call<Result, Record<string, unknown>>(
-        'Runtime.evaluate',
-        params,
-      );
-    }
+    await using session = await connector.openCDPSession(clientId, sessionId, {
+      signal,
+    });
     // Lynx selects currentDebugAppId when Debugger.enable completes for this view.
-    await connector.sendCDPMessage(clientId, sessionId, 'Debugger.enable', {});
+    await session.call('Debugger.enable', {}, { signal });
+    return await session.call<Result, Record<string, unknown>>(
+      'Runtime.evaluate',
+      params,
+      { signal },
+    );
   }
 
   return await connector.sendCDPMessage<Result, Record<string, unknown>>(
@@ -75,6 +98,7 @@ export async function evaluateExpression<Result = unknown>(
     sessionId,
     'Runtime.evaluate',
     params,
-    thread === 'main',
+    true,
+    signal,
   );
 }
