@@ -61,8 +61,8 @@ const DEVICE_CONN_SETUP_TIMEOUT_MS = 5_000;
 interface WsClientSession extends DeviceConnectionSubscriber {
   readonly id: number;
   readonly isClosing: boolean;
-  /** Which device connections this client is subscribed to. */
-  readonly subscriptions: Set<DeviceConnection>;
+  /** The active device connection this client is subscribed to. */
+  subscription: DeviceConnection | null;
   onClose(listener: () => void): () => void;
   send(message: unknown): void;
   close(cause?: unknown): void;
@@ -723,7 +723,7 @@ export class DevtoolDaemon {
       get isClosing() {
         return closing;
       },
-      subscriptions: new Set(),
+      subscription: null,
       onClose(listener: () => void) {
         if (closing) {
           listener();
@@ -771,13 +771,14 @@ export class DevtoolDaemon {
       this.#wsClients.delete(clientId);
       notifyCloseListeners();
 
-      for (const deviceConn of session.subscriptions) {
+      const deviceConn = session.subscription;
+      session.subscription = null;
+      if (deviceConn) {
         deviceConn.removeSubscriber(clientId);
         if (!this.#closed && deviceConn.subscriberCount === 0) {
           this.#scheduleDeviceConnectionCleanup(deviceConn);
         }
       }
-      session.subscriptions.clear();
       this.#resetIdleTimer();
     });
 
@@ -828,36 +829,37 @@ export class DevtoolDaemon {
   // ---------------------------------------------------------------------------
 
   async #handleCustomizedMessage(session: WsClientSession, msg: CustomizedMessage): Promise<void> {
-    // DaemonTransport sets `to` = port (same as HDTTransport).
-    // CustomizedClientIdTransformStream also sets client_id = port.
-    const targetPort = msg.to ?? msg.data?.data?.client_id;
-    if (typeof targetPort !== "number" && typeof targetPort !== "string") {
-      debug("cannot determine target from message: %O", msg);
+    const deviceConn = session.subscription;
+    if (!deviceConn) {
+      debug("no active subscription for client %d", session.id);
       return;
     }
 
-    // Route to the device connection this client is subscribed to
-    for (const deviceConn of session.subscriptions) {
-      if (deviceConn.port === targetPort) {
-        try {
-          // Multiple daemon WS clients share one app-side debug-router port.
-          // Keep the app's client id stable even when the upstream WS sender differs.
-          await deviceConn.send({
-            ...msg,
-            data: {
-              ...msg.data,
-              sender: targetPort,
-            },
-          });
-        } catch (err) {
-          debug("failed to forward message to %s: %O", deviceConn.key, err);
-          session.close(err);
-        }
-        return;
-      }
+    const targetPort = msg.to ?? msg.data?.data?.client_id;
+    if (targetPort !== undefined && targetPort !== deviceConn.port) {
+      debug(
+        "ignoring message for target %o on client %d subscribed to %s",
+        targetPort,
+        session.id,
+        deviceConn.key,
+      );
+      return;
     }
 
-    debug("no matching device connection for client %d, target %o", session.id, targetPort);
+    try {
+      // Multiple daemon WS clients share one app-side debug-router port.
+      // Keep the app's client id stable even when the upstream WS sender differs.
+      await deviceConn.send({
+        ...msg,
+        data: {
+          ...msg.data,
+          sender: deviceConn.port,
+        },
+      });
+    } catch (err) {
+      debug("failed to forward message to %s: %O", deviceConn.key, err);
+      session.close(err);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -880,14 +882,19 @@ export class DevtoolDaemon {
         }
 
         case "subscribe": {
-          const s = (params ?? {}) as { transportId?: string; deviceId?: string; port?: ClientTarget };
-          if (!s.transportId || !s.deviceId || s.port === undefined) {
-            throw new Error("transportId, deviceId, and port are required");
+          const s = (params ?? {}) as { clientId?: unknown };
+          if (typeof s.clientId !== "string" || !s.clientId) {
+            throw new Error("clientId is required");
           }
-          let conn = this.#findActiveDeviceConnection(s.transportId, s.deviceId, s.port);
+          const parsed = ClientId.deserialize(s.clientId);
+          if (!parsed) {
+            throw new Error(`Invalid clientId: ${s.clientId}`);
+          }
+          const canonicalClientId = ClientId.serialize(parsed.transportId, parsed.deviceId, parsed.port);
+          let conn = this.#findActiveDeviceConnection(canonicalClientId);
           if (!conn) {
-            const transport = this.#resolveTransport(s.transportId);
-            conn = await this.#getOrCreateDeviceConnection(transport, s.deviceId, s.port);
+            const transport = this.#resolveTransport(parsed.transportId);
+            conn = await this.#getOrCreateDeviceConnection(transport, parsed.deviceId, parsed.port);
           } else {
             this.#clearDeviceConnectionCleanup(conn.key);
           }
@@ -895,8 +902,15 @@ export class DevtoolDaemon {
             if (conn.subscriberCount === 0) this.#scheduleDeviceConnectionCleanup(conn);
             throw new Error(`Daemon client ${session.id} disconnected before subscription`);
           }
+          const prevConn = session.subscription;
+          if (prevConn && prevConn !== conn) {
+            prevConn.removeSubscriber(session.id);
+            if (!this.#closed && prevConn.subscriberCount === 0) {
+              this.#scheduleDeviceConnectionCleanup(prevConn);
+            }
+          }
           conn.addSubscriber(session);
-          session.subscriptions.add(conn);
+          session.subscription = conn;
           result = null;
           break;
         }
@@ -995,7 +1009,7 @@ export class DevtoolDaemon {
     // 1. Report already-connected device connections that completed handshake
     for (const [, conn] of this.#deviceConnections) {
       if (conn.appInfo && !conn.isDisposed) {
-        const id = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
+        const id = conn.key;
         if (entries.some((e) => e.id === id)) continue;
         if (!transports.includes(conn.transport.id)) {
           transports.push(conn.transport.id);
@@ -1048,7 +1062,7 @@ export class DevtoolDaemon {
       if (r.status === "fulfilled") {
         const conn = r.value;
         if (conn.appInfo && !conn.isDisposed) {
-          const clientId = ClientId.serialize(conn.transport.id, conn.deviceId, conn.port);
+          const clientId = conn.key;
           if (!entries.some((e) => e.id === clientId)) {
             entries.push({ id: clientId, info: conn.appInfo, type: "runtime" });
           }
@@ -1068,15 +1082,11 @@ export class DevtoolDaemon {
   // ---------------------------------------------------------------------------
 
   #deviceConnectionKey(transport: Transport, deviceId: string, port: ClientTarget): string {
-    return `${transport.id}:${deviceId}:${port}`;
+    return ClientId.serialize(transport.id, deviceId, port);
   }
 
-  #findActiveDeviceConnection(
-    transportId: string,
-    deviceId: string,
-    port: ClientTarget,
-  ): DeviceConnection | undefined {
-    const conn = this.#deviceConnections.get(`${transportId}:${deviceId}:${port}`);
+  #findActiveDeviceConnection(clientId: string): DeviceConnection | undefined {
+    const conn = this.#deviceConnections.get(clientId);
     return conn && !conn.isDisposed ? conn : undefined;
   }
 
