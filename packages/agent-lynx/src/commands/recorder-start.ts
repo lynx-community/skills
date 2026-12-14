@@ -2,12 +2,9 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import {
-  type ClientSession,
-  createCorrelatedFilter,
-  isGetGlobalSwitchResponse,
-  isSetGlobalSwitchResponse,
-  nextRequestId,
+import type {
+  ClientSession,
+  ClientSessionOptions,
 } from '@lynx-js/devtool-connector';
 import { Command } from 'commander';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
@@ -20,84 +17,6 @@ const DEBUG_MODE_RESTART_MESSAGE =
 type RecordingStartResult =
   | { started: true; restartRequired: false; message: string; }
   | { started: false; restartRequired: true; message: string; };
-
-function parseSwitchValue(message: unknown): boolean {
-  if (typeof message === 'object' && message !== null) {
-    const globalValue = (message as { global_value?: unknown; }).global_value;
-    return globalValue === 'true' || globalValue === true;
-  }
-  return message === 'true' || message === true;
-}
-
-async function getSwitchOnSession(
-  session: ClientSession,
-  key: typeof DEBUG_MODE_KEY,
-): Promise<boolean> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForMessage(
-    createCorrelatedFilter(isGetGlobalSwitchResponse, id),
-    {
-      description: 'Customized GetGlobalSwitch',
-      signal,
-    },
-  );
-  session.sendCustomized('GetGlobalSwitch', { global_key: key }, -1, id);
-  const [{ data: { data: { message } } }] = await Promise.all([
-    responsePromise,
-    session.writesSettled,
-  ]);
-  return parseSwitchValue(message);
-}
-
-async function setSwitchOnSession(
-  session: ClientSession,
-  key: typeof DEBUG_MODE_KEY,
-  value: boolean,
-): Promise<void> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForMessage(
-    createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-    {
-      description: 'Customized SetGlobalSwitch',
-      signal,
-    },
-  );
-  session.sendCustomized(
-    'SetGlobalSwitch',
-    { global_key: key, global_value: value },
-    -1,
-    id,
-  );
-  await Promise.all([responsePromise, session.writesSettled]);
-}
-
-async function callSessionlessCdp(
-  session: ClientSession,
-  method: string,
-  params: Record<string, unknown>,
-): Promise<void> {
-  const id = nextRequestId();
-  const signal = AbortSignal.timeout(10_000);
-  const responsePromise = session.waitForCustomized<{
-    error?: { message?: string; };
-  }>('CDP', {
-    id,
-    sessionId: -1,
-    signal,
-  });
-  session.sendCustomized('CDP', { id, method, params }, -1);
-  const [parsed] = await Promise.all([responsePromise, session.writesSettled]);
-  if (parsed.error) {
-    throw new Error(
-      `CDP request error: ${
-        parsed.error.message ?? JSON.stringify(parsed.error)
-      }`,
-      { cause: parsed },
-    );
-  }
-}
 
 export function registerStartCommand(parent: Command, context: Context) {
   parent
@@ -119,97 +38,59 @@ export function registerStartCommand(parent: Command, context: Context) {
 
 export async function runRecordingStart(
   connector: {
-    getGlobalSwitch: ConnectorGlobalSwitch;
-    setGlobalSwitch: ConnectorSetGlobalSwitch;
-    sendCDPMessage: ConnectorCDPMessage;
-    openClientSession?: ConnectorOpenClientSession;
+    openClientSession(
+      clientId: string,
+      options?: ClientSessionOptions,
+    ): Promise<ClientSession>;
   },
   clientId: string,
 ): Promise<RecordingStartResult> {
-  const session = typeof connector.openClientSession === 'function'
-    ? await connector.openClientSession(clientId)
-    : undefined;
+  await using session = await connector.openClientSession(clientId, {
+    connectTimeoutMs: 10_000,
+  });
+
+  if (!(await session.getGlobalSwitch(DEBUG_MODE_KEY))) {
+    logMonitor(MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE, {
+      d1: clientId,
+    });
+    await session.setGlobalSwitch(DEBUG_MODE_KEY, true);
+    logMonitor(MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE_SUCCESS, {
+      d1: clientId,
+    });
+
+    if (await session.getGlobalSwitch(DEBUG_MODE_KEY)) {
+      return {
+        started: false,
+        restartRequired: true,
+        message: DEBUG_MODE_RESTART_MESSAGE,
+      };
+    }
+    logMonitor(
+      MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE_NOT_PERSISTED,
+      { d1: clientId },
+    );
+  }
 
   try {
-    const readDebugMode = () =>
-      session
-        ? getSwitchOnSession(session, DEBUG_MODE_KEY)
-        : connector.getGlobalSwitch(clientId, DEBUG_MODE_KEY);
-    const writeDebugMode = (value: boolean) =>
-      session
-        ? setSwitchOnSession(session, DEBUG_MODE_KEY, value)
-        : connector.setGlobalSwitch(clientId, DEBUG_MODE_KEY, value);
-
-    const debugModeEnabled = await readDebugMode();
-    if (!debugModeEnabled) {
-      logMonitor(MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE, {
-        d1: clientId,
-      });
-      await writeDebugMode(true);
-      logMonitor(MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE_SUCCESS, {
-        d1: clientId,
-      });
-
-      const persisted = await readDebugMode();
-      if (persisted) {
-        return {
-          started: false,
-          restartRequired: true,
-          message: DEBUG_MODE_RESTART_MESSAGE,
-        };
-      }
-      // Platform did not persist the switch — proceed to Recording.start directly.
-      logMonitor(
-        MonitorCode.COMMAND_RECORDING_ENABLE_DEBUG_MODE_NOT_PERSISTED,
-        {
-          d1: clientId,
-        },
-      );
-    }
-
-    try {
-      if (session) {
-        await callSessionlessCdp(session, 'Recording.start', {});
-      } else {
-        await connector.sendCDPMessage(clientId, -1, 'Recording.start', {});
-      }
-    } catch (err) {
-      if (!isRecordingStartNotImplementedError(err)) throw err;
-      throw new Error(
-        'Recording.start is not implemented even after `enable_debug_mode` is enabled. '
-          + 'The app or engine may not include `ENABLE_TESTBENCH_RECORDER`, '
-          + 'or it may not be a dev/recorder build.',
-        { cause: err },
-      );
-    }
-
-    return {
-      started: true,
-      restartRequired: false,
-      message:
-        'Recording started successfully. Open or reload a Lynx page before `recorder end`.',
-    };
-  } finally {
-    await session?.close();
+    await using cdp = session.openCDPSession(-1);
+    await cdp.call('Recording.start', {}, { timeoutMs: 10_000 });
+  } catch (err) {
+    if (!isRecordingStartNotImplementedError(err)) throw err;
+    throw new Error(
+      'Recording.start is not implemented even after `enable_debug_mode` is enabled. '
+        + 'The app or engine may not include `ENABLE_TESTBENCH_RECORDER`, '
+        + 'or it may not be a dev/recorder build.',
+      { cause: err },
+    );
   }
-}
 
-type ConnectorGlobalSwitch = (
-  clientId: string,
-  key: typeof DEBUG_MODE_KEY,
-) => Promise<boolean>;
-type ConnectorSetGlobalSwitch = (
-  clientId: string,
-  key: typeof DEBUG_MODE_KEY,
-  value: boolean,
-) => Promise<void>;
-type ConnectorCDPMessage = (
-  clientId: string,
-  sessionId: number,
-  method: string,
-  params: object,
-) => Promise<unknown>;
-type ConnectorOpenClientSession = (clientId: string) => Promise<ClientSession>;
+  return {
+    started: true,
+    restartRequired: false,
+    message:
+      'Recording started successfully. Open or reload a Lynx page before `recorder end`.',
+  };
+}
 
 function isRecordingStartNotImplementedError(err: unknown): boolean {
   return err instanceof Error

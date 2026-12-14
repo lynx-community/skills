@@ -244,21 +244,6 @@ function validateContentScreenshotResult(
   return data;
 }
 
-async function evaluateRuntime(
-  connector: Connector,
-  clientId: string,
-  sessionId: number,
-  expression: string,
-): Promise<RuntimeEvaluateResponse> {
-  return await evaluateExpression<RuntimeEvaluateResponse>(
-    connector,
-    clientId,
-    sessionId,
-    expression,
-    { thread: 'background' },
-  );
-}
-
 function resolveCompletedState(
   state: ContentScreenshotState,
   selector: string,
@@ -296,28 +281,25 @@ export async function takeContentScreenshot(
     ?? `__lynxDevtoolContentScreenshot_${randomUUID().replaceAll('-', '')}`;
   const deadline = Date.now() + timeoutMs;
 
-  const session = typeof connector.openCDPSession === 'function'
-    ? await connector.openCDPSession(clientId, sessionId)
-    : undefined;
+  const stepTimeoutMs = () =>
+    Math.min(10_000, Math.max(1, deadline - Date.now()));
+  const session = await connector.openCDPSession(clientId, sessionId, {
+    connectTimeoutMs: stepTimeoutMs(),
+  });
   let cleanedUp = false;
   try {
-    if (session) {
-      await session.call('Debugger.enable', {});
-    }
+    await session.call('Debugger.enable', {}, { timeoutMs: stepTimeoutMs() });
     const evaluateOnSession = async (
       expression: string,
-    ): Promise<RuntimeEvaluateResponse> => {
-      if (session) {
-        return await session.call<
-          RuntimeEvaluateResponse,
-          Record<string, unknown>
-        >('Runtime.evaluate', {
+    ): Promise<RuntimeEvaluateResponse> =>
+      await session.call<RuntimeEvaluateResponse, Record<string, unknown>>(
+        'Runtime.evaluate',
+        {
           expression: wrapExpression(expression),
           returnByValue: true,
-        });
-      }
-      return await evaluateRuntime(connector, clientId, sessionId, expression);
-    };
+        },
+        { timeoutMs: stepTimeoutMs() },
+      );
 
     const initialState = parseContentScreenshotState(
       await evaluateOnSession(
@@ -349,24 +331,27 @@ export async function takeContentScreenshot(
       } after ${timeoutMs}ms.`,
     );
   } finally {
-    if (session) {
-      await session
-        .call('Runtime.evaluate', {
+    await session
+      .call(
+        'Runtime.evaluate',
+        {
           expression: wrapExpression(createDeleteStateExpression(stateKey)),
           returnByValue: true,
-        })
-        .then(() => {
-          cleanedUp = true;
-        })
-        .catch(() => {});
-      await session.close();
-    }
+        },
+        { timeoutMs: 5_000 },
+      )
+      .then(() => {
+        cleanedUp = true;
+      })
+      .catch(() => {});
+    await session.close().catch(() => {});
     if (!cleanedUp) {
-      await evaluateRuntime(
+      await evaluateExpression(
         connector,
         clientId,
         sessionId,
         createDeleteStateExpression(stateKey),
+        { thread: 'background', timeoutMs: 5_000 },
       ).catch(() => {});
     }
   }

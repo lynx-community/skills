@@ -202,19 +202,25 @@ function createRuntimeConnector(
   const expressions: string[] = [];
   return {
     expressions,
-    async sendCDPMessage(_clientId, _sessionId, method, params) {
-      if (method === 'Debugger.enable') {
-        return { debuggerId: '-1', engineType: 'PrimJS' };
-      }
-
-      const expression = (params as { expression: string; }).expression;
-      expressions.push(expression);
-      if (method !== 'Runtime.evaluate') {
-        throw new Error(`Unexpected CDP method: ${method}`);
-      }
-      return handler(expression, expressions.length);
+    async openCDPSession() {
+      return {
+        closed: Promise.resolve(),
+        async call(method: string, params?: unknown) {
+          if (method === 'Debugger.enable') {
+            return { debuggerId: '-1', engineType: 'PrimJS' };
+          }
+          const expression = (params as { expression: string; }).expression;
+          expressions.push(expression);
+          if (method !== 'Runtime.evaluate') {
+            throw new Error(`Unexpected CDP method: ${method}`);
+          }
+          return handler(expression, expressions.length);
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
     },
-  } as Connector & { expressions: string[]; };
+  } as unknown as Connector & { expressions: string[]; };
 }
 
 function runtimeState(state: unknown): unknown {

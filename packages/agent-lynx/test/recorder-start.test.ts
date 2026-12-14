@@ -17,28 +17,33 @@ function createMockConnector(opts: {
   let currentDebugMode = opts.debugMode;
   return {
     calls,
-    getGlobalSwitch(_clientId: string, key: string) {
-      calls.push({ method: 'getGlobalSwitch', args: [key] });
-      return Promise.resolve(currentDebugMode);
-    },
-    setGlobalSwitch(_clientId: string, key: string, value: boolean) {
-      calls.push({ method: 'setGlobalSwitch', args: [key, value] });
-      if (opts.debugModePersists !== false) {
-        currentDebugMode = value;
-      }
-      return Promise.resolve();
-    },
-    sendCDPMessage(
-      _clientId: string,
-      _sessionId: number,
-      method: string,
-      params: unknown,
-    ) {
-      calls.push({ method: 'sendCDPMessage', args: [method, params] });
-      if (opts.recordingStartError) {
-        return Promise.reject(opts.recordingStartError);
-      }
-      return Promise.resolve({});
+    async openClientSession() {
+      return {
+        getGlobalSwitch(key: string) {
+          calls.push({ method: 'getGlobalSwitch', args: [key] });
+          return Promise.resolve(currentDebugMode);
+        },
+        setGlobalSwitch(key: string, value: boolean) {
+          calls.push({ method: 'setGlobalSwitch', args: [key, value] });
+          if (opts.debugModePersists !== false) {
+            currentDebugMode = value;
+          }
+          return Promise.resolve();
+        },
+        openCDPSession() {
+          return {
+            call(method: string, params: unknown) {
+              calls.push({ method: 'sendCDPMessage', args: [method, params] });
+              if (opts.recordingStartError) {
+                return Promise.reject(opts.recordingStartError);
+              }
+              return Promise.resolve({});
+            },
+            async [Symbol.asyncDispose]() {},
+          };
+        },
+        async [Symbol.asyncDispose]() {},
+      };
     },
   } as unknown as Connector & {
     calls: Array<{ method: string; args: unknown[]; }>;
