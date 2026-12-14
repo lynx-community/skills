@@ -886,7 +886,7 @@ export class DevtoolDaemon {
           }
           let conn = this.#findActiveDeviceConnection(s.transportId, s.deviceId, s.port);
           if (!conn) {
-            const transport = await this.#findTransportWithDeviceId(s.deviceId, s.transportId);
+            const transport = this.#resolveTransport(s.transportId);
             conn = await this.#getOrCreateDeviceConnection(transport, s.deviceId, s.port);
           } else {
             this.#clearDeviceConnectionCleanup(conn.key);
@@ -974,10 +974,9 @@ export class DevtoolDaemon {
     // 0.5. Collect clients from transports with listClients().
     // These are added to the entries list but do NOT short-circuit discovery so
     // that real device clients (Android, iOS, etc.) are still discovered.
-    const clientListTransports = this.#transports.filter(
-      (t): t is Transport & { listClients(): Promise<{ id: string; info: Record<string, unknown> }[]> } =>
-        !(t instanceof HDTTransport) && typeof t.listClients === "function",
-    );
+    const clientListTransports = this.#transports
+      .filter(t => !(t instanceof HDTTransport))
+      .filter(isClientTransport);
     const clientListResults = await Promise.allSettled(
       clientListTransports.map(async t => ({ clients: await t.listClients(), id: t.id })),
     );
@@ -1272,32 +1271,10 @@ export class DevtoolDaemon {
     }
   }
 
-  async #findTransportWithDeviceId(deviceId: string, transportId?: string): Promise<Transport> {
-    if (transportId !== undefined) {
-      const matchedById = this.addTransport(transportId);
-      if (matchedById) return matchedById;
-      throw new Error(`Transport with id: ${transportId} not found`);
-    }
-
-    // A pooled connection already proves which transport owns this device.
-    for (const conn of this.#deviceConnections.values()) {
-      if (conn.deviceId === deviceId && !conn.isDisposed) return conn.transport;
-    }
-
-    for (const transport of this.#transports) {
-      try {
-        if (isTargetTransport(transport)) {
-          const targets = await transport.listAvailableTargets();
-          if (targets.some(target => target.deviceId === deviceId)) return transport;
-        } else if (isClientTransport(transport)) {
-          const clients = await transport.listClients();
-          if (clients.some(client => ClientId.deserialize(client.id)?.deviceId === deviceId)) return transport;
-        }
-      } catch {
-        // skip
-      }
-    }
-    throw new Error(`Device with id: ${deviceId} not found`);
+  #resolveTransport(transportId: string): Transport {
+    const matched = this.addTransport(transportId);
+    if (matched) return matched;
+    throw new Error(`Transport with id: ${transportId} not found`);
   }
 
   // ---------------------------------------------------------------------------
