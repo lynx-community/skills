@@ -50,5 +50,5 @@
     "turbo": "2.11.14",
     "yaml": "^2.9.1"
   },
-  "packageManager": "pnpm@11.29.0"
+  "packageManager": "pnpm@11.29.1"
 }
