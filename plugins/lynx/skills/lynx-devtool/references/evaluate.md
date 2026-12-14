@@ -11,7 +11,7 @@ agent-lynx evaluate <expression> [options]
 - `<expression>`: JavaScript expression to evaluate.
 - `-c, --client <clientId>`: Target client ID.
 - `-s, --session <sessionId>`: Target session ID.
-- `--thread <background|main>`: Target VM thread (default `background`). On `background`, `lynx` and `nativeLynx` are exposed as local variables; `main` expressions are sent unchanged.
+- `--thread <background|main>`: Target VM thread (default `background`). On `background`, `lynx`, `nativeLynx`, `NativeModules`, `fetch`, timers (`setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`), `requestAnimationFrame`, `cancelAnimationFrame`, and `queueMicrotask` are exposed as local variables; `main` expressions are sent unchanged.
 - `--return-by-value` / `--no-return-by-value`: Request serialization by value (default `true`). Pass `--no-return-by-value` to receive an `objectId` for `Runtime.getProperties` or `Runtime.callFunctionOn`. Some Android Lynx runtimes still return an `objectId` for object values even with `returnByValue: true`; wrap with `JSON.stringify(...)` when plain JSON text is needed.
 - `--await-promise`: Await a returned Promise when supported by the runtime.
 - `--silent`: Do not report or pause on exceptions during evaluation.
