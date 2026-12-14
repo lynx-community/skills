@@ -22,7 +22,12 @@ import { parseReactLynxLinkRef } from "./reactlynx/model.ts";
 import type { ReactLynxUpdateKind } from "./reactlynx/types.ts";
 import { normalizeRef, setValue, touchLongPress, touchSwipe, touchTap, validateRef } from "./ref-actions.ts";
 import { type CommandResult, fail, ok } from "./result.ts";
-import { annotateScreenshot, ScreenshotAnnotationError } from "./screenshot-annotation.ts";
+import {
+  type AnnotatedScreenshot,
+  annotateScreenshot,
+  type AnnotateScreenshotOptions,
+  ScreenshotAnnotationError,
+} from "./screenshot-annotation.ts";
 import { captureScreenshotFrame, type ScreencastFrameMetadata, ScreenshotTimeoutError } from "./screenshot.ts";
 import {
   type Box,
@@ -47,6 +52,7 @@ interface SnapshotEntry {
 
 export interface ActionContext {
   connector: Connector;
+  annotateScreenshot?: (options: AnnotateScreenshotOptions, signal: AbortSignal) => Promise<AnnotatedScreenshot>;
 }
 
 export type ActionHandlerResult<Action extends CommandAction> = CommandResult<CommandData<Action>>;
@@ -801,15 +807,15 @@ export class ActionCore {
         });
         this.#snapshots.set(snapshotKey, { createdAt: Date.now(), viewport, refs: updated });
       }
-      let annotated: Awaited<ReturnType<typeof annotateScreenshot>> | undefined;
+      let annotated: AnnotatedScreenshot | undefined;
       if (snapshot?.viewport && frameBounds) {
         try {
-          annotated = await annotateScreenshot({
+          annotated = await (ctx.annotateScreenshot ?? annotateScreenshot)({
             jpeg: Buffer.from(jpegBase64, "base64"),
             refs: snapshot.refs,
             frame: frameBounds,
             viewport: snapshot.viewport,
-          });
+          }, signal);
         } catch (error) {
           if (!(error instanceof ScreenshotAnnotationError)) throw error;
           return fail("screenshot", error.message, {

@@ -4,6 +4,7 @@
 import * as jpeg from "jpeg-js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { Worker } from "node:worker_threads";
 import { annotateScreenshot, ScreenshotAnnotationError } from "../src/command/screenshot-annotation.ts";
 import {
   buildRefs,
@@ -12,6 +13,7 @@ import {
   type SnapshotRef,
   type SnapshotRefAnnotationRole,
 } from "../src/command/snapshot.ts";
+import { AnnotationWorker } from "../src/daemon/annotation-queue.ts";
 
 function quad(x: number, y: number, width: number, height: number): number[] {
   return [x, y, x + width, y, x + width, y + height, x, y + height];
@@ -396,4 +398,79 @@ test("annotateScreenshot rejects invalid viewport and image input", async () => 
       }),
     /does not match the captured JPEG aspect ratio/u,
   );
+});
+
+test("the annotation worker preserves scroll clips, action roles and the caller's input across jobs", async t => {
+  const queue = new AnnotationWorker();
+  t.after(() => queue.close());
+  const viewport = { x: 0, y: 0, width: 100, height: 100 };
+  const refs = buildRefs({
+    nodeId: 1,
+    localName: "scroll-view",
+    box_model: { content: quad(20, 20, 40, 40) },
+    children: [
+      { nodeId: 2, localName: "view", attributes: ["bindtap", "tap"], box_model: { content: quad(10, 25, 30, 20) } },
+      { nodeId: 3, localName: "view", box_model: { content: quad(30, 30, 10, 10) } },
+    ],
+  }, viewport);
+  const input = { jpeg: makeJpeg(100, 100), refs, viewport, frame: viewport };
+  const expected = await annotateScreenshot(input);
+  assert.deepEqual(expected.annotations.find(item => item.ref === "@e2")?.box, { x: 20, y: 25, width: 20, height: 20 });
+  const workers: Worker[] = [];
+  const record = (worker: Worker) => workers.push(worker);
+  process.on("worker", record);
+  t.after(() => {
+    process.off("worker", record);
+  });
+  const signal = new AbortController().signal;
+  const first = queue.annotate(input, signal);
+  const bad = queue.annotate({ ...input, jpeg: Buffer.from("bad") }, signal);
+  const last = queue.annotate(input, signal);
+  await assert.rejects(bad, ScreenshotAnnotationError);
+  assert.deepEqual(await first, expected);
+  assert.deepEqual(await last, expected);
+  assert.equal(workers.length, 1);
+  assert.ok(input.jpeg.length);
+});
+
+test("aborting a queued or running annotation only cancels that job and frees capacity", async t => {
+  const queue = new AnnotationWorker();
+  t.after(() => queue.close());
+  const viewport = { x: 0, y: 0, width: 20, height: 20 };
+  const input = { jpeg: makeJpeg(20, 20), refs: [], frame: viewport, viewport };
+  const running = new AbortController();
+  const waiting = new AbortController();
+  const signal = new AbortController().signal;
+  const first = queue.annotate(input, running.signal);
+  const second = queue.annotate(input, waiting.signal);
+  const next = queue.annotate(input, signal);
+  const last = queue.annotate(input, signal);
+  await assert.rejects(queue.annotate(input, signal), /busy/);
+  waiting.abort(new Error("cancel queued"));
+  running.abort(new Error("cancel running"));
+  await assert.rejects(first, /cancel running/);
+  await assert.rejects(second, /cancel queued/);
+  await assert.rejects(queue.annotate(input, waiting.signal), /cancel queued/);
+  assert.deepEqual(await next, await last);
+});
+
+test("worker exit rejects the current annotation, replaces the worker and drains on close", async t => {
+  const queue = new AnnotationWorker();
+  t.after(() => queue.close());
+  const frame = { x: 0, y: 0, width: 20, height: 20 };
+  const input = { jpeg: makeJpeg(20, 20), refs: [], frame, viewport: frame };
+  const signal = new AbortController().signal;
+  process.once("worker", worker => {
+    void worker.terminate();
+  });
+  const first = queue.annotate(input, signal);
+  const second = queue.annotate(input, signal);
+  await assert.rejects(first, /exited/);
+  const recovered = await second;
+  assert.equal(recovered.width, 20);
+  const pending = [queue.annotate(input, signal), queue.annotate(input, signal)];
+  const cleanup = queue.close();
+  await Promise.all(pending.map(job => assert.rejects(job, /closed/)));
+  await cleanup;
+  await assert.rejects(queue.annotate(input, signal), /closed/);
 });
