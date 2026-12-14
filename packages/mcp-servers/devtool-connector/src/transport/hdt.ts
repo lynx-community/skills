@@ -84,6 +84,11 @@ export class HDTTransport implements ClientTransport {
     const conn = await this.#createWebSocketStream(signal);
     let targetPort: number;
     try {
+      using _dialAbort = signal
+        ? addAbortListener(signal, () => {
+          void conn[Symbol.asyncDispose]();
+        })
+        : undefined;
       targetPort = typeof port === "string"
         ? await this.#resolveTargetPort(conn.readable, conn.writable, port, signal)
         : port;
@@ -109,16 +114,14 @@ export class HDTTransport implements ClientTransport {
     const waitForActiveRoute = async (): Promise<void> => {
       const remainingMs = routeRecoveryDeadline - Date.now();
       if (activePort !== undefined || remainingMs <= 0 || streamClosed) return;
-      signal?.throwIfAborted();
       if (!routeWaitPromise) {
         const deferred = Promise.withResolvers<void>();
         routeWaitPromise = deferred.promise;
         resolveRouteWaiters = deferred.resolve;
       }
       const waitPromise = routeWaitPromise;
-      const { promise, resolve, reject } = Promise.withResolvers<void>();
+      const { promise, resolve } = Promise.withResolvers<void>();
       using _timer = setTimeout(() => resolve(), remainingMs);
-      using _abort = signal ? addAbortListener(signal, () => reject(signal.reason)) : undefined;
       void waitPromise.then(() => resolve());
       await promise;
     };
@@ -135,7 +138,7 @@ export class HDTTransport implements ClientTransport {
         }
         const message = routeDriverMessage(chunk, conn.id, activePort ?? targetPort, debugRouterId);
         debug("Transformed chunk for HDT transport: %o", message);
-        await this.writeMessage(conn.writable, stringifyMessage(message), signal);
+        await this.writeMessage(conn.writable, stringifyMessage(message));
       },
       async abort() {
         streamClosed = true;
@@ -330,7 +333,7 @@ export class HDTTransport implements ClientTransport {
 
     const { wsStreams } = await import("./ws-stream.ts");
     const wss = wsStreams.create(this.#url);
-    const abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
+    using _abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
 
     wss.closed.catch(() => {
       debug(`WebSocket connection to HDT on ${this.#url} closed.`);
@@ -358,14 +361,12 @@ export class HDTTransport implements ClientTransport {
         readable,
         writable,
         [Symbol.asyncDispose]: async () => {
-          abortListener?.[Symbol.dispose]();
           wss.close();
           await wss.closed.catch(() => {});
           debug(`WebSocket connection to HDT on ${this.#url} closed.`);
         },
       };
     } catch (err) {
-      abortListener?.[Symbol.dispose]();
       try {
         wss.close();
       } catch {
