@@ -23,7 +23,7 @@
   "devDependencies": {
     "@rslib/core": "catalog:rstack",
     "@types/node": "^26.6.12",
-    "acorn": "^8.19.0",
+    "acorn": "^8.19.2",
     "eslint-scope": "^9.1.2",
     "typescript": "^7.0.2"
   },
