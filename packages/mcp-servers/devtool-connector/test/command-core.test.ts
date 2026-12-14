@@ -10,6 +10,7 @@ import type { CommandData } from "../src/command/contract.ts";
 import { ActionCore } from "../src/command/core.ts";
 import { NO_CLIENTS_FOUND_MESSAGE } from "../src/command/list-clients.ts";
 import type { DomNode } from "../src/command/snapshot.ts";
+import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { Connector } from "../src/index.ts";
 import { withTransports } from "../src/transport/transport.ts";
 
@@ -422,6 +423,49 @@ describe("ActionCore", () => {
     assert.equal(result.ok, false);
     if (result.ok) assert.fail("expected invalid URL to fail");
     assert.equal(result.error.reason, "bad-params");
+  });
+
+  test("the daemon only starts an annotation worker for annotated screenshots", async t => {
+    const jpegBase64 = whiteJpeg(300, 500).toString("base64");
+    const connector = screenshotConnector(fakeConnector(), jpegBase64, [], [], { deviceWidth: 300, deviceHeight: 500 });
+    class FixtureDaemon extends DevtoolDaemon {
+      constructor() {
+        super([]);
+        const execute = this.actionCore.execute.bind(this.actionCore);
+        this.actionCore.execute = (action, params, ctx, signal) =>
+          execute(action, params, { ...ctx, connector }, signal);
+      }
+    }
+
+    const daemon = new FixtureDaemon();
+    const port = await daemon.start(0);
+    t.after(() => daemon.close());
+    let workers = 0;
+    const started = () => {
+      workers++;
+    };
+    process.on("worker", started);
+    t.after(() => {
+      process.off("worker", started);
+    });
+    const capture = async (annotate: boolean) => {
+      const res = await fetch(`http://127.0.0.1:${port}/command/screenshot`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ clientId: "device:8901", sessionId: 3, annotate }),
+      });
+      const result = await res.json() as { ok: boolean; data: CommandData<"screenshot"> };
+      assert.ok(result.ok, JSON.stringify(result));
+      return result.data;
+    };
+
+    const plain = await capture(false);
+    assert.equal(plain.jpegBase64, jpegBase64);
+    assert.equal(workers, 0);
+    const result = await capture(true);
+    assert.deepEqual(result.annotations?.map(item => item.ref), ["@e1", "@e2", "@e3"]);
+    assert.notEqual(result.jpegBase64, jpegBase64);
+    assert.equal(workers, 1);
   });
 
   test("annotated screenshot refreshes refs and returns one raster image with matching metadata", async () => {

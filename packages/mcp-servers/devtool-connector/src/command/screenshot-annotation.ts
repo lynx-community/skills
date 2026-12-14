@@ -159,8 +159,13 @@ function annotationNumber(ref: string): number | null {
   return Number.isSafeInteger(number) ? number : null;
 }
 
+interface AnnotationRef extends Pick<SnapshotRef, "ref" | "parentRef" | "tag" | "text" | "box"> {
+  visibleBox: Box;
+  role: SnapshotRefAnnotationRole;
+}
+
 interface AnnotationCandidate {
-  ref: SnapshotRef;
+  ref: AnnotationRef;
   number: number;
   role: Exclude<SnapshotRefAnnotationRole, "generic">;
   /** Use layout within the viewport for deduplication. Scroll clipping can make distinct actions look identical. */
@@ -187,8 +192,8 @@ function overlapArea(left: Box, right: Box): number {
 
 function isAncestor(
   ancestorRef: string,
-  descendant: SnapshotRef,
-  refsByLabel: ReadonlyMap<string, SnapshotRef>,
+  descendant: AnnotationRef,
+  refsByLabel: ReadonlyMap<string, AnnotationRef>,
 ): boolean {
   const visited = new Set<string>();
   let parentRef = descendant.parentRef;
@@ -203,7 +208,7 @@ function isAncestor(
 function representsSameTarget(
   left: AnnotationCandidate,
   right: AnnotationCandidate,
-  refsByLabel: ReadonlyMap<string, SnapshotRef>,
+  refsByLabel: ReadonlyMap<string, AnnotationRef>,
 ): boolean {
   if (
     !isAncestor(left.ref.ref, right.ref, refsByLabel)
@@ -229,16 +234,15 @@ const ROLE_PRIORITY: Readonly<Record<Exclude<SnapshotRefAnnotationRole, "generic
 
 /** Select the sparse, actionable projection of a snapshot that should be drawn over an image. */
 function selectAnnotationRefs(
-  refs: readonly SnapshotRef[],
+  refs: readonly AnnotationRef[],
   viewport: Box,
 ): AnnotationCandidate[] {
   const refsByLabel = new Map(refs.map(ref => [ref.ref, ref]));
   const candidates: AnnotationCandidate[] = [];
   for (const ref of refs) {
-    if (!ref.flags.interactive || !ref.flags.visible) continue;
     const number = annotationNumber(ref.ref);
     const viewportBox = intersectBoxes(ref.box, viewport);
-    const role = annotationRole(ref);
+    const role = ref.role;
     if (number === null || viewportBox === null || role === "generic") continue;
     candidates.push({ ref, number, role, viewportBox });
   }
@@ -353,29 +357,59 @@ export interface AnnotatedScreenshot {
   annotations: ScreenshotAnnotation[];
 }
 
-async function decodeJpeg(input: Buffer): Promise<ImageData> {
-  const { type, width, height } = imageSize(input);
-  if (type !== "jpg" || width * height > 32_000_000) throw new Error("Invalid JPEG frame");
-  const { decode } = await import("./mozjpeg.mjs");
-  return decode(Uint8Array.from(input).buffer, { preserveOrientation: true });
+export interface AnnotationTask extends Omit<AnnotateScreenshotOptions, "jpeg" | "refs"> {
+  jpeg: ArrayBuffer;
+  refs: AnnotationRef[];
 }
 
-async function encodeJpeg(image: ImageData, quality: number): Promise<Buffer> {
+export interface AnnotationOutput extends Omit<AnnotatedScreenshot, "jpeg"> {
+  jpeg: ArrayBuffer;
+}
+
+// Structured cloning drops symbol keys. Preserve scroll clips and roles explicitly,
+// including parent links through hidden and generic refs for deduplication.
+export function prepareAnnotation(options: AnnotateScreenshotOptions): AnnotationTask {
+  return {
+    ...options,
+    jpeg: Uint8Array.from(options.jpeg).buffer,
+    refs: options.refs.map(ref => ({
+      ref: ref.ref,
+      ...(ref.parentRef === undefined ? {} : { parentRef: ref.parentRef }),
+      tag: ref.tag,
+      text: ref.text,
+      box: ref.box,
+      visibleBox: getVisibleBox(ref),
+      role: ref.flags.interactive && ref.flags.visible ? annotationRole(ref) : "generic",
+    })),
+  };
+}
+
+async function decodeJpeg(input: ArrayBuffer): Promise<ImageData> {
+  const { type, width, height } = imageSize(new Uint8Array(input));
+  if (type !== "jpg" || width * height > 32_000_000) throw new Error("Invalid JPEG frame");
+  const { decode } = await import("./mozjpeg.mjs");
+  return decode(input, { preserveOrientation: true });
+}
+
+async function encodeJpeg(image: ImageData, quality: number): Promise<ArrayBuffer> {
   const { encode } = await import("./mozjpeg.mjs");
-  return Buffer.from(
-    await encode(image, {
-      quality,
-      baseline: true,
-      progressive: false,
-      optimize_coding: false,
-      auto_subsample: false,
-      chroma_subsample: 1,
-    }),
-  );
+  return encode(image, {
+    quality,
+    baseline: true,
+    progressive: false,
+    optimize_coding: false,
+    auto_subsample: false,
+    chroma_subsample: 1,
+  });
 }
 
 /** Draw numbered snapshot refs into a JPEG and return matching pixel-space metadata. */
 export async function annotateScreenshot(options: AnnotateScreenshotOptions): Promise<AnnotatedScreenshot> {
+  const output = await renderAnnotation(prepareAnnotation(options));
+  return { ...output, jpeg: Buffer.from(output.jpeg) };
+}
+
+export async function renderAnnotation(options: AnnotationTask): Promise<AnnotationOutput> {
   if (options.viewport.width <= 0 || options.viewport.height <= 0) {
     throw new ScreenshotAnnotationError("The snapshot viewport must have positive dimensions.");
   }
@@ -411,7 +445,7 @@ export async function annotateScreenshot(options: AnnotateScreenshotOptions): Pr
   const entries: Array<Omit<RenderAnnotation, "colorIndex">> = [];
   for (const candidate of selectAnnotationRefs(options.refs, options.viewport)) {
     const { ref, number, role, viewportBox } = candidate;
-    const visibleBox = intersectBoxes(getVisibleBox(ref), viewportBox);
+    const visibleBox = intersectBoxes(ref.visibleBox, viewportBox);
     if (visibleBox === null) continue;
     const frameVisibleBox = intersectBoxes(visibleBox, options.frame);
     if (frameVisibleBox === null) continue;
