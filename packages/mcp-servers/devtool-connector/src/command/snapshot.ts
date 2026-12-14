@@ -639,6 +639,7 @@ export async function buildSnapshotStructure(
 }
 
 const SCOPED_CDP_SESSION: unique symbol = Symbol("scopedCDPSession");
+const DEFAULT_SCOPED_SESSION_TIMEOUT_MS = 30_000;
 
 interface ScopedSessionTarget {
   clientId: string;
@@ -664,7 +665,8 @@ export async function openScopedSessionConnector(
       async [Symbol.asyncDispose]() {},
     };
   }
-  const session = await connector.openCDPSession(clientId, sessionId, { signal });
+  const connectSignal = signal ?? AbortSignal.timeout(DEFAULT_SCOPED_SESSION_TIMEOUT_MS);
+  const session = await connector.openCDPSession(clientId, sessionId, { signal: connectSignal });
   const scoped = Object.create(connector, {
     [SCOPED_CDP_SESSION]: {
       value: { clientId, sessionId } satisfies ScopedSessionTarget,
@@ -688,7 +690,10 @@ export async function openScopedSessionConnector(
             requestSignal,
           );
         }
-        return session.call<Output, Params>(method, params, { isMainThread, signal: requestSignal });
+        return session.call<Output, Params>(method, params, {
+          isMainThread,
+          signal: requestSignal ?? signal ?? AbortSignal.timeout(DEFAULT_SCOPED_SESSION_TIMEOUT_MS),
+        });
       },
     },
   }) as Connector;

@@ -1,7 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { on, once } from "node:events";
+import { addAbortListener, on, once } from "node:events";
 import * as net from "node:net";
 import { Duplex } from "node:stream";
 import type { ReadableStream, WritableStream } from "node:stream/web";
@@ -132,11 +132,8 @@ export class Usbmux {
     const socket = net.createConnection(this.connectOptions);
     socket.setNoDelay?.(true);
 
-    const abortHandler = () => socket.destroy();
-    if (signal) {
-      signal.addEventListener("abort", abortHandler, { once: true });
-      socket.once("close", () => signal.removeEventListener("abort", abortHandler));
-    }
+    using _abort = signal ? addAbortListener(signal, () => socket.destroy()) : undefined;
+    if (signal?.aborted) socket.destroy();
 
     try {
       await once(socket, "connect", { signal });
@@ -159,13 +156,11 @@ export class Usbmux {
         const tail = buffer.subarray(length);
 
         const response = parse(responseBuffer.toString("utf8")) as R;
-        signal?.removeEventListener("abort", abortHandler);
         return { socket, response, tail };
       }
 
       throw new Error("Connection closed before response received");
     } catch (error) {
-      signal?.removeEventListener("abort", abortHandler);
       socket.destroy();
       throw error;
     }

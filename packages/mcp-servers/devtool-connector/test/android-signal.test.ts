@@ -83,56 +83,62 @@ function nextImmediate(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
 }
 
-test("Android direct connections bind cancellation to the ADB service socket", async () => {
-  const controller = new AbortController();
-  const reason = new Error("discovery canceled");
-  const events: string[] = [];
-  let receivedSignal: AbortSignal | undefined;
+test("Android direct connections forward dial cancellation only while establishing the ADB service socket", async () => {
+  const dialAbortController = new AbortController();
+  const dialReason = new Error("dial canceled");
+  let dialSignal: AbortSignal | undefined;
   let createAdbCount = 0;
-  let closeCalls = 0;
   const transport = new AndroidTransport();
-  const rawSocket = createRawSocket();
-  rawSocket.close = () => {
-    closeCalls += 1;
-    events.push("close");
-    rawSocket.resolveClosed();
-  };
   Object.defineProperty(transport, "client", {
     value: {
       async createAdb() {
         createAdbCount += 1;
         throw new Error("direct connection must not create an Adb transport");
       },
-      async createDeviceConnection(
+      createDeviceConnection(
         _device: unknown,
         _service: unknown,
         options?: { signal?: AbortSignal },
       ) {
-        receivedSignal = options?.signal;
-        options?.signal?.addEventListener(
-          "abort",
-          () => {
-            events.push("socket-abort");
-            rawSocket.resolveClosed();
-          },
-          { once: true },
-        );
-        return rawSocket;
+        dialSignal = options?.signal;
+        return new Promise<RawSocket>((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal?.reason), { once: true });
+        });
       },
     },
+  });
+
+  const pendingConnect = transport.connect({
+    deviceId: "device",
+    port: 8901,
+    signal: dialAbortController.signal,
+  });
+  dialAbortController.abort(dialReason);
+  await assert.rejects(pendingConnect, error => error === dialReason);
+  assert.equal(dialSignal?.aborted, true);
+  assert.equal(createAdbCount, 0);
+
+  const postConnectController = new AbortController();
+  let closeCalls = 0;
+  const rawSocket = createRawSocket();
+  rawSocket.close = () => {
+    closeCalls += 1;
+    rawSocket.resolveClosed();
+  };
+  let establishedSignal: AbortSignal | undefined;
+  installClient(transport, async (...args) => {
+    establishedSignal = (args[2] as { signal?: AbortSignal } | undefined)?.signal;
+    return rawSocket;
   });
 
   const connection = await transport.connect({
     deviceId: "device",
     port: 8901,
-    signal: controller.signal,
+    signal: postConnectController.signal,
   });
-  assert.notEqual(receivedSignal, controller.signal);
-  assert.equal(receivedSignal?.aborted, false);
-  assert.equal(createAdbCount, 0);
-
-  controller.abort(reason);
-  assert.deepEqual(events.sort(), ["close", "socket-abort"]);
+  postConnectController.abort(new Error("setup deadline expired after connect"));
+  assert.equal(establishedSignal?.aborted, false);
+  assert.equal(closeCalls, 0);
 
   await connection[Symbol.asyncDispose]();
   assert.equal(closeCalls, 1);
@@ -251,9 +257,8 @@ test("Android disposal ignores socket.closed rejection caused by stream cancella
   assert.equal(rawSocket.closeCalls, 1);
 });
 
-test("Android abort and disposal share one close request", async () => {
+test("Android concurrent disposal calls share one close request", async () => {
   const transport = new AndroidTransport();
-  const controller = new AbortController();
   const rawSockets: RawSocket[] = [];
   installClient(transport, async (...args) => {
     const options = args[2] as { signal?: AbortSignal } | undefined;
@@ -265,12 +270,8 @@ test("Android abort and disposal share one close request", async () => {
   const connection = await transport.connect({
     deviceId: "device",
     port: 8901,
-    signal: controller.signal,
   });
-  const dispose = connection[Symbol.asyncDispose]();
-  controller.abort(new Error("request canceled"));
-
-  await dispose;
+  await Promise.all([connection[Symbol.asyncDispose](), connection[Symbol.asyncDispose]()]);
   assert.equal(rawSockets[0]?.closeCalls, 1);
 });
 

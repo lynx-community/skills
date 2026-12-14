@@ -94,6 +94,11 @@ export class DaemonTransport implements ClientTransport {
     const conn = await this.#createWebSocketConnection(signal);
 
     try {
+      using _dialAbort = signal
+        ? addAbortListener(signal, () => {
+          void conn[Symbol.asyncDispose]();
+        })
+        : undefined;
       // Subscribe this WS session to the target client on the daemon
       const subscribeSignal = signal
         ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
@@ -115,7 +120,7 @@ export class DaemonTransport implements ClientTransport {
     const writable = new WritableStream<TInput>({
       async write(chunk) {
         const message = routeDaemonMessage(chunk, conn.assignedId, port);
-        await writeOnce(conn.writable, stringifyMessage(message), signal);
+        await writeOnce(conn.writable, stringifyMessage(message));
       },
       async abort() {
         await conn[Symbol.asyncDispose]();
@@ -253,7 +258,7 @@ export class DaemonTransport implements ClientTransport {
     const { wsStreams } = await import("./ws-stream.ts");
     const wss = wsStreams.create(url);
 
-    const abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
+    using _abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
 
     wss.closed.catch(() => {
       debug("WebSocket to daemon closed");
@@ -298,13 +303,11 @@ export class DaemonTransport implements ClientTransport {
         readable,
         writable,
         async [Symbol.asyncDispose]() {
-          abortListener?.[Symbol.dispose]();
           wss.close();
           await wss.closed.catch(() => {});
         },
       };
     } catch (err) {
-      abortListener?.[Symbol.dispose]();
       try {
         wss.close();
       } catch { /* ignore */ }
