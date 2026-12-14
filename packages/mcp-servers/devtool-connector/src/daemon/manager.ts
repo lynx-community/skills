@@ -74,6 +74,7 @@ interface ObservedDaemonMetadata {
 type DaemonProbe =
   | { kind: "absent" }
   | { kind: "unknown" }
+  | { kind: "unresponsive" }
   | { kind: "daemon"; metadata: ObservedDaemonMetadata };
 
 type ShutdownResult = "accepted" | "conflict" | "refused";
@@ -141,6 +142,11 @@ export class DaemonLifecycle {
   async kill(port: number = DEFAULT_DAEMON_PORT): Promise<void> {
     const probe = await this.#probe(port);
     if (probe.kind === "absent") return;
+    if (probe.kind === "unresponsive") {
+      throw new DaemonLifecycleError(
+        `Refusing to stop the listener on port ${port} because its version probe timed out.`,
+      );
+    }
     if (probe.kind !== "daemon") {
       throw new Error(`Refusing to stop the unknown process listening on port ${port}.`);
     }
@@ -169,7 +175,12 @@ export class DaemonLifecycle {
     const deadline = performance.now() + DAEMON_CONVERGENCE_TIMEOUT_MS;
 
     while (true) {
-      const probe = await this.#probe(port);
+      const probe = await this.#probe(port, deadline);
+      if (probe.kind === "unresponsive") {
+        throw new DaemonLifecycleError(
+          `Port ${port} is listening but the connector version probe timed out. The daemon may be busy. Retry shortly.`,
+        );
+      }
       if (probe.kind === "unknown") {
         throw new DaemonLifecycleError(
           `Port ${port} is occupied by an unknown process. Stop it or choose another port, then retry.`,
@@ -279,18 +290,22 @@ export class DaemonLifecycle {
     }
   }
 
-  async #probe(port: number): Promise<DaemonProbe> {
-    const firstMetadata = await this.#getMetadata(port);
-    if (firstMetadata) return { kind: "daemon", metadata: firstMetadata };
-    if (!(await this.#isAlive(port))) return { kind: "absent" };
-
-    // The listener can change generations between the metadata request and
-    // TCP probe. Re-read metadata before classifying it as an unknown process,
-    // otherwise an old daemon closing followed by a new daemon listening is
-    // misidentified from two observations of two different processes.
-    const secondMetadata = await this.#getMetadata(port);
-    if (secondMetadata) return { kind: "daemon", metadata: secondMetadata };
-    return await this.#isAlive(port) ? { kind: "unknown" } : { kind: "absent" };
+  async #probe(port: number, recoveryDeadline?: number): Promise<DaemonProbe> {
+    // Always recheck a live listener: another generation can bind between HTTP
+    // and TCP probes. Only ensureRunning grants extra time after an HTTP timeout.
+    let timeoutMs = 1_000;
+    for (let attempt = 1;; attempt++) {
+      const metadata = await this.#getMetadata(port, timeoutMs);
+      if (metadata && metadata !== "timeout") return { kind: "daemon", metadata };
+      if (!(await this.#isAlive(port))) return { kind: "absent" };
+      if (metadata === "timeout" && recoveryDeadline !== undefined) {
+        const remaining = recoveryDeadline - performance.now();
+        if (attempt >= 3 || remaining <= 0) return { kind: "unresponsive" };
+        timeoutMs = Math.min(attempt === 1 ? 3_000 : 5_000, remaining);
+      } else if (attempt >= 2) {
+        return metadata === "timeout" ? { kind: "unresponsive" } : { kind: "unknown" };
+      }
+    }
   }
 
   async #isAlive(port: number): Promise<boolean> {
@@ -310,12 +325,13 @@ export class DaemonLifecycle {
     });
   }
 
-  #getMetadata(port: number): Promise<ObservedDaemonMetadata | null> {
+  #getMetadata(port: number, timeoutMs: number): Promise<ObservedDaemonMetadata | "timeout" | null> {
     return new Promise((resolve) => {
       let settled = false;
-      const finish = (value: ObservedDaemonMetadata | null) => {
+      const finish = (value: ObservedDaemonMetadata | "timeout" | null) => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         resolve(value);
       };
       const request = http.get({
@@ -323,7 +339,6 @@ export class DaemonLifecycle {
         host: "127.0.0.1",
         path: DAEMON_VERSION_PATH,
         port,
-        timeout: 1_000,
       }, (response) => {
         let body = "";
         response.setEncoding("utf8");
@@ -344,10 +359,11 @@ export class DaemonLifecycle {
           }
         });
       });
-      request.on("timeout", () => {
-        finish(null);
+      // Bound the entire request even if a listener keeps sending partial data.
+      const timer = setTimeout(() => {
+        finish("timeout");
         request.destroy();
-      });
+      }, timeoutMs);
       request.on("error", () => finish(null));
     });
   }
