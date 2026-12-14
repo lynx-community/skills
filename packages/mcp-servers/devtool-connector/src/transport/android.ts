@@ -4,6 +4,7 @@
 import { type Adb, type AdbServerClient, AdbSync, LinuxFileType } from "@yume-chan/adb";
 import { AdbServerNodeJsClient, type AdbServerNodeJsTcpConnector } from "@yume-chan/adb-server-node-tcp";
 import { ReadableStream } from "@yume-chan/stream-extra";
+import { addAbortListener } from "node:events";
 import type { SocketConnectOpts } from "node:net";
 import { createDebug } from "obug";
 export type * from "./adb-shell-types.ts";
@@ -140,12 +141,15 @@ export class AndroidTransport implements TargetTransport {
 
     const service = `tcp:${numericPort}`;
     const closeController = new AbortController();
-    const socketSignal = signal ? AbortSignal.any([signal, closeController.signal]) : closeController.signal;
+    using _dialAbort = signal
+      ? addAbortListener(signal, () => closeController.abort(signal.reason))
+      : undefined;
+    if (signal?.aborted) closeController.abort(signal.reason);
 
     const socket = await this.client.createDeviceConnection(
       { serial: deviceId },
       service,
-      { signal: socketSignal },
+      { signal: closeController.signal },
     );
 
     const socketClosed = Promise.resolve(socket.closed).catch(() => {});
@@ -167,14 +171,10 @@ export class AndroidTransport implements TargetTransport {
       signal.throwIfAborted();
     }
 
-    const abortHandler = () => void closeSocket().catch(() => {});
-    signal?.addEventListener("abort", abortHandler, { once: true });
-
     return {
       readable: socket.readable as never,
       writable: socket.writable as never,
       async [Symbol.asyncDispose]() {
-        signal?.removeEventListener("abort", abortHandler);
         debug(`connect: close connection to deviceId: ${deviceId}, port: ${numericPort}`);
         await closeSocket();
       },

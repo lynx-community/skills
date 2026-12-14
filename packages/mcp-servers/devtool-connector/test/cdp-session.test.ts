@@ -3,10 +3,11 @@
 // LICENSE file in the root directory of this source tree.
 import assert from "node:assert/strict";
 import { ReadableStream, WritableStream } from "node:stream/web";
-import { describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { deflateSync } from "node:zlib";
+import { openScopedSessionConnector } from "../src/command/snapshot.ts";
 import { ClientId, Connector } from "../src/index.ts";
-import type { Transport } from "../src/transport/transport.ts";
+import type { ClientTransport, Transport } from "../src/transport/transport.ts";
 
 interface RecordedEnvelope {
   sessionId: number;
@@ -348,5 +349,132 @@ describe("Connector.openCDPSession", () => {
       error => error === writeFailure,
     );
     await assert.rejects(session.closed, error => error === writeFailure);
+  });
+
+  test("keeps app-global sessionId -1 sessions open across SessionList updates and flushes send() before close", async () => {
+    const harness = createFakeCdpTransport({
+      onMessage({ message }, reply) {
+        if (message.method === "Memory.getAllMemoryUsage") {
+          reply({ id: message.id, result: { totalBytes: 4096 } }, -1);
+        }
+      },
+    });
+    const connector = new Connector([harness.transport]);
+    const setupController = new AbortController();
+
+    {
+      await using session = await connector.openCDPSession(harness.clientId, -1, {
+        signal: setupController.signal,
+      });
+      // Dial-only connect signals must not kill an already established session.
+      setupController.abort(new Error("setup deadline elapsed"));
+      harness.emitSessionList([42]);
+      const usage = await session.call<{ totalBytes: number }>("Memory.getAllMemoryUsage");
+      assert.deepEqual(usage, { totalBytes: 4096 });
+      session.send("Tracing.end");
+    }
+
+    assert.equal(harness.disposeCount, 1);
+    assert.deepEqual(harness.recorded.map(entry => entry.message.method), [
+      "Memory.getAllMemoryUsage",
+      "Tracing.end",
+    ]);
+  });
+
+  test("applies a 30s default timeout to CDPSession.call and openScopedSessionConnector while honoring explicit overrides", async (t: TestContext) => {
+    const harness = createFakeCdpTransport();
+    const connector = new Connector([harness.transport]);
+    const requestedTimeouts: number[] = [];
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    t.mock.method(AbortSignal, "timeout", (ms: number) => {
+      requestedTimeouts.push(ms);
+      return realTimeout(ms === 30_000 ? 15 : ms);
+    });
+
+    await using session = await connector.openCDPSession(harness.clientId, 7);
+    await assert.rejects(
+      () => session.call("Runtime.evaluate", { expression: "never_resolves()" }),
+      (err: unknown) => err instanceof Error && err.name === "TimeoutError",
+    );
+    assert.deepEqual(requestedTimeouts, [30_000]);
+
+    requestedTimeouts.length = 0;
+    await assert.rejects(
+      () => session.call("Runtime.evaluate", { expression: "custom_timeout()" }, { timeoutMs: 12 }),
+      (err: unknown) => err instanceof Error && err.name === "TimeoutError",
+    );
+    assert.deepEqual(requestedTimeouts, [12]);
+
+    requestedTimeouts.length = 0;
+    const callerController = new AbortController();
+    const callPromise = session.call(
+      "Runtime.evaluate",
+      { expression: "explicit_signal()" },
+      { signal: callerController.signal },
+    );
+    assert.deepEqual(requestedTimeouts, []);
+    const customReason = new Error("caller canceled");
+    callerController.abort(customReason);
+    await assert.rejects(callPromise, err => err === customReason);
+
+    requestedTimeouts.length = 0;
+    await using scoped = await openScopedSessionConnector(connector, harness.clientId, 7, undefined);
+    await assert.rejects(
+      () => scoped.connector.sendCDPMessage(harness.clientId, 7, "DOM.enable", { useCompression: true }),
+      (err: unknown) => err instanceof Error && err.name === "TimeoutError",
+    );
+    assert.deepEqual(requestedTimeouts, [30_000, 30_000]);
+  });
+
+  test("does not emit unhandledRejection when a peer closes with immediate EOF before switch or session requests", async (t: TestContext) => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    t.after(() => {
+      process.off("unhandledRejection", onUnhandled);
+    });
+
+    let writeAttempts = 0;
+    const clientId = ClientId.serialize("eof-transport", "device-eof", 8901);
+    const transport: ClientTransport = {
+      id: "eof-transport",
+      async close() {},
+      async listClients() {
+        return [{ id: clientId, info: {} }];
+      },
+      async connect() {
+        const readable = new ReadableStream<unknown>({
+          start(controller) {
+            controller.close();
+          },
+        });
+        const writable = new WritableStream<unknown>({
+          write() {
+            writeAttempts += 1;
+          },
+        });
+        return {
+          readable,
+          writable,
+          async [Symbol.asyncDispose]() {},
+        };
+      },
+    };
+
+    const connector = new Connector([transport]);
+    const clients = await connector.listClients();
+    assert.equal(clients.length, 1);
+
+    await assert.rejects(() => connector.getGlobalSwitch(clientId, "enable_devtool"));
+    await assert.rejects(() => connector.setGlobalSwitch(clientId, "enable_devtool", true));
+    await assert.rejects(() => connector.sendListSessionMessage(clientId));
+
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.deepEqual(unhandled, []);
+    assert.equal(writeAttempts, 0);
   });
 });

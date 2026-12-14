@@ -90,6 +90,7 @@ export interface CDPSessionOptions {
 export interface CDPSendOptions {
   isMainThread?: boolean | undefined;
   signal?: AbortSignal | undefined;
+  timeoutMs?: number | undefined;
 }
 
 export interface CDPEventMessage<Params = unknown> {
@@ -338,6 +339,8 @@ function extractCustomizedEnvelope(
   return extractCustomizedEnvelopeDetail(raw, expectedType, expectedId, expectedSessionId)?.message;
 }
 
+const DEFAULT_CDP_CALL_TIMEOUT_MS = 30_000;
+
 function combineSignals(
   signal?: AbortSignal,
   timeoutMs?: number,
@@ -345,6 +348,19 @@ function combineSignals(
   const timeoutSignal = timeoutMs !== undefined ? AbortSignal.timeout(timeoutMs) : undefined;
   if (signal && timeoutSignal) return AbortSignal.any([signal, timeoutSignal]);
   return signal ?? timeoutSignal;
+}
+
+async function awaitSessionExchange<T>(
+  session: ClientSession,
+  responsePromise: Promise<T>,
+  sendFn: () => void,
+): Promise<T> {
+  void responsePromise.catch(() => {});
+  const writesSettled = session.writesSettled;
+  void writesSettled.catch(() => {});
+  sendFn();
+  const [response] = await Promise.all([responsePromise, writesSettled]);
+  return response;
 }
 
 function createManagedEventStream<T>(options: {
@@ -700,8 +716,9 @@ export class Connector {
         undefined,
         { description: describeRequest(message), signal },
       );
-      session.send(message);
-      const [response] = await Promise.all([responsePromise, session.writesSettled]);
+      const response = await awaitSessionExchange(session, responsePromise, () => {
+        session.send(message);
+      });
       return response as unknown as R;
     }
     return this.#sendMessage(clientId, message, pipeline);
@@ -720,16 +737,17 @@ export class Connector {
       description: `Customized App`,
       signal,
     });
-    session.sendCustomized(
-      "App",
-      {
-        id,
-        method,
-        params: /** App message requires params to be an object */ { ...params },
-      },
-      -1,
-    );
-    const [message] = await Promise.all([responsePromise, session.writesSettled]);
+    const message = await awaitSessionExchange(session, responsePromise, () => {
+      session.sendCustomized(
+        "App",
+        {
+          id,
+          method,
+          params: /** App message requires params to be an object */ { ...params },
+        },
+        -1,
+      );
+    });
     let parsed: { code: number | string; message: string };
     try {
       parsed = JSON.parse(message.result) as { code: number | string; message: string };
@@ -754,19 +772,20 @@ export class Connector {
       description: "Customized OpenCard",
       signal: effectiveSignal,
     });
-    session.send({
-      event: "Customized",
-      data: {
-        type: "OpenCard",
+    const response = await awaitSessionExchange(session, responsePromise, () => {
+      session.send({
+        event: "Customized",
         data: {
-          type: "url",
-          url,
+          type: "OpenCard",
+          data: {
+            type: "url",
+            url,
+          },
+          sender: -1,
         },
-        sender: -1,
-      },
-      from: -1,
+        from: -1,
+      });
     });
-    const [response] = await Promise.all([responsePromise, session.writesSettled]);
     return response;
   }
 
@@ -812,15 +831,16 @@ export class Connector {
       createCorrelatedFilter(isListSessionResponse, id),
       { description: "Customized ListSession", signal: effectiveSignal },
     );
-    session.send({
-      event: "Customized",
-      data: {
-        type: "ListSession",
-        data: {},
-        id,
-      },
+    const { data: { data: sessions } } = await awaitSessionExchange(session, responsePromise, () => {
+      session.send({
+        event: "Customized",
+        data: {
+          type: "ListSession",
+          data: {},
+          id,
+        },
+      });
     });
-    const [{ data: { data: sessions } }] = await Promise.all([responsePromise, session.writesSettled]);
 
     return sessions.map(item => ({
       ...item,
@@ -842,8 +862,9 @@ export class Connector {
         signal,
       },
     );
-    session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
-    const [{ data: { data: { message } } }] = await Promise.all([responsePromise, session.writesSettled]);
+    const { data: { data: { message } } } = await awaitSessionExchange(session, responsePromise, () => {
+      session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
+    });
 
     if (typeof message === "object") {
       return message?.global_value === "true" || message?.global_value === true;
@@ -867,8 +888,9 @@ export class Connector {
         signal,
       },
     );
-    session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
-    await Promise.all([responsePromise, session.writesSettled]);
+    await awaitSessionExchange(session, responsePromise, () => {
+      session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
+    });
   }
 
   async openClientSession(
@@ -939,7 +961,7 @@ export class Connector {
 
     const offRaw = clientSession.onMessage((raw) => {
       if (ended) return;
-      if (isListSessionResponse(raw)) {
+      if (sessionId >= 0 && isListSessionResponse(raw)) {
         const sessions = raw.data.data;
         if (Array.isArray(sessions) && !sessions.some(s => s?.session_id === sessionId)) {
           finishCdp();
@@ -1150,7 +1172,6 @@ export class Connector {
         );
       }
       signal?.throwIfAborted();
-      options.signal?.throwIfAborted();
       if (ended) {
         if (hasCloseError) throw closeReason;
         throw new Error(`CDPSession for clientId: ${clientId} sessionId: ${sessionId} is already closed.`);
@@ -1165,7 +1186,8 @@ export class Connector {
         params?: Params,
         sendOptions: CDPSendOptions = {},
       ): void {
-        const isMainThread = validateSend(method, sendOptions);
+        const signal = combineSignals(sendOptions.signal, sendOptions.timeoutMs);
+        const isMainThread = validateSend(method, { isMainThread: sendOptions.isMainThread, signal });
         clientSession.sendCustomized(
           "CDP",
           {
@@ -1182,8 +1204,9 @@ export class Connector {
         params?: Params,
         sendOptions: CDPSendOptions = {},
       ): Promise<Output> {
-        const isMainThread = validateSend(method, sendOptions);
-        const { signal } = sendOptions;
+        const signal = combineSignals(sendOptions.signal, sendOptions.timeoutMs)
+          ?? AbortSignal.timeout(DEFAULT_CDP_CALL_TIMEOUT_MS);
+        const isMainThread = validateSend(method, { isMainThread: sendOptions.isMainThread, signal });
 
         const id = nextRequestId();
         const rawResult = await new Promise<unknown>((resolve, reject) => {
@@ -1296,6 +1319,15 @@ export class Connector {
         signal: options.signal,
       });
 
+    if (options.signal?.aborted) {
+      try {
+        await conn[Symbol.asyncDispose]();
+      } catch {
+        // Ignore cleanup failure when connect signal is already aborted.
+      }
+      options.signal.throwIfAborted();
+    }
+
     const canonicalClientId = ClientId.serialize(transportId, deviceId, port);
     const transportName = transport.constructor.name;
     const listeners = new Set<(message: Response) => void>();
@@ -1312,6 +1344,7 @@ export class Connector {
     void closed.catch(() => {});
 
     let writeChain: Promise<void> = Promise.resolve();
+    let writeBroken = false;
     let disposePromise: Promise<void> | undefined;
 
     const reader = conn.readable.getReader();
@@ -1329,7 +1362,6 @@ export class Connector {
     const finishSession = (err?: unknown, isError = false) => {
       if (ended) return;
       ended = true;
-      options.signal?.removeEventListener("abort", onSessionAbort);
       listeners.clear();
       if (isError) {
         hasCloseError = true;
@@ -1340,35 +1372,13 @@ export class Connector {
       }
     };
 
-    const onSessionAbort = () => {
-      const reason = options.signal?.reason ?? new DOMException("The operation was aborted", "AbortError");
-      finishSession(reason, true);
-      void reader.cancel(reason).catch(() => {});
-      void disposeConn();
-    };
-
-    if (options.signal) {
-      if (options.signal.aborted) {
-        onSessionAbort();
-      } else {
-        options.signal.addEventListener("abort", onSessionAbort, { once: true });
-      }
-    }
-
     void (async () => {
       try {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) {
             if (!ended) {
-              if (options.signal?.aborted) {
-                finishSession(
-                  options.signal.reason ?? new DOMException("The operation was aborted", "AbortError"),
-                  true,
-                );
-              } else {
-                finishSession();
-              }
+              finishSession();
             }
             break;
           }
@@ -1382,8 +1392,7 @@ export class Connector {
           }
         }
       } catch (err) {
-        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
-        finishSession(failure, true);
+        finishSession(err, true);
       } finally {
         try {
           reader.releaseLock();
@@ -1394,14 +1403,13 @@ export class Connector {
     })();
 
     const send = (envelope: unknown): void => {
-      options.signal?.throwIfAborted();
       if (ended) {
         if (hasCloseError) throw closeError;
         throw new Error(`ClientSession for clientId: ${canonicalClientId} is already closed.`);
       }
       const transformed = injectPortClientId(envelope, port);
       writeChain = writeChain.then(async () => {
-        if (ended) return;
+        if (writeBroken) return;
         const writer = conn.writable.getWriter();
         try {
           debug(`connect ${deviceId}:${port} input stream send %o`, JSON.stringify(transformed));
@@ -1411,10 +1419,10 @@ export class Connector {
         }
       });
       void writeChain.catch((err) => {
-        const failure = options.signal?.aborted ? (options.signal.reason ?? err) : err;
-        debug(`connect ${deviceId}:${port} input stream err %O`, failure);
-        finishSession(failure, true);
-        void reader.cancel(failure).catch(() => {});
+        writeBroken = true;
+        debug(`connect ${deviceId}:${port} input stream err %O`, err);
+        finishSession(err, true);
+        void reader.cancel(err).catch(() => {});
       });
     };
 
@@ -1960,21 +1968,34 @@ export class Connector {
         { signal: connectController.signal },
         transport,
       ).finally(() => clearTimeout(connectTimer));
+      let sessionClosed = false;
+      void session.closed.then(
+        () => {
+          sessionClosed = true;
+        },
+        () => {
+          sessionClosed = true;
+        },
+      );
       for (const { key, value } of clientSetupSwitches) {
+        if (sessionClosed) break;
+        const activeSession = session;
         try {
           const id = nextRequestId();
           const signal = AbortSignal.timeout(3_000);
-          const responsePromise = session.waitForMessage(
+          const responsePromise = activeSession.waitForMessage(
             createCorrelatedFilter(isSetGlobalSwitchResponse, id),
             {
               description: "Customized SetGlobalSwitch",
               signal,
             },
           );
-          session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
-          await Promise.all([responsePromise, session.writesSettled]);
+          await awaitSessionExchange(activeSession, responsePromise, () => {
+            activeSession.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
+          });
         } catch (err) {
           debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
+          if (sessionClosed) break;
         }
       }
     } catch (err) {

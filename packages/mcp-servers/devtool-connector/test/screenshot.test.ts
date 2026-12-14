@@ -362,8 +362,6 @@ class DelayedScreenshotTransport implements TargetTransport {
   async connect<TInput, TOutput>({ signal }: TransportConnectOptions): Promise<Connection<TOutput, TInput>> {
     signal?.throwIfAborted();
     const lifetime = new AbortController();
-    const abort = () => lifetime.abort(signal?.reason);
-    signal?.addEventListener("abort", abort, { once: true });
     let output!: ReadableStreamDefaultController<TOutput>;
     const closed = new Promise<never>((_resolve, reject) => {
       lifetime.signal.addEventListener("abort", () => {
@@ -419,7 +417,6 @@ class DelayedScreenshotTransport implements TargetTransport {
       writable,
       [Symbol.asyncDispose]: async () => {
         this.events.push("dispose");
-        signal?.removeEventListener("abort", abort);
         lifetime.abort(new Error("Screenshot connection disposed"));
       },
     };

@@ -1121,37 +1121,41 @@ export class DevtoolDaemon {
         throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
       }
 
-      const setupAbortController = new AbortController();
-      // The signal is passed into transports, so keep the setup deadline clearable.
-      // AbortSignal.timeout() would abort later even after this pooled connection succeeds.
-      const setupTimeout = setTimeout(() => {
-        setupAbortController.abort(createDeviceConnectionSetupTimeoutError(key));
-      }, DEVICE_CONN_SETUP_TIMEOUT_MS);
-      const registerAbortController = new AbortController();
-      let registerTimeout: ReturnType<typeof setTimeout> | undefined;
+      const setupSignal = AbortSignal.timeout(DEVICE_CONN_SETUP_TIMEOUT_MS);
       const conn = new DeviceConnection(transport, {
         deviceId,
         port,
-        signal: setupAbortController.signal,
+        signal: setupSignal,
       });
       const connectPromise = conn.connect();
 
       try {
-        await withAbortSignal(connectPromise, setupAbortController.signal);
-        if (this.#closed) {
-          throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
+        try {
+          await withAbortSignal(connectPromise, setupSignal);
+          if (this.#closed) {
+            throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
+          }
+          // Trigger the Initialize handshake so the device sends back Register
+          await withAbortSignal(
+            conn.send({ event: "Initialize", data: port }),
+            setupSignal,
+          );
+        } catch (err) {
+          if (setupSignal.aborted) {
+            throw createDeviceConnectionSetupTimeoutError(key);
+          }
+          throw err;
         }
-        // Trigger the Initialize handshake so the device sends back Register
-        await withAbortSignal(
-          conn.send({ event: "Initialize", data: port }),
-          setupAbortController.signal,
-        );
         if (!(transport instanceof HDTTransport)) {
-          clearTimeout(setupTimeout);
-          registerTimeout = setTimeout(() => {
-            registerAbortController.abort(createDeviceRegisterTimeoutError(key));
-          }, DEVICE_DISCOVERY_TIMEOUT_MS);
-          await withAbortSignal(conn.waitUntilRegistered(), registerAbortController.signal);
+          const registerSignal = AbortSignal.timeout(DEVICE_DISCOVERY_TIMEOUT_MS);
+          try {
+            await withAbortSignal(conn.waitUntilRegistered(), registerSignal);
+          } catch (err) {
+            if (registerSignal.aborted) {
+              throw createDeviceRegisterTimeoutError(key);
+            }
+            throw err;
+          }
           if (conn.isDisposed) {
             throw new Error(`Device connection ${key} closed immediately after Register`);
           }
@@ -1178,9 +1182,6 @@ export class DevtoolDaemon {
           },
         );
         throw err;
-      } finally {
-        clearTimeout(setupTimeout);
-        if (registerTimeout) clearTimeout(registerTimeout);
       }
     })().finally(() => {
       this.#pendingDeviceConnections.delete(key);
