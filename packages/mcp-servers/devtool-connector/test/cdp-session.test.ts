@@ -350,6 +350,84 @@ describe("Connector.openCDPSession", () => {
     await assert.rejects(session.closed, error => error === writeFailure);
   });
 
+  test("events({ until }) drains buffered events on resolution and propagates rejection", async () => {
+    const harness = createFakeCdpTransport({
+      onMessage({ message }, reply) {
+        if (message.method === "HeapProfiler.takeHeapSnapshot") {
+          harness.emitEvent("HeapProfiler.addHeapSnapshotChunk", { chunk: "part-1" });
+          harness.emitEvent("HeapProfiler.addHeapSnapshotChunk", { chunk: "part-2" });
+          reply({ id: message.id, result: {} });
+          return;
+        }
+        if (message.method === "HeapProfiler.fail") {
+          harness.emitEvent("HeapProfiler.addHeapSnapshotChunk", { chunk: "discarded" });
+          reply({ id: message.id, error: { code: -32000, message: "snapshot failed" } });
+        }
+      },
+    });
+    const connector = new Connector([harness.transport]);
+
+    await using session = await connector.openCDPSession(harness.clientId, 7);
+
+    const { promise: untilDone, resolve: resolveDone } = Promise.withResolvers<void>();
+    const stream = session.events<{ chunk: string }>("HeapProfiler.addHeapSnapshotChunk", {
+      until: untilDone,
+      maxMs: 5_000,
+    });
+    await session.call("HeapProfiler.takeHeapSnapshot");
+    resolveDone();
+
+    const chunks: string[] = [];
+    for await (const { params } of stream) {
+      if (params) chunks.push(params.chunk);
+    }
+    assert.deepEqual(chunks, ["part-1", "part-2"]);
+
+    const failingCall = session.call("HeapProfiler.fail");
+    const failingStream = session.events<{ chunk: string }>("HeapProfiler.addHeapSnapshotChunk", {
+      until: failingCall,
+      maxMs: 5_000,
+    });
+    await assert.rejects(
+      async () => {
+        for await (const _event of failingStream) {
+          // Rejection from until terminates iteration.
+        }
+      },
+      /snapshot failed/u,
+    );
+  });
+
+  test("events() settles next() when scheduleIdle() finishes synchronously on idleMs() error or expired maxMs", async () => {
+    const harness = createFakeCdpTransport();
+    const connector = new Connector([harness.transport]);
+    await using session = await connector.openCDPSession(harness.clientId, 7);
+
+    let calls = 0;
+    const throwingIdleStream = session.events<{ text: string }>("Runtime.consoleAPICalled", {
+      idleMs: () => {
+        calls += 1;
+        if (calls >= 3) throw new Error("dynamic idleMs failed");
+        return 5_000;
+      },
+    });
+    harness.emitEvent("Runtime.consoleAPICalled", { text: "first" });
+    const first = await throwingIdleStream.next();
+    assert.equal(first.done, false);
+    await assert.rejects(() => throwingIdleStream.next(), /dynamic idleMs failed/u);
+
+    const expiredMaxStream = session.events<{ text: string }>("Runtime.consoleAPICalled", {
+      idleMs: 5_000,
+      maxMs: 10,
+    });
+    harness.emitEvent("Runtime.consoleAPICalled", { text: "before-deadline" });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const drained = await expiredMaxStream.next();
+    assert.equal(drained.done, false);
+    const done = await expiredMaxStream.next();
+    assert.equal(done.done, true);
+  });
+
   test("keeps app-global sessionId -1 sessions open across SessionList updates and flushes send() before close", async () => {
     const harness = createFakeCdpTransport({
       onMessage({ message }, reply) {
