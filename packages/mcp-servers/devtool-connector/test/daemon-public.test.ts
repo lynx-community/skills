@@ -3,10 +3,17 @@
 // LICENSE file in the root directory of this source tree.
 
 import assert from "node:assert/strict";
+import http from "node:http";
 import { test } from "node:test";
 import { WebSocket } from "ws";
 import { DaemonLifecycle, DaemonManager } from "../src/daemon/manager.ts";
-import { DAEMON_PRODUCT, DAEMON_VERSION_PATH, DAEMON_WS_PATH } from "../src/daemon/protocol.ts";
+import {
+  DAEMON_COMMAND_PROTOCOL_VERSION,
+  DAEMON_LIFECYCLE_PROTOCOL_VERSION,
+  DAEMON_PRODUCT,
+  DAEMON_VERSION_PATH,
+  DAEMON_WS_PATH,
+} from "../src/daemon/protocol.ts";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { CONNECTOR_VERSION } from "../src/daemon/version.ts";
 
@@ -66,3 +73,51 @@ test("public lifecycle reuses its daemon but refuses both ensure and kill for an
   const versionResponse = await fetch(`http://127.0.0.1:${port}${DAEMON_VERSION_PATH}`);
   assert.equal(versionResponse.status, 200);
 });
+
+for (const outcome of ["recovered", "unresponsive", "another product", "invalid response"] as const) {
+  test(`version probe after a busy listener: ${outcome}`, { timeout: 5_000 }, async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const requests: string[] = [];
+    const server = http.createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      if (requests.length <= 2 || outcome === "unresponsive") {
+        // Model a live TCP listener that cannot finish its HTTP response.
+        res.write("{");
+        t.mock.timers.tick([1000, 3000, 5000][requests.length - 1]!);
+        return;
+      }
+      if (outcome === "invalid response") {
+        res.end("not JSON");
+        return;
+      }
+      res.end(JSON.stringify({
+        product: outcome === "another product" ? "other-connector" : DAEMON_PRODUCT,
+        version: CONNECTOR_VERSION,
+        instanceId: "busy-daemon",
+        startedAt: 1,
+        lifecycleProtocol: DAEMON_LIFECYCLE_PROTOCOL_VERSION,
+        commandProtocol: DAEMON_COMMAND_PROTOCOL_VERSION,
+      }));
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const result = new DaemonLifecycle().ensureRunning(address.port);
+    if (outcome === "recovered") {
+      assert.equal(await result, `ws://127.0.0.1:${address.port}${DAEMON_WS_PATH}`);
+    } else {
+      const expected = outcome === "another product"
+        ? /Refusing to replace/
+        : outcome === "invalid response"
+        ? /unknown process/
+        : /version probe timed out/;
+      await assert.rejects(result, expected);
+    }
+    assert.deepEqual(requests, Array(3).fill(`GET ${DAEMON_VERSION_PATH}`));
+    assert.ok(server.listening);
+  });
+}
