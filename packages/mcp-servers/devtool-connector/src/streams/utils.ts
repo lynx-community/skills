@@ -43,7 +43,7 @@ export class SessionGuardTransformStream<Input extends Response | CustomizedResp
   constructor(sessionId: number) {
     super({
       transform(chunk, controller) {
-        if (isListSessionResponse(chunk)) {
+        if (sessionId >= 0 && isListSessionResponse(chunk)) {
           const sessions = chunk.data.data as Session[];
           if (!Array.isArray(sessions)) {
             controller.enqueue(chunk);
