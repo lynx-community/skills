@@ -48,7 +48,7 @@ Projects frequently gate image plugins on a CI flag, e.g. `pluginCompressImage({
 
 Measured on a real project: the **first build after a cold rspack/build cache** produced `.lynx.bundle` = 5611.3 kB, while **every subsequent warm build** produced 5479.8 kB (≈ the published baseline) — a stable **~2.4% cold-cache premium**. The byte difference is real and reproducible, not noise.
 
-**Why it ruins before/after work:** the natural script is `build baseline → patch → build optimized → measure`. The baseline build runs cold, the optimized build runs warm — so the optimized chunk looks ~2.4% smaller **purely from cache warmup**, and you credit the lever for a win it didn't produce. (This silently inflated an earlier `extractStr` fleet measurement.)
+**Why it ruins before/after work:** the natural script is `build baseline → patch → build optimized → measure`. The baseline build runs cold, the optimized build runs warm — so the optimized chunk looks ~2.4% smaller **purely from cache warmup**, and you credit the lever for a win it didn't produce.
 
 **Discipline:** before measuring a lever, **warm the cache** — build once and discard, *then* measure baseline (warm) and optimized (warm). Or build each variant twice and take the second. A `.lynx.bundle` delta under ~3% is inside the cold-cache band and must be re-measured warm before you believe it. (The published baseline in a dashboard is a *warm* number; a single fresh clone+build won't reproduce it on the first try.)
 
