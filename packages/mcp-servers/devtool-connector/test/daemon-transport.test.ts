@@ -151,7 +151,7 @@ test("DaemonTransport closes daemon connection when subscribe fails", async (t) 
   );
 
   const transport = new DaemonTransport(address.port);
-  await assert.rejects(() => transport.connect({ deviceId: "device", port: 8901 }));
+  await assert.rejects(() => transport.connect({ transportId: "android", deviceId: "device", port: 8901 }));
 
   const timeout = Symbol("timeout");
   const result = await raceWithTimeout(closed, 500, timeout);
@@ -204,6 +204,7 @@ test("DaemonTransport aborts a stalled subscribe with the caller reason", async 
   const controller = new AbortController();
   const reason = new Error("caller canceled subscribe");
   const connecting = new DaemonTransport(21783).connect({
+    transportId: "android",
     deviceId: "device",
     port: 8901,
     signal: controller.signal,
@@ -227,7 +228,7 @@ test("DaemonTransport aborts a stalled subscribe with the caller reason", async 
     throw new Error("Timed out waiting for stalled subscribe to abort");
   }
   assert(error instanceof Error);
-  assert.equal(error.message, "Failed to subscribe to device:8901");
+  assert.equal(error.message, "Failed to subscribe to android:device:8901");
   assert.equal(error.cause, reason);
 
   const readCancelTimeout = Symbol("read cancel timeout");
@@ -285,6 +286,7 @@ test("DaemonTransport preserves the internal subscribe timeout cause", async (t)
   });
 
   const connecting = new DaemonTransport(address.port).connect({
+    transportId: "android",
     deviceId: "device",
     port: 8901,
   });
@@ -298,7 +300,7 @@ test("DaemonTransport preserves the internal subscribe timeout cause", async (t)
 
   await assert.rejects(connecting, (error: unknown) => {
     assert(error instanceof Error);
-    assert.equal(error.message, "Failed to subscribe to device:8901");
+    assert.equal(error.message, "Failed to subscribe to android:device:8901");
     assert.equal(error.cause, internalTimeout);
     return true;
   });
@@ -367,6 +369,7 @@ test("DaemonTransport does not attach the subscribe timeout to an established co
     }) as never;
 
   await using connection = await new DaemonTransport(21783).connect({
+    transportId: "android",
     deviceId: "device",
     port: 8901,
   });
@@ -617,6 +620,7 @@ test("DaemonTransport writable waits for the websocket write to finish", async (
 
   const transport = new DaemonTransport(21783);
   await using conn = await transport.connect({
+    transportId: "android",
     deviceId: "device",
     port: 8901,
     signal: AbortSignal.timeout(1_000),
@@ -704,6 +708,7 @@ test("DaemonTransport connect keeps the WebSocket open for asynchronous CDP even
 
   const transport = new DaemonTransport(address.port);
   await using conn = await transport.connect<unknown, Record<string, unknown>>({
+    transportId: "android",
     deviceId: "device",
     port: 8901,
     signal: AbortSignal.timeout(1_000),

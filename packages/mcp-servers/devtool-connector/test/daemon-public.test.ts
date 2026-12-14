@@ -59,7 +59,7 @@ test("public lifecycle reuses its daemon but refuses both ensure and kill for an
     product: "other-connector",
     version: CONNECTOR_VERSION,
     lifecycleProtocol: 1,
-    commandProtocol: 1,
+    commandProtocol: 2,
   });
   await assert.rejects(other.ensureRunning(port), /Refusing to replace/);
   await assert.rejects(other.kill(port), /Refusing to stop another daemon product/);
