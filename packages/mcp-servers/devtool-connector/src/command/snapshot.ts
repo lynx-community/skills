@@ -385,16 +385,19 @@ export function buildRefs(root: DomNode, viewport?: Box): SnapshotRef[] {
     return (leftIn <= rightIn && rightOut <= leftOut) || (rightIn <= leftIn && leftOut <= rightOut);
   };
 
-  const visibleRefs = refs.filter(ref => ref.flags.visible);
+  // Sort a separate list by clipped top edge so scanning can stop at the
+  // first vertical gap without changing ref numbering or hit-test order.
+  const visibleRefs = refs.filter(ref => ref.flags.visible).sort((a, b) => getVisibleBox(a).y - getVisibleBox(b).y);
   for (let index = 0; index < visibleRefs.length; index += 1) {
     const left = visibleRefs[index]!;
     const leftBox = getVisibleBox(left);
     for (let otherIndex = index + 1; otherIndex < visibleRefs.length; otherIndex += 1) {
       const right = visibleRefs[otherIndex]!;
-      if (left[SNAPSHOT_REF_NEEDS_HIT_TEST] && right[SNAPSHOT_REF_NEEDS_HIT_TEST]) continue;
-      if (isAncestorOrDescendant(left, right)) continue;
       const rightBox = getVisibleBox(right);
+      if (rightBox.y >= leftBox.y + leftBox.height) break;
+      if (left[SNAPSHOT_REF_NEEDS_HIT_TEST] && right[SNAPSHOT_REF_NEEDS_HIT_TEST]) continue;
       if (intersectBoxes(leftBox, rightBox) === null) continue;
+      if (isAncestorOrDescendant(left, right)) continue;
       left[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
       right[SNAPSHOT_REF_NEEDS_HIT_TEST] = true;
     }
