@@ -24,7 +24,17 @@ export function wrapExpression(expression: string): string {
   return (
     '(function(){'
     + 'var __a=globalThis.multiApps&&globalThis.multiApps[globalThis.currentDebugAppId||globalThis.currentAppId];'
-    + 'var lynx=__a&&__a.lynx,nativeLynx=lynx&&lynx.getNativeLynx(),fetch=lynx&&lynx.fetch,NativeModules=lynx&&lynx.getApp().NativeModules;'
+    + 'var lynx=__a&&__a.lynx,'
+    + 'nativeLynx=lynx&&lynx.getNativeLynx(),'
+    + 'NativeModules=lynx&&lynx.getApp().NativeModules,'
+    + 'fetch=lynx&&lynx.fetch||globalThis.fetch,'
+    + 'setTimeout=lynx&&lynx.setTimeout||globalThis.setTimeout,'
+    + 'setInterval=lynx&&lynx.setInterval||globalThis.setInterval,'
+    + 'clearTimeout=lynx&&lynx.clearTimeout||globalThis.clearTimeout,'
+    + 'clearInterval=lynx&&lynx.clearInterval||globalThis.clearInterval,'
+    + 'requestAnimationFrame=lynx&&lynx.requestAnimationFrame||globalThis.requestAnimationFrame,'
+    + 'cancelAnimationFrame=lynx&&lynx.cancelAnimationFrame||globalThis.cancelAnimationFrame,'
+    + 'queueMicrotask=lynx&&lynx.queueMicrotask||globalThis.queueMicrotask;'
     + 'return('
     + expression
     + '\n);})()'

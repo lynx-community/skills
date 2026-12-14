@@ -355,6 +355,13 @@ describe('evaluate', () => {
       const createLynx = (id: string) => ({
         id,
         fetch: { id: `fetch-${id}` },
+        setTimeout: () => `setTimeout-${id}`,
+        setInterval: () => `setInterval-${id}`,
+        clearTimeout: () => `clearTimeout-${id}`,
+        clearInterval: () => `clearInterval-${id}`,
+        requestAnimationFrame: () => `requestAnimationFrame-${id}`,
+        cancelAnimationFrame: () => `cancelAnimationFrame-${id}`,
+        queueMicrotask: () => `queueMicrotask-${id}`,
         NativeModules: { id: `modules-${id}` },
         getNativeLynx() {
           return { id: `native-${this.id}` };
@@ -368,11 +375,16 @@ describe('evaluate', () => {
 
       const result = runInNewContext(
         wrapExpression(
-          '`${lynx.id}:${nativeLynx.id}:${fetch === lynx.fetch}:${NativeModules === lynx.getApp().NativeModules}`',
+          '`${lynx.id}:${nativeLynx.id}:${fetch === lynx.fetch}:${NativeModules === lynx.getApp().NativeModules}:'
+            + '${setTimeout === lynx.setTimeout}:${setInterval === lynx.setInterval}:'
+            + '${clearTimeout === lynx.clearTimeout}:${clearInterval === lynx.clearInterval}:'
+            + '${requestAnimationFrame === lynx.requestAnimationFrame}:${cancelAnimationFrame === lynx.cancelAnimationFrame}:'
+            + '${queueMicrotask === lynx.queueMicrotask}`',
         ),
         {
           currentDebugAppId,
           currentAppId: 'current',
+          setTimeout: () => 'global-setTimeout',
           multiApps: {
             debug: { lynx: debugLynx },
             current: { lynx: currentLynx },
@@ -382,7 +394,7 @@ describe('evaluate', () => {
 
       assert.equal(
         result,
-        `${expectedAppId}:native-${expectedAppId}:true:true`,
+        `${expectedAppId}:native-${expectedAppId}:true:true:true:true:true:true:true:true:true`,
       );
     });
   }
@@ -404,14 +416,51 @@ describe('evaluate', () => {
       assert.equal(
         runInNewContext(
           wrapExpression(
-            '`${typeof lynx}:${typeof nativeLynx}:${typeof fetch}:${typeof NativeModules}:${2 + 2}`',
+            '`${typeof lynx}:${typeof nativeLynx}:${typeof fetch}:${typeof NativeModules}:'
+              + '${typeof setTimeout}:${typeof setInterval}:${typeof clearTimeout}:${typeof clearInterval}:'
+              + '${typeof requestAnimationFrame}:${typeof cancelAnimationFrame}:${typeof queueMicrotask}:${2 + 2}`',
           ),
           runtimeGlobal,
         ),
-        'undefined:undefined:undefined:undefined:4',
+        'undefined:undefined:undefined:undefined:undefined:undefined:undefined:undefined:undefined:undefined:undefined:4',
       );
     });
   }
+
+  test('falls back to globalThis bindings when lynx omits a method or is unavailable', () => {
+    const globalSetTimeout = () => 'global-setTimeout';
+    const globalQueueMicrotask = () => 'global-queueMicrotask';
+    const lynxSetTimeout = () => 'lynx-setTimeout';
+
+    assert.equal(
+      runInNewContext(
+        wrapExpression('`${setTimeout()}:${queueMicrotask()}`'),
+        {
+          currentAppId: 'app',
+          setTimeout: globalSetTimeout,
+          queueMicrotask: globalQueueMicrotask,
+          multiApps: {
+            app: {
+              lynx: {
+                setTimeout: lynxSetTimeout,
+                getNativeLynx() {},
+                getApp: () => ({}),
+              },
+            },
+          },
+        },
+      ),
+      'lynx-setTimeout:global-queueMicrotask',
+    );
+
+    assert.equal(
+      runInNewContext(
+        wrapExpression('setTimeout()'),
+        { setTimeout: globalSetTimeout },
+      ),
+      'global-setTimeout',
+    );
+  });
 
   test('naturally throws when the selected lynx object has no getApp', () => {
     assert.throws(
