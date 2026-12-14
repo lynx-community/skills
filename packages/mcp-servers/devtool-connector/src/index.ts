@@ -42,7 +42,6 @@ import {
   type AppResponseMessage,
   type CDPRequestMessage,
   createCorrelatedFilter,
-  GLOBAL_SWITCH_KEYS,
   type GlobalKeys,
   type InitializeRequest,
   isGetGlobalSwitchResponse,
@@ -116,6 +115,10 @@ export interface CDPSessionStreamOptions {
   signal?: AbortSignal | undefined;
 }
 
+export interface ManagedEventStream<T> extends AsyncIterableIterator<T> {
+  close(): void;
+}
+
 export interface CDPWaitForEventOptions<Params = unknown> {
   filter?: ((params: Params, event: CDPEventMessage<Params>) => boolean) | undefined;
   signal?: AbortSignal | undefined;
@@ -141,8 +144,8 @@ export interface CDPSession extends AsyncDisposable {
   events<Params = unknown>(
     method: string,
     options?: CDPSessionStreamOptions,
-  ): AsyncIterableIterator<CDPEventMessage<Params>>;
-  events(options?: CDPSessionStreamOptions): AsyncIterableIterator<CDPSessionMessage>;
+  ): ManagedEventStream<CDPEventMessage<Params>>;
+  events(options?: CDPSessionStreamOptions): ManagedEventStream<CDPSessionMessage>;
   on<Params = unknown>(
     method: string,
     listener: (params: Params, event: CDPEventMessage<Params>) => void,
@@ -157,12 +160,6 @@ export interface CDPSession extends AsyncDisposable {
 
 export interface ClientSessionOptions {
   signal?: AbortSignal | undefined;
-}
-
-export interface GlobalSwitchEntry {
-  key: GlobalKeys;
-  value?: boolean;
-  error?: string;
 }
 
 export interface CustomizedEventEnvelope<TMessage = unknown> {
@@ -207,11 +204,11 @@ export interface ClientSession extends AsyncDisposable {
     type: string,
     options?: ClientWaitForCustomizedOptions<T>,
   ): Promise<T>;
-  messages(options?: CDPSessionStreamOptions): AsyncIterableIterator<Response>;
+  messages(options?: CDPSessionStreamOptions): ManagedEventStream<Response>;
   customized<T = unknown>(
     type: string,
     options?: ClientCustomizedStreamOptions,
-  ): AsyncIterableIterator<CustomizedEventEnvelope<T>>;
+  ): ManagedEventStream<CustomizedEventEnvelope<T>>;
   onMessage(
     listener: (message: Response) => void,
     options?: { signal?: AbortSignal | undefined },
@@ -374,7 +371,7 @@ function createManagedEventStream<T>(options: {
   closed: Promise<void>;
   subscribe: (push: (item: T) => void) => () => void;
   streamOptions?: CDPSessionStreamOptions | undefined;
-}): AsyncIterableIterator<T> {
+}): ManagedEventStream<T> {
   const { closed, subscribe, streamOptions } = options;
   const signal = streamOptions?.signal;
   const idleMs = streamOptions?.idleMs;
@@ -481,10 +478,11 @@ function createManagedEventStream<T>(options: {
     void closed.then(finishDone, finishError);
   }
 
-  const iterator: AsyncIterableIterator<T> = {
+  const iterator: ManagedEventStream<T> = {
     [Symbol.asyncIterator]() {
       return iterator;
     },
+    close: finishDone,
     next(): Promise<IteratorResult<T>> {
       if (queue.length > 0) {
         return Promise.resolve({ value: queue.shift()!, done: false });
@@ -1149,12 +1147,12 @@ export class Connector {
     function events<Params = unknown>(
       method: string,
       streamOptions?: CDPSessionStreamOptions,
-    ): AsyncIterableIterator<CDPEventMessage<Params>>;
-    function events(streamOptions?: CDPSessionStreamOptions): AsyncIterableIterator<CDPSessionMessage>;
+    ): ManagedEventStream<CDPEventMessage<Params>>;
+    function events(streamOptions?: CDPSessionStreamOptions): ManagedEventStream<CDPSessionMessage>;
     function events<Params = unknown>(
       methodOrOptions?: string | CDPSessionStreamOptions,
       maybeOptions?: CDPSessionStreamOptions,
-    ): AsyncIterableIterator<CDPEventMessage<Params>> | AsyncIterableIterator<CDPSessionMessage> {
+    ): ManagedEventStream<CDPEventMessage<Params>> | ManagedEventStream<CDPSessionMessage> {
       if (typeof methodOrOptions === "string") {
         return createManagedEventStream<CDPEventMessage<Params>>({
           closed,
@@ -1635,7 +1633,7 @@ export class Connector {
       });
     };
 
-    const messages = (streamOptions?: CDPSessionStreamOptions): AsyncIterableIterator<Response> => {
+    const messages = (streamOptions?: CDPSessionStreamOptions): ManagedEventStream<Response> => {
       return createManagedEventStream<Response>({
         closed,
         streamOptions,
@@ -1646,7 +1644,7 @@ export class Connector {
     const customized = <T = unknown>(
       type: string,
       streamOptions?: ClientCustomizedStreamOptions,
-    ): AsyncIterableIterator<CustomizedEventEnvelope<T>> => {
+    ): ManagedEventStream<CustomizedEventEnvelope<T>> => {
       return createManagedEventStream<CustomizedEventEnvelope<T>>({
         closed,
         streamOptions,
@@ -2010,71 +2008,6 @@ export class Connector {
     } finally {
       await session?.close().catch(() => {});
     }
-  }
-}
-
-function parseGlobalSwitchMessage(message: unknown): boolean {
-  if (typeof message === "object" && message !== null) {
-    const value = (message as { global_value?: unknown }).global_value;
-    return value === "true" || value === true;
-  }
-  return message === "true" || message === true;
-}
-
-export async function listGlobalSwitches(
-  connector: {
-    getGlobalSwitch(clientId: string, key: GlobalKeys): Promise<boolean>;
-    openClientSession?: ((clientId: string, options?: ClientSessionOptions) => Promise<ClientSession>) | undefined;
-  },
-  clientId: string,
-  options: { signal?: AbortSignal | undefined; timeoutMs?: number | undefined; failFast?: boolean | undefined } = {},
-): Promise<GlobalSwitchEntry[]> {
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const switches: GlobalSwitchEntry[] = [];
-  let session: ClientSession | undefined;
-
-  try {
-    for (const key of GLOBAL_SWITCH_KEYS) {
-      options.signal?.throwIfAborted();
-      try {
-        let value: boolean;
-        if (typeof connector.openClientSession === "function") {
-          const connectSignal = combineSignals(options.signal, timeoutMs);
-          session ??= await connector.openClientSession(clientId, { signal: connectSignal });
-          const activeSession = session;
-          const id = nextRequestId();
-          const responsePromise = activeSession.waitForMessage(
-            createCorrelatedFilter(isGetGlobalSwitchResponse, id),
-            {
-              description: "Customized GetGlobalSwitch",
-              signal: options.signal,
-              timeoutMs,
-            },
-          );
-          const { data: { data: { message } } } = await awaitSessionExchange(activeSession, responsePromise, () => {
-            activeSession.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
-          });
-          value = parseGlobalSwitchMessage(message);
-        } else {
-          value = await connector.getGlobalSwitch(clientId, key);
-        }
-        switches.push({ key, value });
-      } catch (error) {
-        if (session) {
-          await session.close().catch(() => {});
-          session = undefined;
-        }
-        options.signal?.throwIfAborted();
-        if (options.failFast) throw error;
-        switches.push({
-          key,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    return switches;
-  } finally {
-    await session?.close().catch(() => {});
   }
 }
 
