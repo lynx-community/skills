@@ -966,6 +966,34 @@ describe("ActionCore", () => {
     assert.ok(calls.some(call => call.method === "DOM.getNodeForLocation"));
   });
 
+  test("overlap scanning preserves DOM order and distinguishes touching edges from a one-pixel overlap", async () => {
+    const root: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 200, 200) },
+      children: [
+        { nodeId: 2, localName: "view", box_model: { content: quad(10, 100, 20, 20) } },
+        { nodeId: 3, localName: "view", box_model: { content: quad(10, 10, 20, 91) } },
+        { nodeId: 4, localName: "view", box_model: { content: quad(30, 10, 20, 80) } },
+        { nodeId: 5, localName: "view", box_model: { content: quad(10, 120, 20, 30) } },
+      ],
+    };
+    // Every hit test misses. Only the overlapping pair should become hidden.
+    const result = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "device:8901", sessionId: 3 },
+      { connector: fakeConnector({ roots: [root], hitNodeId: 999 }) },
+    );
+    assert.equal(result.ok, true);
+    const { refs } = result.data as CommandData<"snapshot">;
+    assert.deepEqual(refs.map(ref => [ref.ref, ref.nodeId, ref.flags.visible]), [
+      ["@e1", 2, false],
+      ["@e2", 3, false],
+      ["@e3", 4, true],
+      ["@e4", 5, true],
+    ]);
+  });
+
   test("skips live hit testing for non-overlapping siblings outside scrollers", async () => {
     const root: DomNode = {
       nodeId: 1,
