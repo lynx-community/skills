@@ -79,4 +79,25 @@ export { fetchDebugMetadata, getOriginalNodeSourceInfo, remapOriginalNodeSourceI
 export type { DebugMetadataLoader, OriginalNodeSourceInfo, RemapStatus } from "./source-info.ts";
 export { waitForClientStream } from "./wait-for-client.ts";
 
+export {
+  captureHeapSnapshotToFile,
+  collectConsoleMessages,
+  collectParsedScripts,
+  DEFAULT_CONSOLE_LEVELS,
+  filterConsoleMessage,
+  formatConsoleMessage,
+  formatConsoleTimestamp,
+  startConsoleCaptureSetup,
+} from "./cdp-workflows.ts";
+export type {
+  CaptureHeapSnapshotOptions,
+  CollectConsoleMessagesOptions,
+  CollectParsedScriptsOptions,
+  ConsoleArg,
+  ConsoleCallFrame,
+  ConsoleCaptureSetupOptions,
+  ConsoleMessage,
+  ConsoleStackTrace,
+  ParsedScriptInfo,
+} from "./cdp-workflows.ts";
 export * from "./reactlynx/session.ts";
