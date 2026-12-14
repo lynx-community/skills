@@ -5,8 +5,8 @@
 import {
   GLOBAL_SWITCH_KEYS,
   type GlobalKeys,
-  listGlobalSwitches,
 } from '@lynx-js/devtool-connector';
+import { listGlobalSwitches } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
