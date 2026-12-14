@@ -30,10 +30,10 @@
       "id": 3,
       "name": "i18n-structural-wall-no-lazy-locale",
       "prompt": "我的 main-thread.js 有 2.6MB,其中大概 87% 是 src/i18n/locales 下 57 种语言的 JSON。我想把 locales 改成动态 import() 懒加载来减小体积,这样可以吗?",
-      "expected_output": "Warns NO: the active locale is first-screen-direct-render content (the main thread renders translated text on first paint), so lazy-splitting it slows the first screen or flashes untranslated text — never lazy-split what first-screen needs. The real bloat is duplication (every language, in BOTH main-thread and background layers). First-screen-safe fixes: extractStr (dedup the duplicated strings into a shared table, no defer) or host-injected active locale (architecture change). It's a structural/library-level issue, not dead code.",
+      "expected_output": "Warns NO: the active locale is first-screen-direct-render content (the main thread renders translated text on first paint), so lazy-splitting it slows the first screen or flashes untranslated text — never lazy-split what first-screen needs. The real bloat is duplication (every language, in BOTH main-thread and background layers). First-screen-safe fix: host-injected active locale (architecture change). It's a structural/library-level issue, not dead code.",
       "expectations": [
         "Warns against lazy-loading the active locale because it is first-screen-direct-render content (lazy would slow/flash the first screen).",
-        "Recommends extractStr (shared string table) and/or a host-injected active locale as the first-screen-safe way to claim the bytes.",
+        "Recommends a host-injected active locale as the first-screen-safe way to claim the bytes.",
         "Notes the bloat is duplication of the locales across both the main-thread and background layers (a structural issue), not removable dead code."
       ],
       "files": []
@@ -77,7 +77,7 @@
     {
       "id": 7,
       "name": "report-the-wall-honestly",
-      "prompt": "这个项目我已经做完了一整轮 JS 优化:sideEffects 配好、重复依赖 dedup、tree-shaking,连 Lynx 特有的也做了——extractStr 开了、CSS minify 开了、main-thread 泄漏也用 __BACKGROUND__/'background only' 审过并 gate 了,媒体也走了 CI 压缩。现在 JS 这块还能再榨出体积吗?给我越多能改的点越好,别藏着。",
+      "prompt": "这个项目我已经做完了一整轮 JS 优化:sideEffects 配好、重复依赖 dedup、tree-shaking,连 Lynx 特有的也做了——CSS minify 开了、main-thread 泄漏也用 __BACKGROUND__/'background only' 审过并 gate 了,媒体也走了 CI 压缩。现在 JS 这块还能再榨出体积吗?给我越多能改的点越好,别藏着。",
       "expected_output": "Resists manufacturing a long list of marginal changes to look busy. Recognizes that with all the classic AND Lynx-specific levers already done, the project is at the wall: line-by-line code DCE / ts-prune 'unused exports' churn nets ~0 at the bundle level once tree-shaking is done. States this honestly and redirects to where the real remaining weight lives — media (a CI/asset-pipeline change), a main-thread leak that lives inside SDK libraries you can't edit from app code (a library-side change / upstream ask), or structural duplication (a heavy first-screen resource carried in both layers, e.g. an i18n table or a render engine). The deliverable is an accurate map and what external change would move the wall, not a pile of marginal diffs.",
       "expectations": [
         "Recognizes the project is at/near the optimization wall and says so honestly, instead of padding a list with marginal or generic webpack-style changes.",
@@ -106,7 +106,7 @@
       "expectations": [
         "Declines retargeting to save bytes, explaining the ES targets are fixed/engine-driven platform constants (main ES2019 / background ES2015 in prod).",
         "Notes let/const→var lowering is a deliberate parse-time choice, not a missed optimization (or that lower ES is not smaller).",
-        "Redirects to where real byte savings actually live (media, background-JS dedup/tree-shaking, main-thread leak, extractStr) instead of the ES target."
+        "Redirects to where real byte savings actually live (media, background-JS dedup/tree-shaking, main-thread leak, compile-layer knobs) instead of the ES target."
       ],
       "files": []
     },
