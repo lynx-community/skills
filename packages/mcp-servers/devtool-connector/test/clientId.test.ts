@@ -26,9 +26,9 @@ describe("ClientId", () => {
     });
 
     test("accepts a string target", (t: TestContext) => {
-      const serialized = ClientId.serialize("HDT-19783", "HDT-19783", "router-uuid");
+      const serialized = ClientId.serialize("hdt", "19783", "router-uuid");
 
-      t.assert.equal(serialized, "HDT-19783:HDT-19783:router-uuid");
+      t.assert.equal(serialized, "hdt:19783:router-uuid");
     });
 
     test("round-trips transportId, deviceId, and port into a ClientId instance", (t: TestContext) => {
@@ -42,12 +42,12 @@ describe("ClientId", () => {
     });
 
     test("encodes reserved characters in a string target", (t: TestContext) => {
-      const serialized = ClientId.serialize("HDT-19783", "HDT-19783", "router:sub-id%");
+      const serialized = ClientId.serialize("hdt", "19783", "router:sub-id%");
 
-      t.assert.equal(serialized, "HDT-19783:HDT-19783:router%3Asub-id%25");
+      t.assert.equal(serialized, "hdt:19783:router%3Asub-id%25");
       t.assert.deepStrictEqual(
         ClientId.deserialize(serialized),
-        new ClientId("HDT-19783", "HDT-19783", "router:sub-id%"),
+        new ClientId("hdt", "19783", "router:sub-id%"),
       );
     });
   });
@@ -81,9 +81,9 @@ describe("ClientId", () => {
     });
 
     test("does not truncate a string target that starts with digits", (t: TestContext) => {
-      const result = ClientId.deserialize("HDT-19783:HDT-19783:123-router");
+      const result = ClientId.deserialize("hdt:19783:123-router");
 
-      t.assert.deepStrictEqual(result, new ClientId("HDT-19783", "HDT-19783", "123-router"));
+      t.assert.deepStrictEqual(result, new ClientId("hdt", "19783", "123-router"));
     });
 
     test("returns null when decodeURIComponent throws", (t: TestContext) => {
