@@ -285,11 +285,7 @@ export async function takeContentScreenshot(
   const cleanupTimeoutMs = () =>
     Math.min(5_000, Math.max(50, deadline - Date.now()));
   const mapTimeoutError = (error: unknown): never => {
-    if (
-      error instanceof Error
-      && error.name === 'TimeoutError'
-      && Date.now() >= deadline
-    ) {
+    if (error instanceof Error && error.name === 'TimeoutError') {
       throw new Error(
         `Timed out waiting for takeContentScreenshot on selector ${
           JSON.stringify(selector)
