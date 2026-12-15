@@ -49,7 +49,6 @@ const destroyLifetimeEventName = "__DestroyLifetime";
 
 let count = 0;
 let countText;
-let countRawText;
 let button;
 let rendered = false;
 
@@ -64,15 +63,17 @@ Object.assign(globalThis, {
 function createText(className, value) {
   const text = __CreateText(pageId);
   __SetClasses(text, className);
-  const rawText = __CreateRawText(value);
-  __AppendElement(text, rawText);
-  return { text, rawText };
+  __AppendElement(text, __CreateRawText(value));
+  return text;
 }
 
 function increment() {
-  if (!countRawText) return;
   count += 1;
-  __SetAttribute(countRawText, "text", String(count));
+  __ReplaceElements(
+    countText,
+    [__CreateRawText(String(count))],
+    __GetChildren(countText),
+  );
   __FlushElementTree();
 }
 
@@ -83,16 +84,13 @@ function renderPage() {
   const counter = __CreateView(pageId);
   __SetClasses(counter, "counter");
 
-  ({ text: countText, rawText: countRawText } = createText(
-    "count",
-    String(count),
-  ));
+  countText = createText("count", String(count));
   __AppendElement(counter, countText);
 
   button = __CreateView(pageId);
   __SetClasses(button, "button");
   __SetAttribute(button, "aria-label", "Increment counter");
-  __AppendElement(button, createText("button-text", "Add one").text);
+  __AppendElement(button, createText("button-text", "Add one"));
   __AddEventListener(button, "tap", increment, tapOptions);
   __AppendElement(counter, button);
 
@@ -106,7 +104,6 @@ function cleanup() {
   engine.removeEventListener(renderPageEventName, renderPage);
   native.removeEventListener(destroyLifetimeEventName, cleanup);
   countText = undefined;
-  countRawText = undefined;
   button = undefined;
 }
 
