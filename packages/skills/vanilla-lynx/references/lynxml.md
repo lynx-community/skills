@@ -28,7 +28,7 @@ Use the engine version requested by the user or required by the target environme
 - Include at most one block of each kind. `<style>` accepts no attributes; each `<script>` accepts only its quoted `thread` attribute.
 - Keep JavaScript and CSS source text raw. Do not wrap it in CDATA or XML-escape it.
 - Write closing tags without internal whitespace (`</style>`, `</script>`, `</lynx>`) for Web preview compatibility, and do not place a literal `</script>` or `</style>` closing tag (including optional whitespace before `>`, such as `</script >`, which native LynxML treats as a closing tag) inside the matching source block, even inside a string or comment.
-- Do not put UI markup or other top-level elements inside the root. Element PAPI in the main-thread script creates the rendered tree.
+- Do not put UI markup in the SDK artifact. Write Element PAPI directly in the main-thread script. Only if the user explicitly requests UI tags, follow [UI tag authoring](lynxml-tags.md) to generate this same artifact format.
 - Do not add an XML declaration or a `<config>` block.
 - Keep `.lynxml` source lean because the engine parses it on-device at load time: do not inline large Base64 fonts or images into `<style>` or `<script>`.
 
