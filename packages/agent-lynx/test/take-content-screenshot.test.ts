@@ -386,3 +386,35 @@ test('takeContentScreenshot bounds half-open RPCs and finally cleanup to the dea
   );
   t.assert.ok(callCount >= 3);
 });
+
+test('takeContentScreenshot maps TimeoutError even when monotonic timer fires before wall-clock deadline', async (t) => {
+  const earlyTimeoutConnector = {
+    async openCDPSession() {
+      return {
+        closed: Promise.resolve(),
+        async call(method: string) {
+          if (method === 'Debugger.enable') {
+            return { debuggerId: '-1' };
+          }
+          throw new DOMException(
+            'The operation was aborted due to timeout',
+            'TimeoutError',
+          );
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
+    },
+  } as unknown as Connector;
+
+  await t.assert.rejects(
+    () =>
+      takeContentScreenshot(earlyTimeoutConnector, 'client', 7, 'view', {
+        format: 'png',
+        scale: 1,
+        timeoutMs: 5_000,
+        stateKey: '__test_early_timeout',
+      }),
+    /Timed out waiting for takeContentScreenshot on selector "view" after 5000ms\./,
+  );
+});
