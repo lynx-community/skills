@@ -1,5 +1,11 @@
 # @lynx-js/skill-debug-info-remapping
 
+## 0.0.9
+
+### Patch Changes
+
+- Updated dependency `@types/node` to `^26.6.12`.
+
 ## 0.0.8
 
 ### Patch Changes

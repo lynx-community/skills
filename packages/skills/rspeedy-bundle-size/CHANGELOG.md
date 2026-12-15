@@ -1,5 +1,11 @@
 # @lynx-js/skill-rspeedy-bundle-size
 
+## 0.1.1
+
+### Patch Changes
+
+- Remove `extractStr` recommendations and references from the `rspeedy-bundle-size` skill, its evals, internal overlay, and docs.
+
 ## 0.1.0
 
 ### Minor Changes

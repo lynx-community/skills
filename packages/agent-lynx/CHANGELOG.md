@@ -1,5 +1,26 @@
 # agent-lynx
 
+## 0.16.5
+
+### Patch Changes
+
+- Fix `takeContentScreenshot` timeout error mapping when `AbortSignal.timeout` fires slightly ahead of `Date.now()`.
+- Updated dependency `@microsoft/api-extractor` to `^7.61.0`.
+- Updated dependency `@types/node` to `^26.6.12`.
+- Reuse one `CDPSession` in background `evaluateExpression` and across `takeContentScreenshot` polling and cleanup.
+- Reuse a single openCDPSession across Recording.end and IO.read chunks in recorder end.
+- Reuse openCDPSession across DOM queries and unwrap cdpSession.call results in the programmatic touch example.
+- Enforce default 30s and deadline-scoped timeouts across evaluate, content screenshot, and MCP CDP sessions, share listGlobalSwitches, and remove legacy non-session fallbacks.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Reuse one `ClientSession` across debug-mode switch setup and start RPCs in `recorder start` and `trace start`.
+- Raise minimum Node.js engine requirement to `>=22.16.0`.
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+- Consolidate heap-snapshot, script-listing, and console session workflows across the connector, CLI, and MCP server.
+- Add `--with-debug-info` to `agent-lynx tasm decode` to fetch referenced `debugMetadataUrl` metadata and attach it as `debug-info` in `@lynx-js/debug-metadata` format.
+- Expose `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `requestAnimationFrame`, `cancelAnimationFrame`, and `queueMicrotask` from `lynx` (with `globalThis` fallback) in background `agent-lynx evaluate` expressions.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.0
+
 ## 0.16.4
 
 ### Patch Changes

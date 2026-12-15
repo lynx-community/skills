@@ -1,5 +1,43 @@
 # @lynx-js/devtool-connector
 
+## 0.21.0
+
+### Minor Changes
+
+- Format localhost `HDTTransport` client IDs as `hdt:<port>:<debugRouterId>` under a single stateless `hdt` transport instance (`19783..19792` by default) and deprecate `HDTTransport.createTransports()`.
+- Resolve transports strictly by transportId and reject mixing DaemonTransport with direct transports in Connector.
+- Unify the daemon Control subscribe RPC and connection pool keys on serialized clientId, narrow each WebSocket session to a single active subscription, and bump DAEMON_COMMAND_PROTOCOL_VERSION to 2.
+- Remove `listDevices()`, `listAvailableApps()`, `openApp()`, `Device`, and `App` across `Connector`, `DevtoolDaemon`, `DaemonTransport`, and `Transport`, and split `Transport` into a `TargetTransport` (`listAvailableTargets()`) | `ClientTransport` (`listClients()`) discriminated union with Android discovery scoped to listening unoccupied `/proc/net/tcp*` ports.
+- Keep `listClients()` read-only across all transports and enable default global switches (`enable_devtool` and `enable_quickjs_debug`) on the same session when opening a page via `openPage()`.
+
+### Patch Changes
+
+- Reuse one `CDPSession` across `ActionCore` ref actions, `buildSnapshotStructure`, and `wait` polling.
+- Updated dependency `dprint` to `^0.66.3`.
+- Updated dependency `image-size` to `^2.3.0`.
+- Updated dependency `@types/node` to `^26.6.12`.
+- Updated dependency `plist` to `^5.1.3`.
+- Updated dependency `ws` to `^8.23.2`.
+- Enforce default 30s and deadline-scoped timeouts across evaluate, content screenshot, and MCP CDP sessions, share listGlobalSwitches, and remove legacy non-session fallbacks.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Keep the daemon responsive during screenshot annotation by running JPEG decoding, drawing and encoding in a reusable worker thread.
+- Deprecate Connector.sendStream, Connector.sendCDPStream, and legacy pipeline TransformStream helpers in favor of Connector.openClientSession and Connector.openCDPSession.
+- Retry slow daemon version checks during connection setup and report an unresponsive listener separately from an unknown process.
+- Clip screenshot outlines and pixel bounds to the visible part of each target inside nested scroll containers while preserving snapshot layout coordinates.
+- Preserve colors in annotated screenshots of RGB JPEG frames using MozJPEG compiled to WebAssembly.
+- Reclaim pre-Register daemon device connections immediately once cleanup succeeds.
+- Make transport and session connect signals dial-only, guard app-global sessionId -1 sessions from SessionList teardown, and flush fire-and-forget session sends before close.
+- Speed up snapshot hit testing by skipping pairs of visible elements that cannot overlap vertically.
+- Wait briefly after root-order frames during ReactLynx component highlight lookups so trailing highlight envelopes are captured on the first attempt.
+- Raise minimum Node.js engine requirement to `>=22.16.0`.
+- Stop screencasting over the open `CDPSession` before closing `captureScreenshotFrame` instead of opening a second connection on normal completion.
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+- Add Connector.openClientSession for session-scoped Customized and raw client envelopes.
+- Reuse a single openCDPSession across snapshot capture and enrichment.
+- Consolidate heap-snapshot, script-listing, and console session workflows across the connector, CLI, and MCP server.
+- Keep ClientTransport sources and endpoint-scoped TargetTransport instances active when HDT responds during client discovery, avoid taking over the local DebugRouter lock on custom ADB endpoints, and explain skipped local direct probing when list-clients finds no clients.
+- Add Connector.openCDPSession with one-way send(), correlated call(), and event helpers on a single connection.
+
 ## 0.20.4
 
 ### Patch Changes

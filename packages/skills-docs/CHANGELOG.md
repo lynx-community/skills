@@ -1,5 +1,15 @@
 # @lynx-js/skills-docs
 
+## 0.6.4
+
+### Patch Changes
+
+- Update programmatic Connector examples to use Connector.openCDPSession.
+- Updated dependency `lucide-react` to `1.90.0`.
+- Updated dependency `@types/node` to `^26.6.12`.
+- Updated dependency `@rspress/core` to `2.2.0`.
+- Remove `extractStr` recommendations and references from the `rspeedy-bundle-size` skill, its evals, internal overlay, and docs.
+
 ## 0.6.3
 
 ### Patch Changes

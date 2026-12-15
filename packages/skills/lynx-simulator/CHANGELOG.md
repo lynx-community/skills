@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-simulator
 
+## 0.0.4
+
+### Patch Changes
+
+- Upgrade default public Lynx Simulator Lynxtron version to @lynx-js/lynxtron@0.0.33.
+
 ## 0.0.3
 
 ### Patch Changes
