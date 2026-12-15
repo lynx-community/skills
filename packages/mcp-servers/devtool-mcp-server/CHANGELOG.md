@@ -1,5 +1,24 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.0
+
+### Minor Changes
+
+- Default setupCoreServer() to an exclusive DaemonTransport instead of mixing direct transports with DaemonTransport.
+- Remove the `Device_listDevices` MCP tool and route discovery guidance through `Device_listClients` and `Device_listSessions`.
+
+### Patch Changes
+
+- Updated dependency `@types/node` to `^26.6.12`.
+- Raise minimum Node.js engine requirement to `>=22.16.0` and drop the `core-js` `Promise.withResolvers` polyfill.
+- Enforce default 30s and deadline-scoped timeouts across evaluate, content screenshot, and MCP CDP sessions, share listGlobalSwitches, and remove legacy non-session fallbacks.
+- Correlate `GetGlobalSwitch`/`SetGlobalSwitch` requests and reuse one `ClientSession` in client setup and `global-switch list` / `App_listGlobalSwitch`.
+- Migrate CDP stream-based MCP tools to Connector.openCDPSession.
+- Reuse one `CDPSession` across multi-call DOM, UITree, and Runtime MCP tools.
+- Consolidate heap-snapshot, script-listing, and console session workflows across the connector, CLI, and MCP server.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.0
+
 ## 0.18.4
 
 ### Patch Changes
