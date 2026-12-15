@@ -1,0 +1,32 @@
+<!doctype lynx>
+<lynx engine-version="4.2">
+<style>
+.counter { padding: 24px; }
+.button { padding: 12px; background-color: #e4efff; }
+</style>
+<page class="counter">
+  <!-- The current Lynx engine cannot load this tag syntax. Convert this source to tagged-counter.lynxml first. -->
+  <text id="count">0</text>
+  <view id="increment" class="button"><text>Add one</text></view>
+</page>
+<script thread="main">
+const page = __GetPageElement();
+const button = __QuerySelector(page, "#increment", {});
+const label = __QuerySelector(page, "#count", {});
+const rawText = label && __GetChildren(label)[0];
+
+if (button && rawText) {
+  let count = 0;
+  const options = {};
+  function increment() {
+    count += 1;
+    __SetAttribute(rawText, "text", String(count));
+    LynxRuntime.flushElementTree();
+  }
+  __AddEventListener(button, "tap", increment, options);
+  LynxRuntime.onDestroy(() => {
+    __RemoveEventListener(button, "tap", increment, options);
+  });
+}
+</script>
+</lynx>

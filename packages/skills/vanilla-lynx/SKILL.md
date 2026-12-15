@@ -14,6 +14,7 @@ Use this skill to author Vanilla Lynx directly with Element PAPI and Lynx Runtim
 - Choose Rspeedy when the user asks for Rspeedy, a project scaffold or build configuration, or an app bundle produced by a build.
 - Generic words such as app, page, card, or project do not select a format by themselves. If a complete authoring request lacks a distinguishing delivery or build requirement, or gives conflicting format signals, ask one concise clarification before generating the deliverable. Do not generate both complete formats unless the user requests both.
 - For a focused source-level question or snippet request, answer the requested scope without forcing an output-format decision.
+- For `.lynxml`, author the tree directly in Element PAPI by default. Only when the user explicitly requests UI tag syntax, use the [`<page>` authoring and conversion flow](references/lynxml-tags.md). Asking for XML, `.lynxml`, or a Lynx page alone does not select it.
 
 ## Core Rules
 

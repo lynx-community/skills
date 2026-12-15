@@ -10,6 +10,14 @@ import { fileURLToPath } from 'node:url';
 
 const packageDir = dirname(fileURLToPath(import.meta.url));
 const localRequire = createRequire(import.meta.url);
+const runtimePackage = '@lynx-js/lynx-runtime';
+const mtsEntry = `${runtimePackage}/iife/mts`;
+const mtsVersion = localRequire(`${runtimePackage}/package.json`).version;
+const inlineMainRuntime = [
+  `// BEGIN ${mtsEntry} v${mtsVersion} (Apache-2.0)`,
+  readFileSync(localRequire.resolve(mtsEntry), 'utf8'),
+  `// END ${mtsEntry}`,
+].join('\n');
 
 function readPackageFile(
   req: NodeModule['require'],
@@ -22,6 +30,16 @@ function readPackageFile(
 }
 
 function buildBundledLicenseHeader(): string {
+  const runtimeLicense = readPackageFile(
+    localRequire,
+    runtimePackage,
+    'LICENSE',
+  );
+  const xmlParserLicense = readPackageFile(
+    localRequire,
+    '@rgrove/parse-xml',
+    'LICENSE',
+  );
   const acornLicense = readPackageFile(localRequire, 'acorn', 'LICENSE');
   const eslintScopePkgPath = localRequire.resolve('eslint-scope/package.json');
   const eslintScopeRequire = createRequire(eslintScopePkgPath);
@@ -42,6 +60,12 @@ function buildBundledLicenseHeader(): string {
     '',
     '/*!',
     ' * Bundled third-party software notices:',
+    ' *',
+    ` * --- ${runtimePackage} (Apache-2.0) ---`,
+    ...runtimeLicense.split('\n').map((line) => (line ? ` * ${line}` : ' *')),
+    ' *',
+    ' * --- @rgrove/parse-xml (ISC) ---',
+    ...xmlParserLicense.split('\n').map((line) => (line ? ` * ${line}` : ' *')),
     ' *',
     ' * --- acorn (MIT) ---',
     ...acornLicense.split('\n').map((line) => (line ? ` * ${line}` : ' *')),
@@ -69,6 +93,9 @@ export default defineConfig({
       syntax: ['node 18'],
       dts: false,
       source: {
+        define: {
+          __INLINE_MAIN_RUNTIME__: JSON.stringify(inlineMainRuntime),
+        },
         entry: {
           'check-lynxml': './src/check-lynxml.ts',
         },
