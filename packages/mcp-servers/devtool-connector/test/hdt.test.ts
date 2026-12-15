@@ -62,9 +62,9 @@ test("HDTTransport waits for RoomJoined before sending driver messages", async (
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   await using conn = await transport.connect({
-    deviceId: `HDT-${address.port}`,
+    deviceId: String(address.port),
     port: 2,
     signal: AbortSignal.timeout(1_000),
   });
@@ -125,9 +125,9 @@ test("HDTTransport preserves an abnormal websocket close across disposal", async
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   const conn = await transport.connect({
-    deviceId: `HDT-${address.port}`,
+    deviceId: String(address.port),
     port: 2,
     signal: AbortSignal.timeout(1_000),
   });
@@ -193,9 +193,9 @@ test("Connector preserves the request timeout when an HDT socket closes without 
   });
 
   const connector = new Connector([
-    new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`),
+    new HDTTransport(address.port),
   ]);
-  const clientId = ClientId.serialize(`HDT-${address.port}`, `HDT-${address.port}`, "router-uuid");
+  const clientId = ClientId.serialize("hdt", String(address.port), "router-uuid");
 
   const controller = new AbortController();
   const timeout = new DOMException("The operation timed out", "TimeoutError");
@@ -258,11 +258,11 @@ test("HDTTransport exposes debugRouterId as the client target", async (t) => {
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   const clients = await transport.listClients();
 
   assert.equal(listClientsRequests, 1);
-  assert.equal(clients[0]?.id, `HDT-${address.port}:HDT-${address.port}:router-uuid`);
+  assert.equal(clients[0]?.id, `hdt:${address.port}:router-uuid`);
 });
 
 test("HDTTransport lists clients when the fresh ClientList is delayed", async (t) => {
@@ -302,12 +302,12 @@ test("HDTTransport lists clients when the fresh ClientList is delayed", async (t
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   const clients = await transport.listClients();
 
   assert.equal(connectionCount, 1);
   assert.equal(listClientsRequests, 1);
-  assert.deepEqual(clients.map(client => client.id), [`HDT-${address.port}:HDT-${address.port}:router-uuid`]);
+  assert.deepEqual(clients.map(client => client.id), [`hdt:${address.port}:router-uuid`]);
 });
 
 test("HDTTransport isolates the selected sender and follows ClientList updates", async (t) => {
@@ -364,12 +364,12 @@ test("HDTTransport isolates the selected sender and follows ClientList updates",
       }
     });
   });
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   for (const port of ["selected-router", 9]) {
     selectedSender = 9;
     otherSender = 10;
     await using connection = await transport.connect({
-      deviceId: `HDT-${address.port}`,
+      deviceId: String(address.port),
       port,
       signal: AbortSignal.timeout(6_000),
     });
@@ -508,9 +508,9 @@ test("HDTTransport resolves a stable target and closes failed target resolution"
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   await using conn = await transport.connect({
-    deviceId: `HDT-${address.port}`,
+    deviceId: String(address.port),
     port: "router-uuid",
     signal: AbortSignal.timeout(1_000),
   });
@@ -542,7 +542,7 @@ test("HDTTransport resolves a stable target and closes failed target resolution"
   assert.equal(listClientsRequests, 1);
 
   const failedConnection = transport.connect({
-    deviceId: `HDT-${address.port}`,
+    deviceId: String(address.port),
     port: "router-uuid",
     signal: AbortSignal.timeout(1_000),
   });
@@ -615,9 +615,9 @@ test("HDTTransport writable waits for the websocket write to finish", async (t) 
       },
     }) as never;
 
-  const transport = new HDTTransport("ws://127.0.0.1:19783/mdevices/page/android");
+  const transport = new HDTTransport(19783);
   await using conn = await transport.connect({
-    deviceId: "HDT-19783",
+    deviceId: "19783",
     port: 2,
     signal: AbortSignal.timeout(1_000),
   });
@@ -701,9 +701,9 @@ test("HDTTransport surfaces a rejected stable route as a readable error", async 
       },
     }) as never;
 
-  const transport = new HDTTransport("ws://127.0.0.1:19783/mdevices/page/android");
+  const transport = new HDTTransport(19783);
   await using conn = await transport.connect({
-    deviceId: "HDT-19783",
+    deviceId: "19783",
     port: "router-uuid",
     signal: AbortSignal.timeout(1_000),
   });
@@ -760,7 +760,7 @@ test("HDTTransport listClients rejects when the server never sends ClientList", 
       },
     }) as never;
 
-  const transport = new HDTTransport("ws://127.0.0.1:19783/mdevices/page/android");
+  const transport = new HDTTransport(19783);
 
   await assert.rejects(
     () => transport.listClients(),
@@ -812,12 +812,12 @@ test("HDTTransport rejects immediately when ClientList contains an invalid numer
       },
     }) as never;
 
-  const transport = new HDTTransport("ws://127.0.0.1:19783/mdevices/page/android");
+  const transport = new HDTTransport(19783);
   const startedAt = Date.now();
   await assert.rejects(
     () =>
       transport.connect({
-        deviceId: "HDT-19783",
+        deviceId: "19783",
         port: "router-uuid",
         signal: AbortSignal.timeout(5_000),
       }),
@@ -887,10 +887,10 @@ test("HDTTransport delivers large CDP event bursts without stalling before reade
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   t.after(() => transport.close());
   const connector = new Connector([transport]);
-  const clientId = ClientId.serialize(transport.id, transport.id, "router-uuid");
+  const clientId = ClientId.serialize(transport.id, String(address.port), "router-uuid");
 
   const stream = await connector.sendCDPStream(
     clientId,
@@ -956,7 +956,7 @@ test("HDTTransport recovers connect and write routing across a 3.1s USB reconnec
     });
   });
 
-  const transport = new HDTTransport(`ws://127.0.0.1:${address.port}/mdevices/page/android`);
+  const transport = new HDTTransport(address.port);
   t.after(() => transport.close());
 
   const reconnectTimer1 = setTimeout(() => {
@@ -969,7 +969,7 @@ test("HDTTransport recovers connect and write routing across a 3.1s USB reconnec
   t.after(() => clearTimeout(reconnectTimer1));
 
   await using conn = await transport.connect({
-    deviceId: `HDT-${address.port}`,
+    deviceId: String(address.port),
     port: "router-uuid",
     signal: AbortSignal.timeout(10_000),
   });
@@ -1007,6 +1007,75 @@ test("HDTTransport recovers connect and write routing across a 3.1s USB reconnec
     reader.releaseLock();
     writer.releaseLock();
   }
+});
+
+test("HDTTransport scans localhost port range 19783+ under one hdt transport and routes connect statelessly by port", async (t) => {
+  const { wsStreams } = await import("../src/transport/ws-stream.ts");
+  t.mock.method(wsStreams, "create", (url: string) => {
+    if (url === "ws://127.0.0.1:19783/mdevices/page/android") {
+      const closed = Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1:19783"));
+      void closed.catch(() => {});
+      return {
+        opened: closed,
+        closed,
+        close() {},
+      };
+    }
+    assert.equal(url, "ws://127.0.0.1:19784/mdevices/page/android");
+    let enqueue!: (chunk: string) => void;
+    let resolveClosed!: () => void;
+    const closed = new Promise<void>(resolve => {
+      resolveClosed = resolve;
+    });
+    const readable = new ReadableStream<string>({
+      start(controller) {
+        enqueue = chunk => controller.enqueue(chunk);
+        enqueue(JSON.stringify({ event: "Initialize", data: 123 }));
+      },
+    });
+    const writable = new WritableStream<string>({
+      write(raw) {
+        const message = JSON.parse(raw) as { event?: string; data?: { id?: number } };
+        if (message.event === "Register") {
+          enqueue(JSON.stringify({ event: "RoomJoined", data: { room: "", id: 123 } }));
+          enqueue(JSON.stringify({ event: "ClientList", data: [] }));
+        } else if (message.event === "ListClients") {
+          enqueue(JSON.stringify({
+            event: "ClientList",
+            data: [{ id: 8, info: { App: "IncrementedPortApp", debugRouterId: "router-19784" } }],
+          }));
+        } else if (message.event === "Customized") {
+          enqueue(JSON.stringify({
+            event: "Customized",
+            data: {
+              type: "SessionList",
+              id: message.data?.id,
+              sender: 8,
+              data: [{ session_id: 99, type: "lynx", url: "https://example.test/19784" }],
+            },
+          }));
+        }
+      },
+    });
+    return {
+      opened: Promise.resolve({ readable, writable }),
+      closed,
+      close() {
+        resolveClosed();
+      },
+    };
+  });
+
+  const transport = new HDTTransport({ port: 19783, count: 2 });
+  assert.equal(transport.id, "hdt");
+
+  const connector = new Connector([transport]);
+  const clients = await connector.listClients();
+  assert.deepEqual(clients.map(c => c.id), ["hdt:19784:router-19784"]);
+  assert.deepEqual(clients.transports, ["hdt"]);
+
+  const sessions = await connector.sendListSessionMessage("hdt:19784:router-19784");
+  assert.deepEqual(sessions, [{ session_id: 99, type: "lynx", url: "https://example.test/19784" }]);
 });
 
 function deferred<T>() {

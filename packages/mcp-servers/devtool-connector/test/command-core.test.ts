@@ -267,14 +267,14 @@ describe("ActionCore", () => {
   test("list-clients includes the responding discovery path when no clients are found", async () => {
     const connector = {
       async listClients() {
-        return withTransports([], ["daemon", "HDT-ws://127.0.0.1:3005/ws"]);
+        return withTransports([], ["daemon", "aiden"]);
       },
     } as unknown as Connector;
 
     const result = await new ActionCore().execute("list-clients", {}, { connector });
     assert.equal(result.ok, false);
     if (result.ok) assert.fail("expected empty discovery to fail");
-    assert.match(result.error.message, /Discovery path: daemon, HDT-ws:\/\/127\.0\.0\.1:3005\/ws/u);
+    assert.match(result.error.message, /Discovery path: daemon, aiden/u);
     assert.match(
       result.error.message,
       /Local USB\/ADB\/Desktop direct probing was skipped because HDT responded/u,

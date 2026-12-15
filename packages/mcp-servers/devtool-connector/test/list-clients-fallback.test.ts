@@ -30,7 +30,7 @@ class EmptyHDTTransport extends HDTTransport {
   listClientsCalls = 0;
 
   constructor() {
-    super("ws://127.0.0.1:19783/mdevices/page/android");
+    super(HDTTransport.DEFAULT_PORT);
   }
 
   override async listClients(): Promise<Client[]> {
@@ -56,7 +56,7 @@ class RejectingHDTTransport extends HDTTransport {
   #failure: Error;
 
   constructor(failure: Error) {
-    super("ws://127.0.0.1:19783/mdevices/page/android");
+    super(HDTTransport.DEFAULT_PORT);
     this.#failure = failure;
   }
 
@@ -251,7 +251,7 @@ describe("Connector listClients fallback", () => {
     const clients = await connector.listClients();
 
     t.assert.deepStrictEqual(clients, []);
-    t.assert.deepStrictEqual(clients.transports, ["HDT-19783"]);
+    t.assert.deepStrictEqual(clients.transports, ["hdt"]);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
     t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
   });
@@ -310,7 +310,7 @@ describe("Connector listClients fallback", () => {
       override async listClients(): Promise<Client[]> {
         await super.listClients();
         return [{
-          id: ClientId.serialize(this.id, this.id, "usb-router"),
+          id: ClientId.serialize(this.id, "19783", "usb-router"),
           info: {
             App: "LocalUsbApp",
             AppVersion: "1.0.0",
@@ -380,10 +380,10 @@ describe("Connector listClients fallback", () => {
 
     t.assert.equal(unscopedLocalTransport.listAvailableTargetsCalls, 0);
     t.assert.deepStrictEqual(clients.map(c => c.id), [
-      "HDT-19783:HDT-19783:usb-router",
+      "hdt:19783:usb-router",
       "simulator:localhost:51234",
       "android%3A10.0.0.3%3A5038:remote-android-1:8901",
     ]);
-    t.assert.deepStrictEqual(clients.transports, ["HDT-19783", "simulator", "android:10.0.0.3:5038"]);
+    t.assert.deepStrictEqual(clients.transports, ["hdt", "simulator", "android:10.0.0.3:5038"]);
   });
 });

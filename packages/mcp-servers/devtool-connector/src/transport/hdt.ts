@@ -8,7 +8,14 @@ import { createDebug } from "obug";
 import { ClientId } from "../client-id.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { readOnce, writeOnce } from "./stream-lifecycle.ts";
-import type { Client, ClientTransport, Connection, Transport, TransportConnectOptions } from "./transport.ts";
+import {
+  type Client,
+  type ClientTransport,
+  type Connection,
+  requireNumericPort,
+  type Transport,
+  type TransportConnectOptions,
+} from "./transport.ts";
 
 const debug = createDebug("devtool-mcp-server:connector:hdt");
 // debug-router-connector enforces usbConnectOpt.retryTime >= 3_000ms before
@@ -16,37 +23,41 @@ const debug = createDebug("devtool-mcp-server:connector:hdt");
 const ROUTE_CONNECT_RECOVERY_TIMEOUT_MS = 4_000;
 const ROUTE_WRITE_RECOVERY_TIMEOUT_MS = 4_000;
 
-function urlToDeviceId(url: string): string {
-  const parsedUrl = URL.parse(url);
-  if (
-    parsedUrl
-    && (parsedUrl.hostname === "localhost" || parsedUrl.hostname === "127.0.0.1")
-    && parsedUrl.pathname === "/mdevices/page/android"
-    && parsedUrl.port
-  ) {
-    return `HDT-${parsedUrl.port}`;
-  }
-  return `HDT-${url}`;
+export interface HDTTransportOptions {
+  port?: number | undefined;
+  count?: number | undefined;
 }
 
 export class HDTTransport implements ClientTransport {
-  readonly id: string;
-  #url: string;
+  readonly id: string = "hdt";
+  protected readonly endpointPath: string = "/mdevices/page/android";
+  readonly #startPort: number;
+  readonly #portCount: number;
 
   static DEFAULT_PORT = 19783;
+  static readonly DEFAULT_PORT_COUNT: number = 10;
 
-  static createTransports(port: number = HDTTransport.DEFAULT_PORT, backoff = 10): Transport[] {
-    return Array.from(
-      { length: backoff },
-      (_, i) => new HDTTransport(`ws://127.0.0.1:${port + i}/mdevices/page/android`),
-    );
+  /**
+   * @deprecated Construct `new HDTTransport()` directly instead.
+   */
+  static createTransports(
+    port: number = HDTTransport.DEFAULT_PORT,
+    backoff: number = HDTTransport.DEFAULT_PORT_COUNT,
+  ): Transport[] {
+    return [new HDTTransport({ port, count: backoff })];
   }
 
-  constructor(urlOrPort: string | number) {
-    this.#url = typeof urlOrPort === "number"
-      ? `ws://127.0.0.1:${urlOrPort}/mdevices/page/android`
-      : urlOrPort;
-    this.id = urlToDeviceId(this.#url);
+  constructor(portOrOptions?: number | HDTTransportOptions) {
+    if (typeof portOrOptions === "number") {
+      this.#startPort = requireNumericPort(portOrOptions);
+      this.#portCount = 1;
+    } else {
+      this.#startPort = requireNumericPort(portOrOptions?.port ?? HDTTransport.DEFAULT_PORT);
+      this.#portCount = portOrOptions?.count ?? HDTTransport.DEFAULT_PORT_COUNT;
+      if (!Number.isSafeInteger(this.#portCount) || this.#portCount < 0) {
+        throw new Error(`Invalid HDT port count: ${String(this.#portCount)}`);
+      }
+    }
   }
 
   close(): Promise<void> {
@@ -54,8 +65,29 @@ export class HDTTransport implements ClientTransport {
   }
 
   async listClients(): Promise<Client[]> {
+    if (this.#portCount === 0) return [];
+
+    const ports = Array.from({ length: this.#portCount }, (_, i) => this.#startPort + i);
+    const results = await Promise.allSettled(
+      ports.map(endpointPort => this.#listClientsOnPort(endpointPort)),
+    );
+    const fulfilled = results.filter(result => result.status === "fulfilled");
+    if (fulfilled.length > 0) {
+      return fulfilled.flatMap(result => result.value);
+    }
+
+    const reasons = results
+      .filter(result => result.status === "rejected")
+      .map(result => result.reason);
+    if (reasons.length === 1) {
+      throw reasons[0];
+    }
+    throw new AggregateError(reasons, `Failed to list clients from ${this.id} transport.`);
+  }
+
+  async #listClientsOnPort(endpointPort: number): Promise<Client[]> {
     const signal = AbortSignal.timeout(3_000);
-    await using conn = await this.#createWebSocketStream(signal);
+    await using conn = await this.#createWebSocketStream(this.#buildEndpointUrl(endpointPort), signal);
 
     let clients: Client[];
     try {
@@ -67,11 +99,12 @@ export class HDTTransport implements ClientTransport {
       throw error;
     }
 
-    debug("Received client list from HDT transport: %o", clients);
+    const deviceId = String(endpointPort);
+    debug("Received client list from %s (%s): %o", this.id, deviceId, clients);
     return clients
       .filter(client => this.filterClient(client))
       .map(({ info, id }) => ({
-        id: ClientId.serialize(this.id, this.id, info.debugRouterId || Number(id)),
+        id: ClientId.serialize(this.id, deviceId, info.debugRouterId || Number(id)),
         info,
       }));
   }
@@ -79,9 +112,10 @@ export class HDTTransport implements ClientTransport {
   async connect<TInput = unknown, TOutput = unknown>(
     options: TransportConnectOptions,
   ): Promise<Connection<TOutput, TInput>> {
-    const { port, signal } = options;
+    const { deviceId, port, signal } = options;
+    const endpointPort = requireNumericPort(Number(deviceId));
     const debugRouterId = typeof port === "string" ? port : undefined;
-    const conn = await this.#createWebSocketStream(signal);
+    const conn = await this.#createWebSocketStream(this.#buildEndpointUrl(endpointPort), signal);
     let targetPort: number;
     try {
       using _dialAbort = signal
@@ -328,15 +362,19 @@ export class HDTTransport implements ClientTransport {
     }
   }
 
-  async #createWebSocketStream(signal?: AbortSignal) {
+  #buildEndpointUrl(endpointPort: number): string {
+    return `ws://127.0.0.1:${endpointPort}${this.endpointPath}`;
+  }
+
+  async #createWebSocketStream(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
 
     const { wsStreams } = await import("./ws-stream.ts");
-    const wss = wsStreams.create(this.#url);
+    const wss = wsStreams.create(url);
     using _abortListener = signal ? addAbortListener(signal, () => wss.close()) : undefined;
 
     wss.closed.catch(() => {
-      debug(`WebSocket connection to HDT on ${this.#url} closed.`);
+      debug(`WebSocket connection to HDT on ${url} closed.`);
     });
 
     try {
@@ -363,7 +401,7 @@ export class HDTTransport implements ClientTransport {
         [Symbol.asyncDispose]: async () => {
           wss.close();
           await wss.closed.catch(() => {});
-          debug(`WebSocket connection to HDT on ${this.#url} closed.`);
+          debug(`WebSocket connection to HDT on ${url} closed.`);
         },
       };
     } catch (err) {

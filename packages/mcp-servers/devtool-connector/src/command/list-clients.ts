@@ -24,7 +24,7 @@ export async function listClientsAction(
   const clients = await connector.listClients();
   if (clients.length === 0) {
     const transports = clients.transports ?? [];
-    const hdtTransports = transports.filter(id => id.startsWith("HDT-"));
+    const hdtTransports = transports.filter(id => id === "hdt" || id === "aiden");
     const message = [
       noClientsSummary,
       ...(transports.length > 0 ? [`Discovery path: ${transports.join(", ")}`] : []),
