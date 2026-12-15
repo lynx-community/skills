@@ -96,53 +96,6 @@ moduleFactories.add = function(modules) {
     Object.assign(moduleFactories, modules);
 };
 moduleFactories.add({
-    "../../../node_modules/.pnpm/esrecurse@4.3.0/node_modules/esrecurse/esrecurse.js" (__unused_rspack_module, exports) {
-        (function() {
-            'use strict';
-            var estraverse = rspackRequire("../../../node_modules/.pnpm/estraverse@5.3.0/node_modules/estraverse/estraverse.js");
-            function isNode(node) {
-                if (null == node) return false;
-                return 'object' == typeof node && 'string' == typeof node.type;
-            }
-            function isProperty(nodeType, key) {
-                return (nodeType === estraverse.Syntax.ObjectExpression || nodeType === estraverse.Syntax.ObjectPattern) && 'properties' === key;
-            }
-            function Visitor(visitor, options) {
-                options = options || {};
-                this.__visitor = visitor || this;
-                this.__childVisitorKeys = options.childVisitorKeys ? Object.assign({}, estraverse.VisitorKeys, options.childVisitorKeys) : estraverse.VisitorKeys;
-                if ('iteration' === options.fallback) this.__fallback = Object.keys;
-                else if ('function' == typeof options.fallback) this.__fallback = options.fallback;
-            }
-            Visitor.prototype.visitChildren = function(node) {
-                var type, children, i, iz, j, jz, child;
-                if (null == node) return;
-                type = node.type || estraverse.Syntax.Property;
-                children = this.__childVisitorKeys[type];
-                if (!children) if (this.__fallback) children = this.__fallback(node);
-                else throw new Error('Unknown node type ' + type + '.');
-                for(i = 0, iz = children.length; i < iz; ++i){
-                    child = node[children[i]];
-                    if (child) {
-                        if (Array.isArray(child)) {
-                            for(j = 0, jz = child.length; j < jz; ++j)if (child[j]) {
-                                if (isNode(child[j]) || isProperty(type, children[i])) this.visit(child[j]);
-                            }
-                        } else if (isNode(child)) this.visit(child);
-                    }
-                }
-            };
-            Visitor.prototype.visit = function(node) {
-                var type;
-                if (null == node) return;
-                type = node.type || estraverse.Syntax.Property;
-                if (this.__visitor[type]) return void this.__visitor[type].call(this, node);
-                this.visitChildren(node);
-            };
-            rspackRequire("../../../node_modules/.pnpm/esrecurse@4.3.0/node_modules/esrecurse/package.json");
-            exports.l = Visitor;
-        })();
-    },
     "../../../node_modules/.pnpm/estraverse@5.3.0/node_modules/estraverse/estraverse.js" (__unused_rspack_module, exports) {
         (function clone(exports) {
             'use strict';
@@ -842,9 +795,6 @@ moduleFactories.add({
             };
             return exports;
         })(exports);
-    },
-    "../../../node_modules/.pnpm/esrecurse@4.3.0/node_modules/esrecurse/package.json" (module) {
-        module.exports = {};
     }
 });
 var astralIdentifierCodes = [
@@ -6681,18 +6631,63 @@ class ScopeManager {
     }
 }
 const scope_manager = ScopeManager;
-const esrecurse = rspackRequire("../../../node_modules/.pnpm/esrecurse@4.3.0/node_modules/esrecurse/esrecurse.js");
+const { Syntax: visitor_Syntax, VisitorKeys } = estraverse;
+function isNode(node) {
+    if (null == node) return false;
+    return "object" == typeof node && "string" == typeof node.type;
+}
+function isProperty(nodeType, key) {
+    return (nodeType === visitor_Syntax.ObjectExpression || nodeType === visitor_Syntax.ObjectPattern) && "properties" === key;
+}
+class Visitor {
+    constructor(visitor, options, keysSource){
+        this.__visitor = visitor || this;
+        if (keysSource) {
+            this.__childVisitorKeys = keysSource.__childVisitorKeys;
+            this.__fallback = keysSource.__fallback;
+            return;
+        }
+        const { childVisitorKeys, fallback } = options || {};
+        this.__childVisitorKeys = childVisitorKeys ? Object.assign({}, VisitorKeys, childVisitorKeys) : VisitorKeys;
+        if ("iteration" === fallback) this.__fallback = Object.keys;
+        else if ("function" == typeof fallback) this.__fallback = fallback;
+    }
+    visitChildren(node) {
+        if (null == node) return;
+        const type = node.type || visitor_Syntax.Property;
+        let children = this.__childVisitorKeys[type];
+        if (!children) if (this.__fallback) children = this.__fallback(node);
+        else throw new Error(`Unknown node type ${type}.`);
+        for(let i = 0, iz = children.length; i < iz; ++i){
+            const child = node[children[i]];
+            if (child) {
+                if (Array.isArray(child)) {
+                    for(let j = 0, jz = child.length; j < jz; ++j)if (child[j]) {
+                        if (isNode(child[j]) || isProperty(type, children[i])) this.visit(child[j]);
+                    }
+                } else if (isNode(child)) this.visit(child);
+            }
+        }
+    }
+    visit(node) {
+        if (null == node) return;
+        const type = node.type || visitor_Syntax.Property;
+        if (this.__visitor[type]) return void this.__visitor[type].call(this, node);
+        this.visitChildren(node);
+    }
+}
+const lib_visitor = Visitor;
 const { Syntax: pattern_visitor_Syntax } = estraverse;
 function getLast(xs) {
     return xs.at(-1) || null;
 }
-class PatternVisitor extends esrecurse.l {
+class PatternVisitor extends lib_visitor {
     static isPattern(node) {
         const nodeType = node.type;
         return nodeType === pattern_visitor_Syntax.Identifier || nodeType === pattern_visitor_Syntax.ObjectPattern || nodeType === pattern_visitor_Syntax.ArrayPattern || nodeType === pattern_visitor_Syntax.SpreadElement || nodeType === pattern_visitor_Syntax.RestElement || nodeType === pattern_visitor_Syntax.AssignmentPattern;
     }
-    constructor(options, rootPattern, callback){
-        super(null, options);
+    constructor(options, rootPattern, callback, keysSource){
+        super(null, options, keysSource);
         this.rootPattern = rootPattern;
         this.callback = callback;
         this.assignments = [];
@@ -6753,14 +6748,14 @@ class PatternVisitor extends esrecurse.l {
 }
 const pattern_visitor = PatternVisitor;
 const { Syntax: referencer_Syntax } = estraverse;
-function traverseIdentifierInPattern(options, rootPattern, referencer, callback) {
-    const visitor = new pattern_visitor(options, rootPattern, callback);
+function traverseIdentifierInPattern(options, rootPattern, referencer, callback, keysSource) {
+    const visitor = new pattern_visitor(options, rootPattern, callback, keysSource);
     visitor.visit(rootPattern);
     if (null != referencer) visitor.rightHandNodes.forEach(referencer.visit, referencer);
 }
-class Importer extends esrecurse.l {
+class Importer extends lib_visitor {
     constructor(declaration, referencer){
-        super(null, referencer.options);
+        super(null, referencer.options, referencer);
         this.declaration = declaration;
         this.referencer = referencer;
     }
@@ -6783,7 +6778,7 @@ class Importer extends esrecurse.l {
         else this.visitImport(local, node);
     }
 }
-class Referencer extends esrecurse.l {
+class Referencer extends lib_visitor {
     constructor(options, scopeManager){
         super(null, options);
         this.options = options;
@@ -6820,7 +6815,7 @@ class Referencer extends esrecurse.l {
                 processRightHandNodes: false
             };
         }
-        traverseIdentifierInPattern(this.options, node, visitPatternOptions.processRightHandNodes ? this : null, visitPatternCallback);
+        traverseIdentifierInPattern(this.options, node, visitPatternOptions.processRightHandNodes ? this : null, visitPatternCallback, this);
     }
     visitFunction(node) {
         let i, iz;
