@@ -55,16 +55,15 @@ import {
 
 const debug = createDebug("devtool-mcp-server:connector");
 const MAIN_THREAD_SUPPORTED_DOMAINS = ["Debugger", "Runtime", "HeapProfiler", "Profiler"] as const;
-const clientSetupSwitches = [
-  { key: "enable_devtool", value: true, required: true },
+const defaultOpenPageSwitches = [
+  { key: "enable_devtool", value: true },
   // `enable_quickjs_debug` is required for `Runtime.*` and `HeapProfiler.*` to work,
-  // so we enable it by default. It won't have effect if the devtool doesn't support quickjs debug.
-  // And it will not turn off `enable_v8` if it's already on, so it won't break v8 debug.
-  { key: "enable_quickjs_debug", value: true, required: true },
+  // so we enable it before opening a page. It won't have effect if the devtool doesn't
+  // support quickjs debug, and it will not turn off `enable_v8` if it's already on.
+  { key: "enable_quickjs_debug", value: true },
 ] as const satisfies readonly {
   key: GlobalKeys;
   value: boolean;
-  required: boolean;
 }[];
 
 interface OutputStream<O> extends AsyncDisposable, ReadableStream<O> {
@@ -596,11 +595,7 @@ export class Connector {
 
   async listClients(): Promise<ClientList> {
     if (this.#daemonTransport) {
-      const daemonTransport = this.#daemonTransport;
-      const clients = await daemonTransport.listClients();
-      await Promise.allSettled(
-        clients.flatMap(({ id }) => this.#setupClient(daemonTransport, id)),
-      );
+      const clients = await this.#daemonTransport.listClients();
       debug("Using clients from daemon transport: %o", clients);
       return withTransports(clients, clients.transports ?? ["daemon"]);
     }
@@ -609,13 +604,10 @@ export class Connector {
 
     // 1. Try HDT transport first in direct mode, which supports multiplexing.
     const hdtClientResults = await Promise.allSettled(
-      this.#hdtTransports.map(async (transport) => {
-        const clients = await transport.listClients();
-        await Promise.allSettled(
-          clients.flatMap(({ id }) => this.#setupClient(transport, id)),
-        );
-        return { clients, id: transport.id };
-      }),
+      this.#hdtTransports.map(async (transport) => ({
+        clients: await transport.listClients(),
+        id: transport.id,
+      })),
     );
     const fulfilledHDTClientResults = hdtClientResults
       .filter((r) => r.status === "fulfilled");
@@ -642,13 +634,10 @@ export class Connector {
 
     const [clientListResults, transportTargets] = await Promise.all([
       Promise.allSettled(
-        clientListTransports.map(async (transport) => {
-          const clients = await transport.listClients();
-          await Promise.allSettled(
-            clients.flatMap(({ id }) => this.#setupClient(transport, id)),
-          );
-          return { clients, id: transport.id };
-        }),
+        clientListTransports.map(async (transport) => ({
+          clients: await transport.listClients(),
+          id: transport.id,
+        })),
       ),
       Promise.allSettled(
         targetProbeTransports.map(async (transport) => ({
@@ -801,6 +790,9 @@ export class Connector {
       signal: effectiveSignal,
     });
     const response = await awaitSessionExchange(session, responsePromise, () => {
+      for (const { key, value } of defaultOpenPageSwitches) {
+        session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, nextRequestId());
+      }
       session.send({
         event: "Customized",
         data: {
@@ -1876,7 +1868,7 @@ export class Connector {
     const discoverySignal = AbortSignal.timeout(5_000);
     const results = await Promise.allSettled(targets.map(async ({ deviceId, port }) => {
       const numericPort = requireNumericPort(port);
-      const info = await this.#discoverAndSetupClient(transport, deviceId, numericPort, discoverySignal);
+      const info = await this.#discoverClient(transport, deviceId, numericPort, discoverySignal);
       return { id: ClientId.serialize(transport.id, deviceId, numericPort), info, port: numericPort };
     }));
 
@@ -1889,7 +1881,7 @@ export class Connector {
     return clients;
   }
 
-  async #discoverAndSetupClient(
+  async #discoverClient(
     transport: Transport,
     deviceId: string,
     port: number,
@@ -1951,86 +1943,7 @@ export class Connector {
       discoverySignal,
     );
 
-    for (const { key, value, required } of clientSetupSwitches) {
-      try {
-        const id = nextRequestId();
-        await exchange(
-          connection,
-          {
-            event: "Customized",
-            data: {
-              type: "SetGlobalSwitch",
-              id,
-              data: {
-                client_id: port,
-                session_id: -1,
-                message: { global_key: key, global_value: value },
-              },
-              sender: port,
-            },
-          },
-          createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-          AbortSignal.timeout(3_000),
-        );
-      } catch (err) {
-        debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
-        if (required) throw err;
-      }
-    }
-
     return register.data.info;
-  }
-
-  async #setupClient(transport: Transport, clientId: string): Promise<void> {
-    const { deviceId, port } = this.#resolveClientId(clientId);
-    let session: InternalClientSession | undefined;
-    const connectController = new AbortController();
-    const connectTimer = setTimeout(
-      () => connectController.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
-      3_000,
-    );
-    connectTimer.unref();
-    try {
-      session = await this.#openClientSession(
-        clientId,
-        { signal: connectController.signal },
-        transport,
-      ).finally(() => clearTimeout(connectTimer));
-      let sessionClosed = false;
-      void session.closed.then(
-        () => {
-          sessionClosed = true;
-        },
-        () => {
-          sessionClosed = true;
-        },
-      );
-      for (const { key, value } of clientSetupSwitches) {
-        if (sessionClosed) break;
-        const activeSession = session;
-        try {
-          const id = nextRequestId();
-          const signal = AbortSignal.timeout(3_000);
-          const responsePromise = activeSession.waitForMessage(
-            createCorrelatedFilter(isSetGlobalSwitchResponse, id),
-            {
-              description: "Customized SetGlobalSwitch",
-              signal,
-            },
-          );
-          await awaitSessionExchange(activeSession, responsePromise, () => {
-            activeSession.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
-          });
-        } catch (err) {
-          debug(`setupClient ${deviceId}:${port} ${key} failed %O`, err);
-          if (sessionClosed) break;
-        }
-      }
-    } catch (err) {
-      debug(`setupClient ${deviceId}:${port} session failed %O`, err);
-    } finally {
-      await session?.close().catch(() => {});
-    }
   }
 }
 
