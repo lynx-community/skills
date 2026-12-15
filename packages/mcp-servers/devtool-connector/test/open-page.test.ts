@@ -29,12 +29,19 @@ class OpenPageTransport implements TargetTransport {
     const writable = new WritableStream<TInput>({
       write: (request) => {
         this.requests.push(request);
-        output.enqueue(sessionList([]) as TOutput);
-        output.enqueue(sessionList([{
-          session_id: 42,
-          type: "lynx",
-          url: "lynx://example/new-page",
-        }]) as TOutput);
+        const type = (request as { data?: { type?: string } })?.data?.type;
+        if (type === "ListSession") {
+          output.enqueue(sessionList([]) as TOutput);
+          return;
+        }
+        if (type === "OpenCard") {
+          output.enqueue(sessionList([]) as TOutput);
+          output.enqueue(sessionList([{
+            session_id: 42,
+            type: "lynx",
+            url: "lynx://example/new-page",
+          }]) as TOutput);
+        }
       },
     });
 
@@ -154,7 +161,21 @@ test("openPage ignores an uncorrelated empty SessionList before the new page plu
       url: "lynx://example/new-page",
     }]),
   );
-  t.assert.equal(transport.requests.length, 1);
+  t.assert.deepEqual(
+    transport.requests.map((req) => {
+      const data =
+        (req as { data?: { type?: string; data?: { message?: { global_key?: string; global_value?: boolean } } } })
+          .data;
+      return data?.type === "SetGlobalSwitch"
+        ? { type: data.type, key: data.data?.message?.global_key, value: data.data?.message?.global_value }
+        : { type: data?.type };
+    }),
+    [
+      { type: "SetGlobalSwitch", key: "enable_devtool", value: true },
+      { type: "SetGlobalSwitch", key: "enable_quickjs_debug", value: true },
+      { type: "OpenCard" },
+    ],
+  );
 });
 
 test("sendListSessionMessage still reports a legitimate empty session snapshot", async (t) => {

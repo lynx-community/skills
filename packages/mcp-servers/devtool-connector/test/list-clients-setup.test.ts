@@ -4,7 +4,10 @@
 import { ReadableStream, WritableStream } from "node:stream/web";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
+import { listGlobalSwitches } from "../src/command/index.ts";
+import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { ClientId, Connector } from "../src/index.ts";
+import { DaemonTransport } from "../src/transport/daemon.ts";
 import type {
   ClientTransport,
   Connection,
@@ -15,24 +18,10 @@ import type {
 class SetupAwareTransport implements TargetTransport {
   readonly id = "setup-aware";
   readonly #deviceId = "device under:test";
-  readonly #failRegisterPorts: Set<number>;
-  readonly #failSetup: { key: string; port: number } | undefined;
-  readonly #onSetupRequest: ((key: string, port: number) => boolean | void) | undefined;
   readonly #ports = [8901, 8902];
-  readonly messagesByConnection = new Map<number, { kind: string; port: number }[]>();
   readonly setupRequests: { key: string; value: boolean; port: number }[] = [];
   connectCalls = 0;
   disposeCalls = 0;
-
-  constructor(options: {
-    failRegisterPorts?: number[];
-    failSetup?: { key: string; port: number };
-    onSetupRequest?: (key: string, port: number) => boolean | void;
-  } = {}) {
-    this.#failRegisterPorts = new Set(options.failRegisterPorts);
-    this.#failSetup = options.failSetup;
-    this.#onSetupRequest = options.onSetupRequest;
-  }
 
   async close(): Promise<void> {}
 
@@ -41,22 +30,19 @@ class SetupAwareTransport implements TargetTransport {
   }
 
   async connect(options: TransportConnectOptions): Promise<Connection<unknown, unknown>> {
+    options.signal?.throwIfAborted();
     if (options.deviceId !== this.#deviceId) {
       throw new Error(`Unexpected deviceId: ${options.deviceId}`);
     }
+    const numericPort = Number(options.port);
 
     let enqueueResponse: ((value: unknown) => void) | undefined;
     let closeReadable: (() => void) | undefined;
-    const connectionId = ++this.connectCalls;
+    this.connectCalls += 1;
     const dispose = () => {
       this.disposeCalls += 1;
-      options.signal?.removeEventListener("abort", abortHandler);
       closeReadable?.();
     };
-    const abortHandler = () => closeReadable?.();
-    options.signal?.addEventListener("abort", abortHandler, { once: true });
-    const messages: { kind: string; port: number }[] = [];
-    this.messagesByConnection.set(connectionId, messages);
 
     const readable = new ReadableStream<unknown>({
       start(controller) {
@@ -65,7 +51,7 @@ class SetupAwareTransport implements TargetTransport {
           try {
             controller.close();
           } catch {
-            // The Connector may already have cancelled after consuming the response.
+            // Already cancelled.
           }
         };
       },
@@ -73,36 +59,48 @@ class SetupAwareTransport implements TargetTransport {
 
     const writable = new WritableStream<unknown>({
       write: (chunk) => {
-        if (this.#isExpectedInitialize(chunk, options.port)) {
-          messages.push({ kind: "Initialize", port: options.port });
-          if (this.#failRegisterPorts.has(options.port)) {
-            closeReadable?.();
-          } else {
-            enqueueResponse?.(this.#createRegisterResponse(options.port));
-          }
+        if (this.#isExpectedInitialize(chunk, numericPort)) {
+          enqueueResponse?.(this.#createRegisterResponse(numericPort));
           return;
         }
 
         const setupRequest = this.#getSetGlobalSwitchRequest(chunk);
         if (setupRequest) {
-          messages.push({ kind: setupRequest.key, port: options.port });
-          this.setupRequests.push({ ...setupRequest, port: options.port });
-          if (this.#onSetupRequest?.(setupRequest.key, options.port) === false) {
-            return;
-          }
-          if (this.#failSetup?.port === options.port && this.#failSetup.key === setupRequest.key) {
-            closeReadable?.();
-            return;
-          }
+          this.setupRequests.push({ key: setupRequest.key, value: setupRequest.value, port: numericPort });
           enqueueResponse?.({
             event: "Customized",
             data: {
               type: "SetGlobalSwitch",
+              ...(setupRequest.id === undefined ? {} : { id: setupRequest.id }),
               data: {
-                client_id: options.port,
+                client_id: numericPort,
                 session_id: -1,
                 message: "ok",
               },
+            },
+          });
+          return;
+        }
+
+        const listSessionId = this.#getListSessionRequestId(chunk);
+        if (listSessionId !== null) {
+          enqueueResponse?.({
+            event: "Customized",
+            data: {
+              type: "SessionList",
+              ...(listSessionId === undefined ? {} : { id: listSessionId }),
+              data: [{ session_id: 1, type: "lynx", url: "https://example.test/page" }],
+            },
+          });
+          return;
+        }
+
+        if (this.#isOpenCard(chunk)) {
+          enqueueResponse?.({
+            event: "Customized",
+            data: {
+              type: "SessionList",
+              data: [{ session_id: 2, type: "lynx", url: "https://example.test/opened" }],
             },
           });
           return;
@@ -154,7 +152,7 @@ class SetupAwareTransport implements TargetTransport {
       && message.data === port;
   }
 
-  #getSetGlobalSwitchRequest(message: unknown): { key: string; value: boolean } | null {
+  #getSetGlobalSwitchRequest(message: unknown): { id?: number; key: string; value: boolean } | null {
     if (
       typeof message !== "object"
       || message === null
@@ -179,187 +177,164 @@ class SetupAwareTransport implements TargetTransport {
       return null;
     }
 
+    const rawId = (message.data as { id?: unknown }).id;
     return {
+      ...(typeof rawId === "number" ? { id: rawId } : {}),
       key: message.data.data.message.global_key,
       value: message.data.data.message.global_value,
     };
   }
+
+  #getListSessionRequestId(message: unknown): number | undefined | null {
+    if (
+      typeof message !== "object"
+      || message === null
+      || (message as { event?: unknown }).event !== "Customized"
+    ) {
+      return null;
+    }
+    const data = (message as { data?: { id?: unknown; type?: unknown } }).data;
+    if (data?.type !== "ListSession") return null;
+    return typeof data.id === "number" ? data.id : undefined;
+  }
+
+  #isOpenCard(message: unknown): boolean {
+    if (
+      typeof message !== "object"
+      || message === null
+      || (message as { event?: unknown }).event !== "Customized"
+    ) {
+      return false;
+    }
+    const data = (message as { data?: { type?: unknown } }).data;
+    return data?.type === "OpenCard";
+  }
 }
 
-describe("Connector listClients setup", () => {
-  test("sets up only required switches for every discovered client", async (t: TestContext) => {
+describe("Connector read-only discovery and openPage default switches", () => {
+  test("direct listClients and session queries stay read-only while openPage enables default switches on one connection", async (t: TestContext) => {
     const transport = new SetupAwareTransport();
     const connector = new Connector([transport]);
 
     const clients = await connector.listClients();
-
     t.assert.deepStrictEqual(
-      clients.map(({ id }) => id).sort(),
+      clients.map(client => client.id),
       [
         ClientId.serialize("setup-aware", "device under:test", 8901),
         ClientId.serialize("setup-aware", "device under:test", 8902),
       ],
     );
-    t.assert.deepStrictEqual(transport.setupRequests, [
-      { key: "enable_devtool", value: true, port: 8901 },
-      { key: "enable_devtool", value: true, port: 8902 },
-      { key: "enable_quickjs_debug", value: true, port: 8901 },
-      { key: "enable_quickjs_debug", value: true, port: 8902 },
-    ]);
-    t.assert.equal(transport.connectCalls, 10, "one scan should open one connection per probed port");
-    t.assert.equal(transport.disposeCalls, 10);
-    for (const port of [8901, 8902]) {
-      t.assert.deepStrictEqual(
-        [...transport.messagesByConnection.values()].filter(messages =>
-          messages.some(message => message.port === port)
-        ),
-        [[
-          { kind: "Initialize", port },
-          { kind: "enable_devtool", port },
-          { kind: "enable_quickjs_debug", port },
-        ]],
-        `port ${port} should use one connection generation for discovery and setup`,
-      );
-    }
+    t.assert.deepStrictEqual(transport.setupRequests, [], "listClients must not send SetGlobalSwitch");
 
-    await connector.listClients();
+    const client8901 = ClientId.serialize("setup-aware", "device under:test", 8901);
+    const sessions = await connector.sendListSessionMessage(client8901);
+    t.assert.equal(sessions.length, 1);
+    t.assert.deepStrictEqual(transport.setupRequests, [], "sendListSessionMessage must not send SetGlobalSwitch");
 
-    t.assert.equal(transport.setupRequests.length, 8);
-    t.assert.equal(transport.connectCalls, 20);
-    t.assert.equal(transport.disposeCalls, 20);
-  });
-
-  test("publishes a client only after both setup acknowledgments", async (t) => {
-    for (const key of ["enable_devtool", "enable_quickjs_debug"]) {
-      const transport = new SetupAwareTransport({
-        failRegisterPorts: [8902],
-        failSetup: { key, port: 8901 },
-      });
-
-      const clients = await new Connector([transport]).listClients();
-
-      t.assert.deepStrictEqual(clients, [], `${key} failure must not publish the client`);
-      t.assert.equal(transport.connectCalls, 10);
-      t.assert.equal(transport.disposeCalls, 10);
-    }
-  });
-
-  test("does not let the completed discovery deadline abort setup", async (t) => {
-    const discovery = new AbortController();
-    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
-    t.mock.method(
-      AbortSignal,
-      "timeout",
-      (delay: number) => delay === 5_000 ? discovery.signal : originalTimeout(delay),
-    );
-    const transport = new SetupAwareTransport({
-      failRegisterPorts: [8902],
-      onSetupRequest(key, port) {
-        if (key === "enable_devtool" && port === 8901) discovery.abort();
-      },
-    });
-
-    const clients = await new Connector([transport]).listClients();
-
-    t.assert.deepStrictEqual(clients.map(({ id }) => id), [
-      ClientId.serialize("setup-aware", "device under:test", 8901),
-    ]);
+    const connectsBeforeOpen = transport.connectCalls;
+    const opened = await connector.openPage(client8901, "https://example.test/opened");
+    t.assert.equal(opened.data.data[0]?.url, "https://example.test/opened");
+    t.assert.equal(transport.connectCalls - connectsBeforeOpen, 1, "openPage must reuse one ClientSession");
     t.assert.deepStrictEqual(transport.setupRequests, [
       { key: "enable_devtool", value: true, port: 8901 },
       { key: "enable_quickjs_debug", value: true, port: 8901 },
     ]);
   });
 
-  test("setup deadline interrupts a pending response without publishing the client", async (t) => {
-    const discovery = new AbortController();
-    const setup = new AbortController();
-    const setupRequested = Promise.withResolvers<void>();
-    const setupAborted = Promise.withResolvers<void>();
-    t.mock.method(
-      AbortSignal,
-      "timeout",
-      (delay: number) => delay === 5_000 ? discovery.signal : setup.signal,
-    );
-    const transport = new SetupAwareTransport({
-      failRegisterPorts: [8902],
-      onSetupRequest(key, port) {
-        if (key === "enable_devtool" && port === 8901) {
-          setupRequested.resolve();
-          setImmediate(() => {
-            setup.abort();
-            setupAborted.resolve();
-          });
-          return false;
-        }
-      },
-    });
-    const clientsPromise = new Connector([transport]).listClients();
+  test("daemon listClients and session queries stay read-only while openPage enables default switches", async (t: TestContext) => {
+    const transport = new SetupAwareTransport();
+    const daemon = new DevtoolDaemon([transport]);
+    const daemonPort = await daemon.start(0);
+    t.after(() => daemon.close());
 
-    await setupRequested.promise;
-    await setupAborted.promise;
-    const settled = await settlesBeforeImmediate(clientsPromise);
-    if (!settled) discovery.abort();
-    const clients = await clientsPromise;
+    const wsUrl = `ws://127.0.0.1:${daemonPort}/devtool/connector`;
+    const connector = new Connector([new DaemonTransport(wsUrl)]);
+    const clients = await connector.listClients();
+    const client8901 = ClientId.serialize("setup-aware", "device under:test", 8901);
 
-    t.assert.equal(settled, true);
-    t.assert.deepStrictEqual(clients, []);
+    t.assert.equal(clients.length, 2);
+    t.assert.deepStrictEqual(transport.setupRequests, [], "daemon listClients must not send SetGlobalSwitch");
+
+    const sessions = await connector.sendListSessionMessage(client8901);
+    t.assert.equal(sessions.length, 1);
+    t.assert.deepStrictEqual(transport.setupRequests, [], "daemon session queries must not send SetGlobalSwitch");
+
+    const opened = await connector.openPage(client8901, "https://example.test/opened");
+    t.assert.equal(opened.data.data[0]?.url, "https://example.test/opened");
+    t.assert.deepStrictEqual(transport.setupRequests, [
+      { key: "enable_devtool", value: true, port: 8901 },
+      { key: "enable_quickjs_debug", value: true, port: 8901 },
+    ]);
   });
 
-  test("reuses one ClientSession per client on listClients-capable transports", async (t) => {
+  test("ClientTransport listClients and switch inspection never send implicit default switches", async (t: TestContext) => {
+    const sentSwitches: { key: string; value: boolean }[] = [];
     let connectCalls = 0;
-    const setupKeys: string[] = [];
+    const clientId = ClientId.serialize("multiplex", "dev", 8901);
     const transport: ClientTransport = {
       id: "multiplex",
       async close() {},
       async listClients() {
-        return [{ id: ClientId.serialize("multiplex", "dev", 8901), info: {} }];
+        return [{ id: clientId, info: {} }];
       },
       async connect() {
         connectCalls += 1;
-        let enqueue!: (value: unknown) => void;
+        let enqueue!: (chunk: unknown) => void;
         const readable = new ReadableStream<unknown>({
           start(controller) {
-            enqueue = value => controller.enqueue(value);
+            enqueue = chunk => controller.enqueue(chunk);
           },
         });
         const writable = new WritableStream<unknown>({
           write(chunk) {
             const msg = chunk as {
-              data?: { id?: number; data?: { message?: { global_key?: string } } };
+              data?: {
+                id?: number;
+                type?: string;
+                data?: { message?: { global_key?: string; global_value?: boolean } };
+              };
             };
-            const key = msg.data?.data?.message?.global_key;
-            if (key) setupKeys.push(key);
-            enqueue({
-              event: "Customized",
-              data: {
-                type: "SetGlobalSwitch",
-                ...(msg.data?.id === undefined ? {} : { id: msg.data.id }),
-                data: { client_id: 8901, session_id: -1, message: "ok" },
-              },
-            });
+            if (msg.data?.type === "GetGlobalSwitch") {
+              enqueue({
+                event: "Customized",
+                data: {
+                  type: "GetGlobalSwitch",
+                  ...(msg.data.id === undefined ? {} : { id: msg.data.id }),
+                  data: { client_id: 8901, session_id: -1, message: "false" },
+                },
+              });
+              return;
+            }
+            if (msg.data?.type === "SetGlobalSwitch") {
+              const key = msg.data.data?.message?.global_key ?? "";
+              const value = Boolean(msg.data.data?.message?.global_value);
+              sentSwitches.push({ key, value });
+              enqueue({
+                event: "Customized",
+                data: {
+                  type: "SetGlobalSwitch",
+                  ...(msg.data.id === undefined ? {} : { id: msg.data.id }),
+                  data: { client_id: 8901, session_id: -1, message: String(value) },
+                },
+              });
+            }
           },
         });
-        return {
-          readable,
-          writable,
-          async [Symbol.asyncDispose]() {},
-        };
+        return { readable, writable, async [Symbol.asyncDispose]() {} };
       },
     };
 
-    const clients = await new Connector([transport]).listClients();
+    const connector = new Connector([transport]);
+    const clients = await connector.listClients();
     t.assert.equal(clients.length, 1);
-    t.assert.equal(connectCalls, 1, "both setup switches should share one ClientSession");
-    t.assert.deepStrictEqual(setupKeys, ["enable_devtool", "enable_quickjs_debug"]);
+    t.assert.equal(connectCalls, 0, "ClientTransport listClients must not open setup connections");
+
+    t.assert.equal(await connector.getGlobalSwitch(clientId, "enable_devtool"), false);
+    const listed = await listGlobalSwitches(connector, clientId);
+    t.assert.equal(listed.find(item => item.key === "enable_devtool")?.value, false);
+    t.assert.deepStrictEqual(sentSwitches, []);
+
+    await connector.setGlobalSwitch(clientId, "enable_devtool", false);
+    t.assert.deepStrictEqual(sentSwitches, [{ key: "enable_devtool", value: false }]);
   });
 });
-
-async function settlesBeforeImmediate(promise: Promise<unknown>): Promise<boolean> {
-  return await Promise.race([
-    promise.then(
-      () => true,
-      () => true,
-    ),
-    new Promise<false>(resolve => setImmediate(() => resolve(false))),
-  ]);
-}
