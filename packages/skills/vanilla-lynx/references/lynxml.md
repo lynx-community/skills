@@ -18,7 +18,7 @@ Use this reference after build-free `.lynxml` is selected as the output format. 
 </lynx>
 ```
 
-Use the engine version requested by the user or required by the target environment. When neither is known, identify `4.2` as an assumption rather than a discovered requirement.
+Default `engine-version` to `"4.2"` (the Vanilla Lynx SDK 4.2+ baseline), or use a newer version when requested by the user or required by the target host.
 
 ## Document Contract
 
