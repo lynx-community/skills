@@ -37,7 +37,7 @@
     "@lynx-js/skill-lynx-ui": "3.133.13",
     "@lynx-js/skill-reactlynx-best-practices": "workspace:*",
     "@lynx-js/skill-rspeedy-bundle-size": "workspace:*",
-    "@lynx-js/skill-vanilla-lynx": "0.2.7"
+    "@lynx-js/skill-vanilla-lynx": "0.2.8"
   },
   "devDependencies": {
     "@rslib/core": "catalog:rstack",

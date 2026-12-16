@@ -234,8 +234,8 @@ importers:
         specifier: workspace:*
         version: link:../skills/rspeedy-bundle-size
       '@lynx-js/skill-vanilla-lynx':
-        specifier: 0.2.7
-        version: 0.2.7
+        specifier: 0.2.8
+        version: 0.2.8
     devDependencies:
       build-marketplace:
         specifier: workspace:*
@@ -409,8 +409,8 @@ importers:
         specifier: workspace:*
         version: link:../../skills/rspeedy-bundle-size
       '@lynx-js/skill-vanilla-lynx':
-        specifier: 0.2.7
-        version: 0.2.7
+        specifier: 0.2.8
+        version: 0.2.8
     devDependencies:
       '@rslib/core':
         specifier: catalog:rstack
@@ -930,8 +930,8 @@ packages:
   '@lynx-js/skill-lynx-ui@3.133.13':
     resolution: {integrity: sha512-9C9UVj6A6C6MFpYklzQbPha+Ck9E37PHRhhESAiT6q6luUxo5SsNUJuNA6Wq88yoWs8JTgq8xAytw1yan7SNXw==}
 
-  '@lynx-js/skill-vanilla-lynx@0.2.7':
-    resolution: {integrity: sha512-SXlHLn1FWnKBC1hN4pKjwG/TVVvENwi4oYBCX7Q+2q9tWn2JF/YlSFrdVpkXls2PPipSR2RRAga/qO//4WeMjg==}
+  '@lynx-js/skill-vanilla-lynx@0.2.8':
+    resolution: {integrity: sha512-xp++mrxs8ARPCf2ZKKD81rmlOP0BKX7HrPQwufqDkOdTlk0Zf4AXoWOlom0J61xA5cl/sAM8W8DQmX7Z9ggGwQ==}
     engines: {node: '>=18'}
 
   '@lynx-js/trace-processor@0.0.1':
@@ -3242,7 +3242,7 @@ snapshots:
 
   '@lynx-js/skill-lynx-ui@3.133.13': {}
 
-  '@lynx-js/skill-vanilla-lynx@0.2.7': {}
+  '@lynx-js/skill-vanilla-lynx@0.2.8': {}
 
   '@lynx-js/trace-processor@0.0.1':
     dependencies:
