@@ -1,5 +1,14 @@
 # agent-lynx
 
+## 0.16.6
+
+### Patch Changes
+
+- Update the default `@lynx-js/tasm` codec in `agent-lynx tasm` to `0.0.55`, including decoded `main-thread-script.chunks` and lossless `background-thread-script` `bytecode` arrays.
+- Update public Lynx Simulator defaults to @lynx-js/lynx-simulator-core@0.0.11 and @lynx-js/lynxtron@0.0.34, and adopt Core 0.0.11's jsbContext in page-env guidance and examples.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.1
+
 ## 0.16.5
 
 ### Patch Changes

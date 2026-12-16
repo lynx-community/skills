@@ -1,5 +1,12 @@
 # @lynx-js/devtool-connector
 
+## 0.21.1
+
+### Patch Changes
+
+- Updated dependency `dprint` to `^0.67.1`.
+- Update public Lynx Simulator defaults to @lynx-js/lynx-simulator-core@0.0.11 and @lynx-js/lynxtron@0.0.34, and adopt Core 0.0.11's jsbContext in page-env guidance and examples.
+
 ## 0.21.0
 
 ### Minor Changes
