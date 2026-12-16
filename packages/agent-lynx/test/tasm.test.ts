@@ -112,7 +112,7 @@ test('downloads the exact package once, then verifies and reuses it offline', as
   assert.equal(path.isAbsolute(first.file), true);
   assert.equal(await fs.readFile(first.file, 'utf8'), codec);
   assert.deepEqual(f.requests, [
-    'https://registry.npmjs.org/@lynx-js/tasm/-/tasm-0.0.53.tgz',
+    'https://registry.npmjs.org/@lynx-js/tasm/-/tasm-0.0.55.tgz',
   ]);
   const offline = {
     ...f.runtime,
@@ -287,7 +287,7 @@ test('encode/decode use in-process codec APIs, preserve files on failure, and re
   const original = await fs.readFile(binary);
   await assert.rejects(
     run(['encode', '-i', input, '-o', binary]),
-    /TASM encode failed \(@lynx-js\/tasm@0.0.53\): invalid template/,
+    /TASM encode failed \(@lynx-js\/tasm@0.0.55\): invalid template/,
   );
   assert.deepEqual(await fs.readFile(binary), original);
   await fs.writeFile(input, 'not json');
@@ -310,7 +310,7 @@ test('root and nested help identify providers without downloads, including hoste
   assert.doesNotMatch(program.description(), /powered by/i);
   assert.match(
     rootHelp,
-    /tasm \[options\]\s+Encode\/decode templates \(powered by\s+@lynx-js\/tasm@0.0.53/,
+    /tasm \[options\]\s+Encode\/decode templates \(powered by\s+@lynx-js\/tasm@0.0.55/,
   );
   const tasm = program.commands.find(command => command.name() === 'tasm')!;
   let help = '';
@@ -321,7 +321,7 @@ test('root and nested help identify providers without downloads, including hoste
   });
   tasm.outputHelp();
   assert.match(help, /Usage: host lynx tasm/);
-  assert.match(help, /Powered by @lynx-js\/tasm@0.0.53/);
+  assert.match(help, /Powered by @lynx-js\/tasm@0.0.55/);
   let called = false;
   tasm.commands[0]!.action(() => {
     called = true;
