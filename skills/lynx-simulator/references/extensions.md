@@ -59,19 +59,20 @@ All top-level fields are optional:
 | -------------- | -------------------------------------------------------------------- |
 | `templateData` | Lynx page initial data                                               |
 | `globalProps`  | Lynx page global properties                                          |
-| `context`      | Package handlers as `handlerContext.context`                         |
+| `jsbContext`   | Package handlers as `handlerContext.context`                         |
 | `nativeData`   | Each native package's optional `createContext(nativeData)`           |
 | `jsb`          | Per-page bridge rules or a JavaScript handler that can call `next()` |
 | `fetchResource` | Per-window resource handler on [compatible hosts](page-env.md#resource-mocks) |
 
-`context` and `nativeData` are separate from `templateData` and `globalProps`.
+`jsbContext` and `nativeData` are separate from `templateData` and `globalProps` (legacy `context` remains supported).
 The host does not automatically turn global props into business JSB context.
 Each native extension gets a separate clone of the entire `nativeData` object
 (or `{}`); use package-specific keys when several extensions consume it.
 
-JSON and local JavaScript factories are supported. In JavaScript, each data field
-can be an async function returning an object; the factory/data functions are
-evaluated once per open, before native contexts are created. See
+JSON and local JavaScript factories are supported. In JavaScript, the default
+factory and `templateData`, `globalProps`, and `nativeData` can be async functions
+returning objects (`jsbContext` is a plain object; compute async values in the
+default factory). Evaluation runs once per open, before native contexts are created. See
 [Page environments](page-env.md) for source-relative fixtures and mock matching.
 
 For a JSON `jsb.bridge` rule, a matching mock wins; otherwise a package handler
@@ -107,7 +108,7 @@ the actual bridge reply or element rendering using the `lynx-devtool` Skill.
 | npm resolution or peer dependency error        | Published package version and compatibility with the selected host                         |
 | JSB factory / `setUp` export error             | Root exports and role-specific contract in [Package development](extension-development.md) |
 | Missing `.node`, library, or symbol            | OS/architecture prebuild, dependent system libraries, and runtime ABI                      |
-| Handler returns default or wrong business data | `page-env.context`, same-name override order, and mock precedence                          |
+| Handler returns default or wrong business data | `page-env.jsbContext`, same-name override order, and mock precedence                       |
 | Host element is blank                          | Tag registration, element props, `nativeData` shape, resource URLs, and platform support   |
 
 Finish with `simulator stop --client <clientId>`. Opening a page successfully
