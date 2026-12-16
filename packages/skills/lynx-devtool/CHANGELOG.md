@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.6
+
+### Patch Changes
+
+- Update public Lynx Simulator defaults to @lynx-js/lynx-simulator-core@0.0.11 and @lynx-js/lynxtron@0.0.34, and adopt Core 0.0.11's jsbContext in page-env guidance and examples.
+
 ## 0.16.5
 
 ### Patch Changes
