@@ -5,7 +5,7 @@
 export default () => ({
   templateData: { title: "Extension preview" },
   globalProps: { appTheme: "light" },
-  context: { greeting: "Hello from this page" },
+  jsbContext: { greeting: "Hello from this page" },
   // Used only by extensions that implement createContext and consume this key.
   nativeData: { badge: { label: "Preview", color: "#3366ff" } },
   jsb: async (name, params, { next }) => {

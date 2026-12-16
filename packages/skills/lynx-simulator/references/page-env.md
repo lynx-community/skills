@@ -20,7 +20,6 @@ All fields are optional, and `jsb` may instead contain JSON-style bridge rules.
 | ----------------------------- | ----------------------- | -------------------------------------------------------------- |
 | Default factory               | `context`               | A page environment with the optional fields below              |
 | `templateData`, `globalProps` | `context`               | The actual object consumed by the page                         |
-| `context`                     | `context`               | Per-page host data passed to package JSB handlers              |
 | `nativeData`                  | `context`               | Data cloned for each native extension's `createContext()`      |
 | `jsb`                         | `name, params, context` | The complete native callback result                            |
 | `fetchResource`               | `request, context`      | Resource bytes or `undefined` for the native loader            |
@@ -28,8 +27,9 @@ All fields are optional, and `jsb` may instead contain JSON-style bridge rules.
 The factory and data functions receive `target`, `cwd`, `source` (the resolved
 environment URL), and `windowOptions` (including `size` and `windowless`). They run
 before the window exists. JSB and resource handlers also receive `window.id` and `next()`.
-The returned `context` field is business data, distinct from the factory argument:
-package handlers read it as `handlerContext.context`. `nativeData` stays outside
+Pass per-page host data for package JSB handlers as a plain `jsbContext` object
+on the returned environment (compute async values in the default factory; legacy
+`context` remains supported): package handlers read it as `handlerContext.context`. `nativeData` also stays outside
 Lynx template data. See [extension usage](extensions.md) and the complete
 [extension page-env example](../examples/extensions/page-env.mjs).
 Resolve bundled fixtures with `new URL('./fixtures.json', import.meta.url)`;
@@ -52,7 +52,7 @@ for every unknown call or use a broad `/request|open|get/` name matcher.
 
 ## Resource mocks
 
-Default Lynxtron `0.0.33` supplies the requesting window ID. A local JavaScript
+Default Lynxtron `0.0.34` supplies the requesting window ID. A local JavaScript
 environment can replace resource bytes per page.
 
 ```js

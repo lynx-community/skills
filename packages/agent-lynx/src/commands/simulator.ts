@@ -89,7 +89,7 @@ Example (replace these package placeholders):
     --native-extension <native-package@version>
 
 Repeat either flag for multiple packages; later JSB handlers override earlier
-names. Pass per-page context/nativeData with open --page-env; mocks take priority.
+names. Pass per-page jsbContext/nativeData with open --page-env; mocks take priority.
 Usage, package development, and examples: agent-lynx skills get lynx-simulator
 ${options.runHelp ?? ''}
 `,

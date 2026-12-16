@@ -91,8 +91,8 @@ export class LynxSimulatorTransport implements ClientTransport {
   }
   constructor(config: LynxSimulatorConfig = {
     registry: "https://registry.npmjs.org",
-    core: { name: "@lynx-js/lynx-simulator-core", version: "0.0.10" },
-    lynxtron: { name: "@lynx-js/lynxtron", version: "0.0.33" },
+    core: { name: "@lynx-js/lynx-simulator-core", version: "0.0.11" },
+    lynxtron: { name: "@lynx-js/lynxtron", version: "0.0.34" },
   }) {
     this.#config = config;
   }

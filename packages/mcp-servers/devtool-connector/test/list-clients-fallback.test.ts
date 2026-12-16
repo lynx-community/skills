@@ -338,13 +338,13 @@ describe("Connector listClients fallback", () => {
           id: ClientId.serialize("simulator", "localhost", 51234),
           info: {
             App: "Lynx Simulator",
-            AppVersion: "0.0.33",
+            AppVersion: "0.0.34",
             debugRouterId: "sim-1",
             debugRouterVersion: "1.0.0",
             deviceModel: "linux-x64",
             network: "localhost",
             osVersion: "6.0",
-            sdkVersion: "0.0.33",
+            sdkVersion: "0.0.34",
           },
         }];
       },
