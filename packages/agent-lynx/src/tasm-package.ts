@@ -18,10 +18,10 @@ export interface TasmPackage {
 
 export const PUBLIC_TASM_PACKAGE: Readonly<TasmPackage> = {
   name: '@lynx-js/tasm',
-  version: '0.0.53',
+  version: '0.0.55',
   registry: 'https://registry.npmjs.org',
   integrity:
-    'sha512-P4b16NDniUC5IQ5lHxXvXFb+rK9nQtFMBNUXV2UQydIJlxun1XKWZk6Rm/GoKTiQ01rBvxctoxyKu7sLPo0BOw==',
+    'sha512-ZkhrSkriXu3ZORMcqLLnKXNbPruWIv7YoJpGC5scX7WrrqQowioZYvIdLF12EFf1eLTS5szQRvk1RXa8ZoofJQ==',
 };
 
 export interface TasmRuntimeOptions {
@@ -40,7 +40,7 @@ export function validateTasmVersion(version: string): string {
       .test(version)
   ) {
     throw new Error(
-      'TASM codec version must be an exact version, such as 0.0.53; tags, ranges and URLs are not supported.',
+      'TASM codec version must be an exact version, such as 0.0.55; tags, ranges and URLs are not supported.',
     );
   }
   return version;
