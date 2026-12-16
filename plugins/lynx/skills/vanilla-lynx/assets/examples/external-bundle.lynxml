@@ -50,11 +50,12 @@ const mainBundleResultEventName = "ExampleBundleResult";
 const renderPageEventName = "__RenderPage";
 const mainDestroyEventName = "__DestroyLifetime";
 
-// Public demo bundle built with entry key "index" exporting { example, add, minus }.
-const bundleUrl =
-  "https://lf3-static.bytednsdoc.com/obj/eden-cn/hkhkeh7nupqbo/rspeedy/example.template.js";
+// Replace this placeholder URL before running the example. The bundle's
+// "index" entry must export { example, add, minus }.
+const bundleUrl = "https://example.com/example.template.js";
 
 let statusText;
+let statusRawText;
 let button;
 let loading = false;
 let rendered = false;
@@ -68,12 +69,8 @@ Object.assign(globalThis, {
 });
 
 function setStatus(message) {
-  if (!statusText) return;
-  __ReplaceElements(
-    statusText,
-    [__CreateRawText(message)],
-    __GetChildren(statusText),
-  );
+  if (!statusRawText) return;
+  __SetAttribute(statusRawText, "text", message);
   __FlushElementTree();
 }
 
@@ -94,6 +91,9 @@ function onBundleResult(event) {
   setStatus(message);
 }
 
+// Consume unused host updates so Native skips its global fallback.
+function ignoreUpdate() {}
+
 function renderPage() {
   if (rendered) return;
   rendered = true;
@@ -105,7 +105,8 @@ function renderPage() {
 
   statusText = __CreateText(pageId);
   __SetClasses(statusText, "status");
-  __AppendElement(statusText, __CreateRawText("Tap to load the index section"));
+  statusRawText = __CreateRawText("Tap to load the index section");
+  __AppendElement(statusText, statusRawText);
   __AppendElement(page, statusText);
 
   button = __CreateView(pageId);
@@ -125,13 +126,18 @@ function cleanupMainThread() {
     __RemoveEventListener(button, "tap", loadBundle, tapOptions);
   }
   engine.removeEventListener(renderPageEventName, renderPage);
+  engine.removeEventListener("__UpdatePage", ignoreUpdate);
+  engine.removeEventListener("__UpdateGlobalProps", ignoreUpdate);
   mainNative.removeEventListener(mainDestroyEventName, cleanupMainThread);
   statusText = undefined;
+  statusRawText = undefined;
   button = undefined;
 }
 
 backgroundThread.addEventListener(mainBundleResultEventName, onBundleResult);
 engine.addEventListener(renderPageEventName, renderPage);
+engine.addEventListener("__UpdatePage", ignoreUpdate);
+engine.addEventListener("__UpdateGlobalProps", ignoreUpdate);
 mainNative.addEventListener(mainDestroyEventName, cleanupMainThread);
 </script>
 

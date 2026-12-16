@@ -39,24 +39,24 @@ function clearBackgroundListeners() {
 
 function onDestroyLifetime() {
   clearBackgroundListeners();
-  native.removeEventListener("__DestroyLifetime", onDestroyLifetime);
+  native.removeEventListener('__DestroyLifetime', onDestroyLifetime);
 }
 
 function setupBackground() {
-  addBackgroundListener("UpdateDataFromMainThread", (event) => {
+  addBackgroundListener('UpdateDataFromMainThread', (event) => {
     const data = event.data;
-    if (data && typeof data === "object" && !Array.isArray(data)) {
+    if (data && typeof data === 'object' && !Array.isArray(data)) {
       updateDataFromMainThread(data);
     }
   });
 
-  addBackgroundListener("DispatchEventToBackground", (event) => {
+  addBackgroundListener('DispatchEventToBackground', (event) => {
     const payload = event.data;
-    if (!payload || typeof payload.handlerName !== "string") return;
+    if (!payload || typeof payload.handlerName !== 'string') return;
     handleBackgroundTask(payload.handlerName, payload.data);
   });
 
-  native.addEventListener("__DestroyLifetime", onDestroyLifetime);
+  native.addEventListener('__DestroyLifetime', onDestroyLifetime);
 }
 ```
 
@@ -66,7 +66,9 @@ Cancel any outstanding timers and guard async completions in the same teardown p
 
 Reuse the same module-level `mainThread` returned by `lynx.getCoreContext()` to dispatch background changes to the main thread. The main thread listens for the corresponding `PatchFromBackground` event through `backgroundThread`, returned by `lynx.getJSContext()`.
 
-Keep background data private to the background runtime. When it changes, compare top-level entries by reference (`value !== lastSyncedData[key]`) and dispatch only changed keys in a `PatchFromBackground` event. Replace changed top-level values via `setData(...)` instead of mutating nested objects or arrays in place. The background thread must not call Element PAPI APIs or `__FlushElementTree()`; the main thread receives the patch, owns the actual UI mutation, and flushes the update.
+When tasks depend on initial page data, send `UpdateDataFromMainThread` before the first `DispatchEventToBackground` task. The first data message seeds state already visible on the main thread, so this example skips its return patch. A task that runs first could compute from empty state and then have its result overwritten by the seed.
+
+Keep background data private to the background runtime. When it changes, compare top-level entries by reference (`value !== lastSyncedData[key]`) and dispatch only changed keys in a `PatchFromBackground` event. Prefer flat, narrow patch keys over whole-page state blobs: replacing a large nested object or array on every minor update defeats reference equality and pushes unnecessary work to the main thread. Replace changed top-level values via `setData(...)` instead of mutating nested objects or arrays in place. The background thread must not call Element PAPI APIs or `__FlushElementTree()`; the main thread receives the patch, owns the actual UI mutation, and flushes the update.
 
 ```javascript
 const data = {};
@@ -87,7 +89,7 @@ function dispatchPatchToMainThread() {
   if (Object.keys(patch).length === 0) return;
   lastSyncedData = { ...data };
   mainThread.dispatchEvent({
-    type: "PatchFromBackground",
+    type: 'PatchFromBackground',
     data: patch,
   });
 }
@@ -114,21 +116,21 @@ Handle task requests by `handlerName`. Unknown task names should return without 
 
 ```javascript
 function handleBackgroundTask(handlerName, taskData) {
-  if (handlerName === "increment") {
+  if (handlerName === 'increment') {
     const currentData = getData();
     setData({ count: (currentData.count ?? 0) + 1 });
     return true;
   }
 
-  if (handlerName === "computeSummary") {
+  if (handlerName === 'computeSummary') {
     const values = Array.isArray(taskData) ? taskData : [];
     const total = values.reduce((sum, item) => sum + (item.value ?? 0), 0);
     setData({ total });
     return true;
   }
 
-  if (handlerName.startsWith("select:")) {
-    setData({ selectedId: handlerName.slice("select:".length) });
+  if (handlerName.startsWith('select:')) {
+    setData({ selectedId: handlerName.slice('select:'.length) });
     return true;
   }
 
@@ -138,6 +140,7 @@ function handleBackgroundTask(handlerName, taskData) {
 
 ## Data Guardrails
 
+- Start critical first-screen data fetches before non-essential startup work (analytics, secondary prefetches, or non-first-screen external bundles).
 - Do not store Element PAPI node references in background data.
-- Do not echo first-screen data back to main thread unless the app intentionally needs a second update.
-- Keep dispatched messages serializable and small; send render data, not functions or node handles.
+- Do not echo first-screen data back to main thread or dispatch duplicate pre-first-paint state patches unless a second render is intentional.
+- Keep dispatched messages serializable and small; send targeted render patches rather than full-page snapshots, functions, or node handles.

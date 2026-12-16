@@ -42,6 +42,7 @@ const mainDestroyEventName = "__DestroyLifetime";
 
 let sequence = 0;
 let statusText;
+let statusRawText;
 let button;
 let rendered = false;
 
@@ -54,13 +55,9 @@ Object.assign(globalThis, {
 });
 
 function sendPing() {
-  if (!statusText) return;
+  if (!statusRawText) return;
   sequence += 1;
-  __ReplaceElements(
-    statusText,
-    [__CreateRawText(`Ping ${sequence}…`)],
-    __GetChildren(statusText),
-  );
+  __SetAttribute(statusRawText, "text", `Ping ${sequence}…`);
   __FlushElementTree();
   backgroundThread.dispatchEvent({
     type: mainPingEventName,
@@ -70,14 +67,13 @@ function sendPing() {
 
 function onPong(event) {
   const pongSequence = event.data?.sequence;
-  if (typeof pongSequence !== "number" || !statusText) return;
-  __ReplaceElements(
-    statusText,
-    [__CreateRawText(`Pong ${pongSequence}`)],
-    __GetChildren(statusText),
-  );
+  if (typeof pongSequence !== "number" || !statusRawText) return;
+  __SetAttribute(statusRawText, "text", `Pong ${pongSequence}`);
   __FlushElementTree();
 }
+
+// Consume unused host updates so Native skips its global fallback.
+function ignoreUpdate() {}
 
 function renderPage() {
   if (rendered) return;
@@ -85,7 +81,8 @@ function renderPage() {
 
   statusText = __CreateText(pageId);
   __SetClasses(statusText, "status");
-  __AppendElement(statusText, __CreateRawText("Tap to send ping"));
+  statusRawText = __CreateRawText("Tap to send ping");
+  __AppendElement(statusText, statusRawText);
   __AppendElement(page, statusText);
 
   button = __CreateView(pageId);
@@ -105,13 +102,18 @@ function cleanupMainThread() {
     __RemoveEventListener(button, "tap", sendPing, tapOptions);
   }
   engine.removeEventListener(renderPageEventName, renderPage);
+  engine.removeEventListener("__UpdatePage", ignoreUpdate);
+  engine.removeEventListener("__UpdateGlobalProps", ignoreUpdate);
   mainNative.removeEventListener(mainDestroyEventName, cleanupMainThread);
   statusText = undefined;
+  statusRawText = undefined;
   button = undefined;
 }
 
 backgroundThread.addEventListener(mainPongEventName, onPong);
 engine.addEventListener(renderPageEventName, renderPage);
+engine.addEventListener("__UpdatePage", ignoreUpdate);
+engine.addEventListener("__UpdateGlobalProps", ignoreUpdate);
 mainNative.addEventListener(mainDestroyEventName, cleanupMainThread);
 </script>
 <script thread="background">

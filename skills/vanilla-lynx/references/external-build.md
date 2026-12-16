@@ -28,17 +28,17 @@ transform) and target `LAYERS.BACKGROUND` from `@lynx-js/lynx-bundle-rslib-confi
 ```js
 // utils.rslib.config.js
 import {
-  defineExternalBundleRslibConfig,
   LAYERS,
-} from "@lynx-js/lynx-bundle-rslib-config";
-import { pluginLynx } from "@lynx-js/rsbuild-plugin";
+  defineExternalBundleRslibConfig,
+} from '@lynx-js/lynx-bundle-rslib-config';
+import { pluginLynx } from '@lynx-js/rsbuild-plugin';
 
 export default defineExternalBundleRslibConfig({
-  id: "utils",
+  id: 'utils',
   source: {
     entry: {
       utils: {
-        import: "./src/utils/index.ts",
+        import: './src/utils/index.ts',
         layer: LAYERS.BACKGROUND,
       },
     },
@@ -46,7 +46,7 @@ export default defineExternalBundleRslibConfig({
   plugins: [pluginLynx()],
   output: {
     distPath: {
-      root: "dist-external-bundle",
+      root: 'dist-external-bundle',
     },
   },
 });

@@ -52,18 +52,22 @@ the target device can reach and that returns bundle bytes. Pass `response.url` a
 because it is the URL registered by the runtime after download and decoding. Use the loaded exports
 inside the callback because `fetchBundle` is asynchronous.
 
-The background thread can load the exports, call them only after loading completes, and send a serializable result to the main thread. The destroy guard prevents a pending fetch from loading code or dispatching after teardown:
+Do not block first-screen rendering or critical first-screen requests with non-essential `fetchBundle` calls. Trigger `loadUtils` on user interaction (see [`assets/examples/external-bundle.lynxml`](../assets/examples/external-bundle.lynxml) for a complete tap-triggered `.lynxml` flow) or defer warmup until after first paint, and keep the destroy guard so a pending fetch never loads code or dispatches after teardown:
 
 ```js
-loadUtils(function(utils) {
-  if (externalRuntimeDestroyed) return;
-  const total = utils.add(1, 2);
-  mainThread.dispatchEvent({
-    type: 'ExternalResult',
-    data: { total },
+function onRunExternalAction() {
+  loadUtils(function(utils) {
+    if (externalRuntimeDestroyed) return;
+    const total = utils.add(1, 2);
+    mainThread.dispatchEvent({
+      type: 'ExternalResult',
+      data: { total },
+    });
   });
-});
+}
 ```
+
+## Main-thread handoff
 
 Receive that result through the paired main-thread bridge. Keep Element PAPI mutation and flushing
 on the main thread:
@@ -74,13 +78,9 @@ const backgroundThread = lynx.getJSContext();
 
 function onExternalResult(event) {
   const total = event.data?.total;
-  if (typeof total !== 'number' || !resultText) return;
+  if (typeof total !== 'number' || !resultRawText) return;
 
-  __ReplaceElements(
-    resultText,
-    [__CreateRawText(String(total))],
-    __GetChildren(resultText),
-  );
+  __SetAttribute(resultRawText, 'text', String(total));
   __FlushElementTree();
 }
 
@@ -93,5 +93,5 @@ backgroundThread.addEventListener('ExternalResult', onExternalResult);
 native.addEventListener('__DestroyLifetime', cleanupExternalResult);
 ```
 
-`resultText` is an existing main-thread Element PAPI text node. Never send that node, a function, or
+`resultRawText` is the retained main-thread Element PAPI RawText leaf under its parent Text node. Never send a node handle, a function, or
 another runtime handle through the cross-thread event; send JSON-compatible data only.
