@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-scroll-view`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -7,7 +9,7 @@
 
 import type { ReactElement, ReactNode } from '@lynx-js/react'
 
-import type { BaseGesture } from '@lynx-js/gesture-runtime'
+import type { GestureKind } from '@lynx-js/gesture-runtime'
 import type {
   BaseScrollEvents,
   BaseUIExposureEvents,
@@ -19,7 +21,7 @@ import type {
 } from '@lynx-js/lynx-ui-common'
 import type { CSSProperties, CommonEvent } from '@lynx-js/types'
 
-export type { BounceHandlers } from '../hooks/useBounce'
+export type { BounceHandlers } from '@lynx-js/lynx-ui-scroll-view'
 
 type ScrollPropagationBehaviorOption =
   | 'native' // Follows platform default behavior
@@ -279,7 +281,7 @@ export interface ScrollViewProps
    * @iOS
    * @Android
    */
-  'main-thread:gesture'?: BaseGesture
+  'main-thread:gesture'?: GestureKind
 
   /**
    * Adapts Harmony nested scroll behavior. 'selfOnly' scrolls only this component. 'selfFirst' scrolls this component first, then the parent after this component reaches a scroll boundary. 'parentFirst' scrolls the parent first, then this component after the parent reaches a scroll boundary. 'parallel' scrolls this component and the parent at the same time.

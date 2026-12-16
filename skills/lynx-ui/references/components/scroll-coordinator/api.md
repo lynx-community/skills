@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-scroll-coordinator`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -7,7 +9,7 @@
 
 import type { ReactNode } from '@lynx-js/react'
 
-import type { BaseGesture } from '@lynx-js/gesture-runtime'
+import type { GestureKind } from '@lynx-js/gesture-runtime'
 import type { ComponentBasicProps } from '@lynx-js/lynx-ui-common'
 import type {
   ScrollCoordinatorProps as NativeScrollCoordinatorProps,
@@ -231,7 +233,7 @@ export interface ScrollCoordinatorProps extends ComponentBasicProps {
    * @Android
    * @iOS
    */
-  'main-thread:gesture'?: BaseGesture
+  'main-thread:gesture'?: GestureKind
   /**
    * Native properties passed explicitly to the coordinator. Managed properties take precedence.
    * @Android

@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-list`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -7,7 +9,7 @@
 
 import type { ForwardedRef, ReactNode } from '@lynx-js/react'
 
-import type { BaseGesture } from '@lynx-js/gesture-runtime'
+import type { GestureKind } from '@lynx-js/gesture-runtime'
 import type {
   BaseScrollEvents,
   BaseUIExposureEvents,
@@ -545,7 +547,7 @@ export interface ListProps
    * @iOS
    * @Android
    */
-  'main-thread:gesture'?: BaseGesture
+  'main-thread:gesture'?: GestureKind
   /**
    * The scroll state change.
    * @zh 滚动状态变更。

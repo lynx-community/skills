@@ -15,6 +15,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import './styles.css'
 
@@ -39,8 +40,7 @@ function SwiperEntry() {
           ref={swiperRef}
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={INITIAL_INDEX}
           onChange={setCurrentIndex}
@@ -129,6 +129,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -159,8 +160,7 @@ function SwiperEntry() {
           ref={swiperRef}
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           itemHeight={250}
           duration={500}
           initialIndex={INITIAL_INDEX}
@@ -390,9 +390,11 @@ const BOUNCE_WIDTH = 96
 const ITEM_GAP = 16
 const ITEM_HEIGHT = 220
 
-const getScreenWidth = () =>
-  lynx.__globalProps.screenWidth
-  || SystemInfo.pixelWidth / SystemInfo.pixelRatio
+const getScreenWidth = () => {
+  const { screenWidth } = lynx.__globalProps as { screenWidth?: number }
+  if (screenWidth) return screenWidth
+  return SystemInfo.pixelWidth / SystemInfo.pixelRatio
+}
 
 function SwiperEntry() {
   const [currentIndex, setCurrentIndex] = useState(0)
@@ -587,8 +589,10 @@ function customAnimation(value: number, _index: number) {
   const scale = interpolate(value, [-1, 0, 1], [0.8, 1, 0.8])
   // const scale = 1
 
-  const centerOffset = ((lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio) - ITEM_WIDTH) / 2
+  const { screenWidth } = lynx.__globalProps as { screenWidth?: number }
+  const viewportWidth = screenWidth
+    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
+  const centerOffset = (viewportWidth - ITEM_WIDTH) / 2
   const translateX = interpolate(value, [-1, 0, 1], [
     -ITEM_WIDTH + centerOffset,
     centerOffset,
@@ -604,8 +608,10 @@ function customAnimation(value: number, _index: number) {
 function customAnimationFirstScreen(value: number, _index: number) {
   const scale = interpolateJS(value, [-1, 0, 1], [0.8, 1, 0.8])
   // const scale = 1
-  const centerOffset = ((lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio) - ITEM_WIDTH) / 2
+  const { screenWidth } = lynx.__globalProps as { screenWidth?: number }
+  const viewportWidth = screenWidth
+    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
+  const centerOffset = (viewportWidth - ITEM_WIDTH) / 2
   const translateX = interpolateJS(value, [-1, 0, 1], [
     -ITEM_WIDTH + centerOffset,
     centerOffset,
@@ -809,6 +815,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import './styles.css'
 
@@ -834,8 +841,7 @@ function SwiperEntry() {
           ref={swiperRef}
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={INITIAL_INDEX}
           onChange={setCurrentIndex}
@@ -906,6 +912,7 @@ import { root } from '@lynx-js/react'
 import { Swiper, SwiperItem } from '@lynx-js/lynx-ui'
 
 import { Card } from '../Common/Card'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -946,8 +953,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={250}
           itemHeight={200}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           loop={false}
           duration={500}
           initialIndex={0}
@@ -979,8 +985,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={250}
           itemHeight={200}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           loop={false}
           duration={500}
           initialIndex={0}
@@ -1044,6 +1049,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
+import { getScreenWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 import './styles.css'
@@ -1053,8 +1059,7 @@ const DEFAULT_DATA: number[] = [1, 2, 3, 4, 5]
 // Container padding (16px) + Section padding (16px) = 32px on each side = 64px total
 const CONTAINER_PADDING = 64
 const getContainerWidth = () => {
-  const screenWidth = lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
+  const screenWidth = getScreenWidth()
   return screenWidth - CONTAINER_PADDING
 }
 
@@ -1420,6 +1425,7 @@ import { Swiper, SwiperItem } from '@lynx-js/lynx-ui'
 
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -1436,8 +1442,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={300}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           loop={false}
           duration={500}
           initialIndex={0}
@@ -1498,6 +1503,7 @@ import { LazyComponent, Swiper, SwiperItem } from '@lynx-js/lynx-ui'
 
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -1514,8 +1520,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={250}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           loop={false}
           duration={500}
           initialIndex={0}
@@ -1591,6 +1596,7 @@ import { Swiper, SwiperItem } from '@lynx-js/lynx-ui'
 
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getScreenWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -1599,10 +1605,10 @@ const itemArr: number[] = [1, 2, 3, 4]
 function SwiperEntry() {
   const [currentIndex, setCurrentIndex] = useState(0)
   const SwiperItemGap = 8
-  const screenWidth = lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
-  const containWidth = (screenWidth || 375) - SwiperItemGap * 2
-  const itemWidth = ((screenWidth || 375) / 375) * 315
+  const screenWidth = getScreenWidth()
+  const layoutWidth = screenWidth || 375
+  const containWidth = layoutWidth - SwiperItemGap * 2
+  const itemWidth = (layoutWidth / 375) * 315
 
   console.log(
     'screenWidth, itemWidth, containWidth',
@@ -1678,6 +1684,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -1701,8 +1708,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={0}
           onChange={setCurrentIndex}
@@ -1826,8 +1832,10 @@ function customAnimation(value: number, _index: number) {
 
   const scale = interpolate(value, [-1, 0, 1], [0.8, 1, 0.8])
 
-  const centerOffset = ((lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio) - ITEM_WIDTH) / 2
+  const { screenWidth } = lynx.__globalProps as { screenWidth?: number }
+  const viewportWidth = screenWidth
+    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
+  const centerOffset = (viewportWidth - ITEM_WIDTH) / 2
   const translateX = interpolate(value, [-1, 0, 1], [
     -ITEM_WIDTH + centerOffset,
     centerOffset,
@@ -1846,8 +1854,10 @@ function customAnimationFirstScreen(value: number, _index: number) {
 
   const scale = interpolateJS(value, [-1, 0, 1], [0.8, 1, 0.8])
 
-  const centerOffset = ((lynx.__globalProps.screenWidth
-    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio) - ITEM_WIDTH) / 2
+  const { screenWidth } = lynx.__globalProps as { screenWidth?: number }
+  const viewportWidth = screenWidth
+    ?? SystemInfo.pixelWidth / SystemInfo.pixelRatio
+  const centerOffset = (viewportWidth - ITEM_WIDTH) / 2
   const translateX = interpolateJS(value, [-1, 0, 1], [
     -ITEM_WIDTH + centerOffset,
     centerOffset,
@@ -1929,6 +1939,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -1952,8 +1963,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={0}
           onChange={setCurrentIndex}
@@ -2041,6 +2051,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -2064,8 +2075,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={0}
           onChange={setCurrentIndex}
@@ -2153,6 +2163,7 @@ import type { SwiperRef } from '@lynx-js/lynx-ui'
 import { Button } from '../Common/Button'
 import { Card } from '../Common/Card'
 import { Indicator } from '../Common/Indicator'
+import { getContainerWidth } from '../shared/screenWidth'
 
 import '../Common/Demo/styles.css'
 
@@ -2176,8 +2187,7 @@ function SwiperEntry() {
           data={itemArr}
           itemWidth={itemWidths[itemWidthsIndex] ?? 0}
           itemHeight={250}
-          containerWidth={lynx.__globalProps.screenWidth - 32
-            || SystemInfo.pixelWidth / SystemInfo.pixelRatio - 32}
+          containerWidth={getContainerWidth(32)}
           duration={500}
           initialIndex={0}
           onChange={setCurrentIndex}

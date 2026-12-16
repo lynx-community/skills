@@ -40,6 +40,7 @@ When a task combines components, check [component-composition.md](./component-co
 - [Switch](#switch)
 - [TabGroup](#tabgroup)
 - [Toast](#toast)
+- [Tooltip](#tooltip)
 - [ViewPager](#viewpager)
 
 ## Components
@@ -259,6 +260,15 @@ When a task combines components, check [component-composition.md](./component-co
 - [Guide](./components/toast/guide.md)
 - [API](./components/toast/api.md)
 - [Examples](./components/toast/examples.md)
+
+### `Tooltip`
+
+- Choose when: A control needs a short text hint anchored to it.
+- Avoid when: The floating surface contains actions or form fields; use Popover.
+- [Official docs](https://lynxjs.org/next/lynx-ui/components/tooltip.html)
+- [Guide](./components/tooltip/guide.md)
+- [API](./components/tooltip/api.md)
+- [Examples](./components/tooltip/examples.md)
 
 ### `ViewPager`
 

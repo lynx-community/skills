@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-popover`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -16,13 +18,6 @@ import type {
 } from '@lynx-js/lynx-ui-presence'
 import type { OverlayProps, ViewProps } from '@lynx-js/types'
 
-import type {
-  Coords,
-  Dimensions,
-  ElementInfo,
-  Placement,
-  Rect,
-} from '../floating'
 
 export type { PresenceAnimationStatus } from '@lynx-js/lynx-ui-presence'
 
@@ -624,4 +619,57 @@ export interface PopoverMotionContentUIVariants extends PresenceUIVariants {}
  * @zh PopoverArrow 暴露的 UI variants。
  */
 export interface PopoverArrowUIVariants extends PresenceUIVariants {}
+```
+
+## Supporting Types
+
+These definitions describe types used by the API above.
+
+```typescript
+type Coords = Record<Axis, number>;
+
+type Axis = 'x' | 'y';
+
+type Dimensions = Record<Length, number>;
+
+type Length = 'width' | 'height';
+
+interface ElementInfo extends ElementRects {
+    arrow: {
+        coords: {
+            x: number | null;
+            y: number | null;
+        };
+        offset: number;
+        size: number;
+        dimensions?: Dimensions;
+    };
+    floatingCoords: Coords;
+    maxContentSize?: MaxSizes;
+}
+
+interface ElementRects {
+    alternativeReference?: Rect;
+    reference: Rect;
+    floating: Rect;
+}
+
+type Rect = Prettify<Coords & Dimensions>;
+
+type Prettify<T> = {
+    [K in keyof T]: T[K];
+} & {};
+
+interface MaxSizes {
+    maxWidth: `${number}px`;
+    maxHeight: `${number}px`;
+}
+
+type Placement = Prettify<Side | AlignedPlacement>;
+
+type Side = 'top' | 'right' | 'bottom' | 'left';
+
+type AlignedPlacement = `${Side}-${Alignment}`;
+
+type Alignment = 'start' | 'end';
 ```

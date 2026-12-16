@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-swiper`.
+
 ````typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -9,7 +11,7 @@ import type { ReactElement } from '@lynx-js/react'
 
 import type { CSSProperties } from '@lynx-js/types'
 
-export type { SwiperItemProps } from '../SwiperItem'
+export type { SwiperItemProps } from '@lynx-js/lynx-ui-swiper'
 
 export interface SwiperProps<T> {
   /**

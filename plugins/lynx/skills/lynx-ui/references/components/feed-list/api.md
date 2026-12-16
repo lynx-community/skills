@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-feed-list`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -7,16 +9,12 @@
 
 import type { ForwardedRef, ReactElement } from '@lynx-js/react'
 
-import type { BaseGesture } from '@lynx-js/gesture-runtime'
+import type { GestureKind } from '@lynx-js/gesture-runtime'
 import type { ListProps, ListRef } from '@lynx-js/lynx-ui-list'
 
-import type { BounceableBasicProps, RefreshProps } from '../hooks/useRefresh'
+import type { BounceableBasicProps, RefreshProps } from '@lynx-js/lynx-ui-feed-list'
 
-export type {
-  BounceableBasicProps,
-  RefreshProps,
-  UseRefreshAndBounceReturn,
-} from '../hooks/useRefresh'
+export type { BounceableBasicProps, RefreshProps, UseRefreshAndBounceReturn } from '@lynx-js/lynx-ui-feed-list'
 
 export interface FeedListRef extends ListRef {
   /**
@@ -100,6 +98,6 @@ export interface FeedListProps extends Omit<ListProps, 'ref'> {
    * @Android
    * @zh 如果您想使用手势，请在此处传递。
    */
-  'main-thread:gesture'?: BaseGesture
+  'main-thread:gesture'?: GestureKind
 }
 ```

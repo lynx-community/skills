@@ -1,5 +1,7 @@
 ## API Definition
 
+Component package: `@lynx-js/lynx-ui-toast`.
+
 ```typescript
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
@@ -12,8 +14,8 @@ import type { OverlayViewProps } from '@lynx-js/lynx-ui-overlay'
 import type { PresenceChildrenType } from '@lynx-js/lynx-ui-presence'
 import type { OverlayProps, ViewProps } from '@lynx-js/types'
 
-export type { ToastContextType } from '../toastContext'
-export type { StaticToastConfig } from '../ToastMountPoint'
+export type { ToastContextType } from '@lynx-js/lynx-ui-toast'
+export type { StaticToastConfig } from '@lynx-js/lynx-ui-toast'
 
 /**
  * The root component of the Toast, containing all of its child components.
