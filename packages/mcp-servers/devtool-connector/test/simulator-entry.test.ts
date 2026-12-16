@@ -260,3 +260,53 @@ test("simulator entry forwards fetchResource from local page-env with source con
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("simulator entry preserves Core jsbContext in pageEnvironment while keeping legacy context compatibility", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "simulator-jsb-context-test-"));
+  try {
+    const jsonEnvPath = path.join(dir, "page-env.json");
+    const mjsEnvPath = path.join(dir, "page-env.mjs");
+    await writeFile(
+      jsonEnvPath,
+      JSON.stringify({
+        jsbContext: { userName: "Alex", region: "cn" },
+      }),
+    );
+    await writeFile(
+      mjsEnvPath,
+      [
+        "export default async ({ target }) => ({",
+        "  jsbContext: { fromJsbContext: target },",
+        "  context: async () => ({ legacy: true }),",
+        "});",
+        "",
+      ].join("\n"),
+    );
+
+    const jsonOpenUrl = new URL("lynx-simulator://open");
+    jsonOpenUrl.searchParams.set("url", "file:///tmp/json-page.js");
+    jsonOpenUrl.searchParams.set("windowless", "true");
+    jsonOpenUrl.searchParams.set("page-env", jsonEnvPath);
+
+    const mjsOpenUrl = new URL("lynx-simulator://open");
+    mjsOpenUrl.searchParams.set("url", "file:///tmp/mjs-page.js");
+    mjsOpenUrl.searchParams.set("windowless", "true");
+    mjsOpenUrl.searchParams.set("page-env", mjsEnvPath);
+
+    const { opened, stderr, exitCode } = await runSimulatorEntry([jsonOpenUrl.href, mjsOpenUrl.href]);
+    assert.equal(exitCode, 0, stderr);
+    assert.equal(stderr, "");
+    assert.equal(opened.length, 2);
+    assert.deepEqual(opened[0]?.["pageEnvironment"], {
+      jsbContext: { userName: "Alex", region: "cn" },
+    });
+    assert.deepEqual(opened[1]?.["pageEnvironment"], {
+      jsbContext: { fromJsbContext: "file:///tmp/mjs-page.js" },
+    });
+    assert.deepEqual(opened[1]?.["context"], {
+      legacy: true,
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

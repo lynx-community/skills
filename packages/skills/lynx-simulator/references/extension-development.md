@@ -11,7 +11,7 @@ Copy the complete [example package](../examples/extensions/jsb-package/package.j
 and [index.mjs](../examples/extensions/jsb-package/index.mjs). It implements
 `demo.greet` using page context and `demo.increment` with per-window counters.
 It has no runtime dependencies or build step. The matching
-[page-env.mjs](../examples/extensions/page-env.mjs) supplies context and one
+[page-env.mjs](../examples/extensions/page-env.mjs) supplies `jsbContext` and one
 page-local mock.
 
 The loader selects the first available root export in this order:
