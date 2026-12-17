@@ -50,8 +50,8 @@ importers:
   .:
     devDependencies:
       '@rslint/core':
-        specifier: ^0.11.0
-        version: 0.11.0
+        specifier: ^0.11.1
+        version: 0.11.1
       dprint:
         specifier: ^0.67.1
         version: 0.67.1
@@ -1022,8 +1022,8 @@ packages:
       typescript:
         optional: true
 
-  '@rslint/core@0.11.0':
-    resolution: {integrity: sha512-FiNV7gZ7XbrYCbb9l+n8ob/6QCKL7XWfl7Gv0Lp1yTk0kDNigorSB1ujEf14mFUw4AVWCcqZk04OimbpN2DeoQ==}
+  '@rslint/core@0.11.1':
+    resolution: {integrity: sha512-8NmHZOiUJRmLaBMqGwoxotevvlDD2GGf7F2PzJKqlLPrzaWkYH5CMbbhctMl81qhceoUf20h+H1VQqCb7YY60A==}
     hasBin: true
     peerDependencies:
       jiti: ^2.7.0
@@ -1031,47 +1031,47 @@ packages:
       jiti:
         optional: true
 
-  '@rslint/native-darwin-arm64@0.11.0':
-    resolution: {integrity: sha512-hDMOeeK1hCcVd5IUYox3SO1a//sHt7E+H5n56I72mvEW538lIYVWieHB04N3+Tz3xoyFFlqPKZIj1rjUu1mx4w==}
+  '@rslint/native-darwin-arm64@0.11.1':
+    resolution: {integrity: sha512-M97pixVFl/laKwviLVB75dm2OoXxh2rmCzmhlMKlQCBJchvI1iekLElboQJauL14OIpAVbRCRHgvQnd5sxWgcw==}
     cpu: [arm64]
     os: [darwin]
 
-  '@rslint/native-darwin-x64@0.11.0':
-    resolution: {integrity: sha512-FycYeOxgSkpjfhCEY3LL2tGhYwlnjgcNSZrR8ql2P+E8tD8mLMc3R41BB59Z2/rBSbH1A4Bhq6nUDorofpmVfg==}
+  '@rslint/native-darwin-x64@0.11.1':
+    resolution: {integrity: sha512-yvsdMclqpnBlG8GNoHoCygkiNJpoHZB1/WiUScms1ADkWJ/i0Fql01/XTejVfTsGLYy/gV2kCzq6rdun92jysg==}
     cpu: [x64]
     os: [darwin]
 
-  '@rslint/native-linux-arm64-gnu@0.11.0':
-    resolution: {integrity: sha512-XtYp8orSwEpLXGMWTZFdhWyQ5AkvPoOKXulOv1IEMkAgj+mdgdgi+HaKLP0F1HeE7Kxx79ubhUEz84qFXmuJvQ==}
+  '@rslint/native-linux-arm64-gnu@0.11.1':
+    resolution: {integrity: sha512-lLcYCVaw89Up6tE4EePN4qhNIuBf/uw17lb6SlKXUP2fX0olEfz2+Qe6uduldxlN4KRC2UfQ12rAU9B2UrELKg==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@rslint/native-linux-arm64-musl@0.11.0':
-    resolution: {integrity: sha512-YU8y9OsqZe+e68ecCJLeC78syYVGfNMQviAs0L8/v6BJaNa1nqlhA7ECTThq5zBKVoZT/gBNkp+mEbmilM7vMw==}
+  '@rslint/native-linux-arm64-musl@0.11.1':
+    resolution: {integrity: sha512-DNYK7zlJmadVuiQ3wSzO207WhKQMVTvdj5NeWw+qEP+2Ttf86Lzo4K75ISdnkNaK0h4kWK3OACGT+GMTsX6V3g==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@rslint/native-linux-x64-gnu@0.11.0':
-    resolution: {integrity: sha512-381GAWfWB9cfdrQKQDU7uqeF0ixJ9HIDp1SP2iz20ET0wfgWsoZsZq9dQbR7IjJYHSqoqARYm1s0d7dgXFL/KQ==}
+  '@rslint/native-linux-x64-gnu@0.11.1':
+    resolution: {integrity: sha512-KdLqa/7qW6HWkkYEayjNqGd6CWQPngMy4/2u7CWQ+dXIQ2kkaDRNtRmrQtvYRyyY2PME3doCMIhsqydDuXxtqg==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@rslint/native-linux-x64-musl@0.11.0':
-    resolution: {integrity: sha512-pgTAfRMWfTstoMMrLBFLhcEMf9lI4h38KV6eXhIgiMhMKh6NCmzdi/1I0+ri1H2va4s9Dik/RtpXwwgDxy+KYg==}
+  '@rslint/native-linux-x64-musl@0.11.1':
+    resolution: {integrity: sha512-lZ+Hh4x8HXlzHwk1mIL38bXs/hx7LK6OQkeBBcZv10Um+m5PDBAn8ZwR3f8Q4Q+qFf+3bDRqf0LX2CT6OBemyg==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@rslint/native-win32-arm64-msvc@0.11.0':
-    resolution: {integrity: sha512-bBSRoGaO1Q3me4fgRWVxTOnPnOgvhILbecwPTae6WjGCkvbf4d9G6HYmsHJERzUxgir1YiA1xbJthTNlTXf3HA==}
+  '@rslint/native-win32-arm64-msvc@0.11.1':
+    resolution: {integrity: sha512-9a4jWO+2ENBGlEi/6NO27/PaEIy+gxJlt7oN/xtVo82zVAG0Fl28xIjLIjBDSdN3jsEjOd8QIt4eYqXqhtxTYw==}
     cpu: [arm64]
     os: [win32]
 
-  '@rslint/native-win32-x64-msvc@0.11.0':
-    resolution: {integrity: sha512-J9pHCt9JY8vIlfNiPTe39UmoBIIL5F6g8Z3mJ0Wmt/qajkFdzJptQ1KzBvWvTEfCjsTkGsz/QhZ8HtBwNNlXNA==}
+  '@rslint/native-win32-x64-msvc@0.11.1':
+    resolution: {integrity: sha512-gvWl9HTjSUaG4xo+QgXpnhFdxotHpxDl3MMEnGspqUldkOp+6QmbtAerkxNV7jltk/gCe7yI0oOr+2Rf/XhDDA==}
     cpu: [x64]
     os: [win32]
 
@@ -3395,39 +3395,39 @@ snapshots:
       - '@swc-next/parser-binding-wasm'
       - core-js
 
-  '@rslint/core@0.11.0':
+  '@rslint/core@0.11.1':
     optionalDependencies:
-      '@rslint/native-darwin-arm64': 0.11.0
-      '@rslint/native-darwin-x64': 0.11.0
-      '@rslint/native-linux-arm64-gnu': 0.11.0
-      '@rslint/native-linux-arm64-musl': 0.11.0
-      '@rslint/native-linux-x64-gnu': 0.11.0
-      '@rslint/native-linux-x64-musl': 0.11.0
-      '@rslint/native-win32-arm64-msvc': 0.11.0
-      '@rslint/native-win32-x64-msvc': 0.11.0
+      '@rslint/native-darwin-arm64': 0.11.1
+      '@rslint/native-darwin-x64': 0.11.1
+      '@rslint/native-linux-arm64-gnu': 0.11.1
+      '@rslint/native-linux-arm64-musl': 0.11.1
+      '@rslint/native-linux-x64-gnu': 0.11.1
+      '@rslint/native-linux-x64-musl': 0.11.1
+      '@rslint/native-win32-arm64-msvc': 0.11.1
+      '@rslint/native-win32-x64-msvc': 0.11.1
 
-  '@rslint/native-darwin-arm64@0.11.0':
+  '@rslint/native-darwin-arm64@0.11.1':
     optional: true
 
-  '@rslint/native-darwin-x64@0.11.0':
+  '@rslint/native-darwin-x64@0.11.1':
     optional: true
 
-  '@rslint/native-linux-arm64-gnu@0.11.0':
+  '@rslint/native-linux-arm64-gnu@0.11.1':
     optional: true
 
-  '@rslint/native-linux-arm64-musl@0.11.0':
+  '@rslint/native-linux-arm64-musl@0.11.1':
     optional: true
 
-  '@rslint/native-linux-x64-gnu@0.11.0':
+  '@rslint/native-linux-x64-gnu@0.11.1':
     optional: true
 
-  '@rslint/native-linux-x64-musl@0.11.0':
+  '@rslint/native-linux-x64-musl@0.11.1':
     optional: true
 
-  '@rslint/native-win32-arm64-msvc@0.11.0':
+  '@rslint/native-win32-arm64-msvc@0.11.1':
     optional: true
 
-  '@rslint/native-win32-x64-msvc@0.11.0':
+  '@rslint/native-win32-x64-msvc@0.11.1':
     optional: true
 
   '@rspack/binding-darwin-arm64@2.3.7':
