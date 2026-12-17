@@ -8,7 +8,7 @@ data and mocks for each page in that process. For package implementation, read
 
 The public host has no default JSB or native-extension packages. Use page-env
 for page-local mocks and add packages for reusable bridge or native capabilities.
-Agent Lynx Simulator currently runs on Linux x64 (windowless) and macOS arm64/x64;
+`agent-lynx` Simulator currently runs on Linux x64 (windowless) and macOS arm64/x64;
 a package supporting additional platforms does not extend that host matrix.
 
 ## Add packages and open a page

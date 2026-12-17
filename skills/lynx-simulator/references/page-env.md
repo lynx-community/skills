@@ -70,7 +70,7 @@ export default () => ({
 
 Match the absolute `url` or inspect `scheme` and `resourceType`. Core routes
 `http`, `https`, and `file` requests by their numeric `nativeWindowId`.
-Return a `Buffer` or `Uint8Array` for a match. In Agent Lynx, `next()` or
+Return a `Buffer` or `Uint8Array` for a match. In `agent-lynx`, `next()` or
 `undefined` delegates to native loading. A rejected callback fails that request.
 Native cache hits bypass the callback. Return fixture bytes for local or test
 images that screenshots depend on, or omit `fetchResource` when all resources
