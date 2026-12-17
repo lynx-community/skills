@@ -8,6 +8,7 @@ This directory is a self-contained public workspace. Run commands from this root
 - Published Skill docs serve agents outside this checkout. Keep triggers precise, resources portable and optional detail behind task-specific links.
 - Contributor instructions should preserve non-obvious constraints and route to source, configuration, tests or command help instead of copying volatile implementation details.
 - Follow `skill-creator` and [OpenAI's skill guidance](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra): include guidance that changes decisions, preserve the user's scope, and avoid generic tutorials, unnecessary fixed procedures or extra approval gates.
+- Refer to the CLI as `agent-lynx` (or `` `agent-lynx` `` where inline code formatting fits) across code, comments, and documentation; do not use non-standard forms such as "Agent Lynx".
 
 ## Work and validation
 

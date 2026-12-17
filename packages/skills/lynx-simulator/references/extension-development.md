@@ -45,7 +45,7 @@ bridge that expects that shape. The dispatcher does not add a universal success
 wrapper. A package handler has no `next()`; `next()` belongs to the page-env JSB
 interceptor. Missing handlers and thrown errors use Core's error handling.
 
-### Factory options supplied by Agent Lynx
+### Factory options supplied by `agent-lynx`
 
 | Option                                                       | Contract                                                                                                           |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
@@ -93,7 +93,7 @@ need to require its host entry.
 For implementing and building the actual native module/host element, start with
 [Lynx Native Libraries](https://lynxjs.org/lynxtron/Native-Libraries/Lynx-Native-Libraries.md)
 and [Custom Element](https://lynxjs.org/guide/custom-native-component.md).
-Use the headers and build tools for the selected Lynxtron release. Agent Lynx
+Use the headers and build tools for the selected Lynxtron release. `agent-lynx`
 loads the package's root `setUp()`; it provides no native compilation or application
 AutoLink pipeline. Ship compatible prebuilds or a package-owned installer.
 
@@ -163,7 +163,7 @@ node --input-type=module -e '
 ```
 
 When publishing the package is part of the task, publish a version to the registry
-used by Agent Lynx (`https://registry.npmjs.org`). Then consume the published name:
+used by `agent-lynx` (`https://registry.npmjs.org`). Then consume the published name:
 
 ```sh
 agent-lynx simulator run --jsb <your-jsb-package@version> \
