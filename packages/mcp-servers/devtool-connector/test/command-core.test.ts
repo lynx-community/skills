@@ -267,18 +267,15 @@ describe("ActionCore", () => {
   test("list-clients includes the responding discovery path when no clients are found", async () => {
     const connector = {
       async listClients() {
-        return withTransports([], ["daemon", "aiden"]);
+        return withTransports([], ["daemon", "aiden", "android"]);
       },
     } as unknown as Connector;
 
     const result = await new ActionCore().execute("list-clients", {}, { connector });
     assert.equal(result.ok, false);
     if (result.ok) assert.fail("expected empty discovery to fail");
-    assert.match(result.error.message, /Discovery path: daemon, aiden/u);
-    assert.match(
-      result.error.message,
-      /Local USB\/ADB\/Desktop direct probing was skipped because HDT responded/u,
-    );
+    assert.match(result.error.message, /Discovery path: daemon, aiden, android/u);
+    assert.doesNotMatch(result.error.message, /skipped|close HDT/u);
   });
 
   test("list-sessions auto-resolves the first client and preserves an empty session snapshot", async () => {

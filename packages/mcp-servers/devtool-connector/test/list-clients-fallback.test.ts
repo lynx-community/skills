@@ -151,6 +151,14 @@ describe("Connector listClients fallback", () => {
     t.assert.equal(directTransport.listAvailableTargetsCalls, 1);
   });
 
+  test("an empty HDT response does not hide a local discovery failure", async t => {
+    const failure = new Error("ADB discovery unavailable");
+    await t.assert.rejects(
+      new Connector([new EmptyHDTTransport(), new RejectingDirectTransport(failure)]).listClients(),
+      error => error === failure,
+    );
+  });
+
   test("preserves a direct discovery rejection when it is the only authority", async (t) => {
     const failure = new Error("ADB discovery unavailable");
 
@@ -186,7 +194,7 @@ describe("Connector listClients fallback", () => {
     await t.assert.rejects(listing, error => error === deadline);
   });
 
-  test("uses an empty HDT answer when another HDT transport rejects", async (t) => {
+  test("probes locally when one HDT transport is empty and another rejects", async (t) => {
     const emptyHDTTransport = new EmptyHDTTransport();
     const directTransport = new DirectFallbackProbeTransport();
     const clients = await new Connector([
@@ -197,7 +205,7 @@ describe("Connector listClients fallback", () => {
 
     t.assert.deepStrictEqual(clients, []);
     t.assert.equal(emptyHDTTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 1);
   });
 
   test("propagates daemon discovery failure directly when DaemonTransport is configured", async (t) => {
@@ -243,7 +251,7 @@ describe("Connector listClients fallback", () => {
     t.assert.equal(daemonTransport.listClientsCalls, 1);
   });
 
-  test("uses a fulfilled HDT result even when it is empty", async (t) => {
+  test("probes locally when HDT returns no clients", async (t) => {
     const hdtTransport = new EmptyHDTTransport();
     const directTransport = new DirectFallbackProbeTransport();
     const connector = new Connector([hdtTransport, directTransport]);
@@ -251,9 +259,9 @@ describe("Connector listClients fallback", () => {
     const clients = await connector.listClients();
 
     t.assert.deepStrictEqual(clients, []);
-    t.assert.deepStrictEqual(clients.transports, ["hdt"]);
+    t.assert.deepStrictEqual(clients.transports, ["direct-fallback"]);
     t.assert.equal(hdtTransport.listClientsCalls, 1);
-    t.assert.equal(directTransport.listAvailableTargetsCalls, 0);
+    t.assert.equal(directTransport.listAvailableTargetsCalls, 1);
   });
 
   test("keeps ClientTransport and spec-scoped TargetTransport active alongside HDT while skipping unscoped TargetTransport", async (t) => {
@@ -370,6 +378,7 @@ describe("Connector listClients fallback", () => {
 
     const unscopedLocalTransport = new DirectFallbackProbeTransport(["local-usb"]);
     const connector = new Connector([
+      new EmptyHDTTransport(),
       hdtTransport,
       simulatorTransport,
       scopedTargetTransport,

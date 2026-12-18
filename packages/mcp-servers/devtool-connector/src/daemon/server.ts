@@ -958,45 +958,21 @@ export class DevtoolDaemon {
 
   async #runClientDiscovery(): Promise<ClientListEntry[] & { transports: string[] }> {
     const entries: ClientListEntry[] = [];
-    const transports: string[] = [];
-    const discoveryFailures: unknown[] = [];
-    let lowerAuthorityFulfilled = false;
-
-    // 0. Query HDT multiplexing transports first.
-    const hdtClientResults = await Promise.allSettled(
-      this.#hdtTransports.map(async transport => ({ clients: await transport.listClients(), id: transport.id })),
+    const hdtResults = await Promise.allSettled(
+      this.#hdtTransports.map(async transport => ({ id: transport.id, clients: await transport.listClients() })),
     );
-    const fulfilledHDTClientResults = hdtClientResults
-      .filter((r) => r.status === "fulfilled");
-    const hdtFulfilled = fulfilledHDTClientResults.length > 0;
-    if (!hdtFulfilled) {
-      discoveryFailures.push(
-        ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
-      );
-    } else {
-      lowerAuthorityFulfilled = true;
-      const hdtClients = fulfilledHDTClientResults.flatMap((r) => r.value.clients);
-      debug("Using clients from HDT transport: %o", hdtClients);
-      for (const r of fulfilledHDTClientResults) {
-        transports.push(r.value.id);
-      }
-      for (const { id, info } of hdtClients) {
-        if (!entries.some((e) => e.id === id)) {
-          entries.push({ id, info, type: "runtime" });
-        }
-      }
+    const discoveryFailures: unknown[] = hdtResults.filter(r => r.status === "rejected").map(r => r.reason);
+    const hdtProviders = hdtResults.filter(r => r.status === "fulfilled").filter(r => r.value.clients.length > 0);
+    const hdtClients = hdtProviders.flatMap(r => r.value.clients);
+    const skipLocal = hdtClients.length > 0;
+    const transports = hdtProviders.map(r => r.value.id);
+    let lowerAuthorityFulfilled = skipLocal;
+    if (skipLocal) debug("Using clients from HDT transport: %o", hdtClients);
+    for (const { id, info } of hdtClients) {
+      if (!entries.some(e => e.id === id)) entries.push({ id, info, type: "runtime" });
     }
 
-    // A failed HDT discovery does not release its physical device connection.
-    // Fail closed so callers see the HDT failure and unscoped probes do not run.
-    if (
-      !hdtFulfilled
-      && this.#deviceConnections.values().some(conn => conn.transport instanceof HDTTransport && !conn.isDisposed)
-    ) {
-      throwClientDiscoveryFailures(discoveryFailures);
-    }
-
-    // 0.5. Collect clients from transports with listClients().
+    // Collect clients from transports with listClients().
     // These are added to the entries list and do not contend with HDT.
     const clientListTransports = this.#transports
       .filter(t => !(t instanceof HDTTransport))
@@ -1024,7 +1000,7 @@ export class DevtoolDaemon {
         continue;
       }
       if (
-        hdtFulfilled
+        skipLocal
         && isTargetTransport(conn.transport)
         && !isSpecScopedTransport(conn.transport)
       ) {
@@ -1049,7 +1025,7 @@ export class DevtoolDaemon {
     const transportResults = await Promise.allSettled(
       this.#transports
         .filter(isTargetTransport)
-        .filter((transport) => !hdtFulfilled || isSpecScopedTransport(transport))
+        .filter((transport) => !skipLocal || isSpecScopedTransport(transport))
         .map(async (transport) => ({
           transport,
           targets: await transport.listAvailableTargets(),
