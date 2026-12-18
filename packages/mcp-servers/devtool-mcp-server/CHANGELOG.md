@@ -1,5 +1,13 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.2
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.3`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.2
+
 ## 0.19.1
 
 ### Patch Changes

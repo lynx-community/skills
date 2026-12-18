@@ -1,5 +1,13 @@
 # @lynx-js/devtool-connector
 
+## 0.21.2
+
+### Patch Changes
+
+- Updated dependency `plist` to `^5.2.2`.
+- Updated dependency `@rslib/core` to `^1.1.3`.
+- Try local device discovery when HDT and Aiden return no clients or fail, including after the HDT CLI stops. A local probe can interrupt an existing HDT connection.
+
 ## 0.21.1
 
 ### Patch Changes

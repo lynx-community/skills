@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-simulator
 
+## 0.0.6
+
+### Patch Changes
+
+- Use `agent-lynx` consistently in Skill references.
+
 ## 0.0.5
 
 ### Patch Changes

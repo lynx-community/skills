@@ -1,5 +1,11 @@
 # @lynx-js/skill-debug-info-remapping
 
+## 0.0.10
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.3`.
+
 ## 0.0.9
 
 ### Patch Changes

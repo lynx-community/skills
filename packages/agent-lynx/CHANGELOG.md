@@ -1,5 +1,14 @@
 # agent-lynx
 
+## 0.16.7
+
+### Patch Changes
+
+- Use `agent-lynx` consistently in Skill references.
+- Updated dependency `@rslib/core` to `^1.1.3`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.2
+
 ## 0.16.6
 
 ### Patch Changes
