@@ -2,7 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { Connector } from '@lynx-js/devtool-connector';
+import { Connector, GLOBAL_SWITCH_KEYS } from '@lynx-js/devtool-connector';
 import {
   type CommandClient,
   fail,
@@ -28,13 +28,16 @@ import { ReadableStream, WritableStream } from 'node:stream/web';
 import { test } from 'node:test';
 import { registerAppCommand } from '../src/commands/app.ts';
 import { registerCdpCommand } from '../src/commands/cdp.ts';
+import { registerEvaluateCommand } from '../src/commands/evaluate.ts';
 import { registerGlobalSwitchCommand } from '../src/commands/global-switch.ts';
 import { runOpenCommand } from '../src/commands/open.ts';
 import { runCommand } from '../src/commands/result.ts';
+import { registerTapCommand } from '../src/commands/tap.ts';
 import type { Context as CliContext } from '../src/commands/utils.ts';
 import {
   appCommandEffect,
   cdpCommandEffect,
+  clearCommandEffect,
   CliCommandClient,
   CliCommandError,
   CliOutput,
@@ -42,13 +45,23 @@ import {
   EffectConnector,
   evaluateCommandEffect,
   executeActionCommandEffect,
+  fillCommandEffect,
   fromCommandFailure,
+  getCommandEffect,
+  getSourceInfoCommandEffect,
   globalSwitchGetEffect,
+  globalSwitchListEffect,
   globalSwitchSetEffect,
+  inspectCommandEffect,
   listClientsCommandEffect,
   listSessionsCommandEffect,
+  longPressCommandEffect,
   openCommandEffect,
   runCliEffect,
+  scrollCommandEffect,
+  snapshotCommandEffect,
+  tapCommandEffect,
+  waitCommandEffect,
   waitForClientCommandEffect,
 } from '../src/effect/index.ts';
 import { wrapExpression } from '../src/evaluate-expression.ts';
@@ -74,9 +87,17 @@ function makeFakeEffectConnectorLayer(
     EffectConnector,
     Effect.gen(function*() {
       const connection = yield* Effect.orDie(connect(Effect.succeed(fc)));
+      const protoConn = { ...connection, protocolClientId: 1 };
       const service: EffectConnectorService = {
-        listClients: () => Effect.succeed([]),
-        connect: () => Effect.succeed(connection),
+        listClients: Effect.succeed(
+          [],
+        ) as unknown as EffectConnectorService['listClients'],
+        client: () =>
+          Effect.succeed({
+            connect: Effect.succeed(protoConn),
+          } as unknown as Effect.Success<
+            ReturnType<EffectConnectorService['client']>
+          >),
         withClient: <A, E, R>(
           _target: unknown,
           effect: Effect.Effect<A, E, R | ProtocolConnection>,
@@ -1158,9 +1179,17 @@ test('evaluateCommandEffect sends Debugger.enable + wrapped Runtime.evaluate on 
     EffectConnector,
     Effect.gen(function*() {
       const connection = yield* Effect.orDie(connect(Effect.succeed(fc)));
+      const protoConn = { ...connection, protocolClientId: 1 };
       const service: EffectConnectorService = {
-        listClients: () => Effect.succeed([]),
-        connect: () => Effect.succeed(connection),
+        listClients: Effect.succeed(
+          [],
+        ) as unknown as EffectConnectorService['listClients'],
+        client: () =>
+          Effect.succeed({
+            connect: Effect.succeed(protoConn),
+          } as unknown as Effect.Success<
+            ReturnType<EffectConnectorService['client']>
+          >),
         withClient: <A, E, R>(
           _target: unknown,
           effect: Effect.Effect<A, E, R | ProtocolConnection>,
@@ -1361,7 +1390,7 @@ test('executeActionCommandEffect executes ActionCore commands via CliCommandClie
   assert.equal(executed.length, 5);
 });
 
-test('executeActionCommandEffect and runCommand preserve CommandFailure code, reason, and metadata in Effect, JSON, and text modes', async (t) => {
+test('executeActionCommandEffect, tapCommandEffect, and registerTapCommand preserve CommandFailure code, reason, and metadata in Effect, JSON, and text modes', async (t) => {
   const failure = fail('tap', 'Element @e3 is stale', {
     reason: 'stale-ref',
     recoverable: true,
@@ -1374,22 +1403,31 @@ test('executeActionCommandEffect and runCommand preserve CommandFailure code, re
   } as unknown as CommandClient;
   const layer = CliCommandClient.layerFromCommandClient(commandClient);
 
-  const cliErr = await runCliEffect(
+  const execErr = await runCliEffect(
     Effect.flip(
       executeActionCommandEffect('tap', { ref: '@e3', snapshotAfter: false }),
     ),
     { layer },
   );
-  assert.equal(cliErr._tag, 'CliCommandError');
-  assert.equal(cliErr.code, 'DEVTOOL_SNAPSHOT_REF_STALE');
-  assert.equal(
-    (cliErr.cause as { reason?: string; } | undefined)?.reason,
-    'stale-ref',
+  const tapErr = await runCliEffect(
+    Effect.flip(
+      tapCommandEffect({ ref: '@e3', snapshotAfter: false }),
+    ),
+    { layer },
   );
-  assert.equal(cliErr.recoverable, true);
-  assert.equal(cliErr.retryable, false);
-  assert.equal(cliErr.outcome, 'not_sent');
-  assert.deepEqual(cliErr.nextActions, ['Run `agent-lynx snapshot` first.']);
+
+  for (const cliErr of [execErr, tapErr]) {
+    assert.equal(cliErr._tag, 'CliCommandError');
+    assert.equal(cliErr.code, 'DEVTOOL_SNAPSHOT_REF_STALE');
+    assert.equal(
+      (cliErr.cause as { reason?: string; } | undefined)?.reason,
+      'stale-ref',
+    );
+    assert.equal(cliErr.recoverable, true);
+    assert.equal(cliErr.retryable, false);
+    assert.equal(cliErr.outcome, 'not_sent');
+    assert.deepEqual(cliErr.nextActions, ['Run `agent-lynx snapshot` first.']);
+  }
 
   const jsonLines: string[] = [];
   const textErrors: string[] = [];
@@ -1405,21 +1443,18 @@ test('executeActionCommandEffect and runCommand preserve CommandFailure code, re
   );
 
   try {
-    await runCommand(
+    const program = new Command().name('agent-lynx');
+    registerTapCommand(program, {
+      transports: [],
+      commandClient,
+    });
+    await program.parseAsync([
+      'node',
+      'agent-lynx',
       'tap',
-      { json: true },
-      async () => {
-        const data = await runCliEffect(
-          executeActionCommandEffect('tap', {
-            ref: '@e3',
-            snapshotAfter: false,
-          }),
-          { layer },
-        );
-        return { ok: true, action: 'tap', data };
-      },
-      () => 'ok',
-    );
+      '@e3',
+      '--json',
+    ]);
   } finally {
     process.exitCode = undefined;
   }
@@ -1469,4 +1504,517 @@ test('executeActionCommandEffect and runCommand preserve CommandFailure code, re
   assert.match(textOutput, /DEVTOOL_SNAPSHOT_REF_STALE/);
   assert.match(textOutput, /Element @e3 is stale/);
   assert.match(textOutput, /Run `agent-lynx snapshot` first\./);
+});
+
+test('globalSwitchListEffect lists all global switches in one session and records telemetry', async () => {
+  const fc = await Effect.runPromise(makeFrameConnection<never>());
+  const output = CliOutput.makeCapture();
+  const telemetry = CliTelemetry.makeCapture();
+
+  const responder = Effect.runFork(
+    Effect.gen(function*() {
+      for (let i = 0; i < GLOBAL_SWITCH_KEYS.length; i++) {
+        const msg = (yield* fc.takeMessage) as {
+          event: string;
+          data: {
+            type: string;
+            id?: number;
+            data: {
+              message: { global_key?: string; };
+            };
+          };
+        };
+        const key = msg.data.data.message.global_key;
+        yield* fc.send({
+          event: 'Customized',
+          data: {
+            type: 'GetGlobalSwitch',
+            id: msg.data.id,
+            data: {
+              client_id: -1,
+              session_id: -1,
+              message: key === 'enable_devtool' ? 'true' : 'false',
+            },
+          },
+        });
+      }
+    }),
+  );
+
+  const layer = Layer.mergeAll(
+    makeFakeEffectConnectorLayer(fc),
+    output.layer,
+    telemetry.layer,
+  );
+
+  const result = await runCliEffect(
+    globalSwitchListEffect({ clientId: 'client-1' }),
+    { layer },
+  );
+  await Effect.runPromise(Fiber.join(responder));
+
+  assert.equal(result.switches.length, GLOBAL_SWITCH_KEYS.length);
+  const devtoolEntry = result.switches.find((s) => s.key === 'enable_devtool');
+  assert.deepEqual(devtoolEntry, { key: 'enable_devtool', value: true });
+  assert.deepEqual(JSON.parse(output.lines[0]!), result);
+  assert.equal(
+    telemetry.events[0]!.code,
+    MonitorCode.COMMAND_GLOBAL_SWITCH_LIST,
+  );
+  assert.equal(
+    telemetry.events[1]!.code,
+    MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS,
+  );
+  assert.equal(telemetry.events[1]!.data['m1'], result.switches.length);
+});
+
+test('globalSwitchListEffect decodes legacy null switches as false under failFast and rejects malformed payloads', async () => {
+  // (a) failFast: true — "null" and { global_value: "null" } succeed with false
+  {
+    const fc = await Effect.runPromise(makeFrameConnection<never>());
+    const output = CliOutput.makeCapture();
+    const telemetry = CliTelemetry.makeCapture();
+
+    const responder = Effect.runFork(
+      Effect.gen(function*() {
+        for (let i = 0; i < GLOBAL_SWITCH_KEYS.length; i++) {
+          const msg = (yield* fc.takeMessage) as {
+            data: {
+              id?: number;
+              data: { message: { global_key?: string; }; };
+            };
+          };
+          const message = i === 0
+            ? 'null'
+            : i === 1
+            ? { global_value: 'null' }
+            : 'true';
+          yield* fc.send({
+            event: 'Customized',
+            data: {
+              type: 'GetGlobalSwitch',
+              id: msg.data.id,
+              data: { client_id: -1, session_id: -1, message },
+            },
+          });
+        }
+      }),
+    );
+
+    const result = await runCliEffect(
+      globalSwitchListEffect({ clientId: 'client-1', failFast: true }),
+      {
+        layer: Layer.mergeAll(
+          makeFakeEffectConnectorLayer(fc),
+          output.layer,
+          telemetry.layer,
+        ),
+      },
+    );
+    await Effect.runPromise(Fiber.join(responder));
+
+    assert.equal(result.switches[0]?.value, false);
+    assert.equal(result.switches[1]?.value, false);
+    assert.equal(result.switches[2]?.value, true);
+  }
+
+  // (b) failFast: true — genuinely malformed payload { message: 123 } fails immediately with DEVTOOL_PROTOCOL_MALFORMED
+  {
+    const fc = await Effect.runPromise(makeFrameConnection<never>());
+    const output = CliOutput.makeCapture();
+    const telemetry = CliTelemetry.makeCapture();
+
+    const responder = Effect.runFork(
+      Effect.gen(function*() {
+        const msg = (yield* fc.takeMessage) as {
+          data: { id?: number; };
+        };
+        yield* fc.send({
+          event: 'Customized',
+          data: {
+            type: 'GetGlobalSwitch',
+            id: msg.data.id,
+            data: { client_id: -1, session_id: -1, message: 123 },
+          },
+        });
+      }),
+    );
+
+    const err = await runCliEffect(
+      Effect.flip(
+        globalSwitchListEffect({ clientId: 'client-1', failFast: true }),
+      ),
+      {
+        layer: Layer.mergeAll(
+          makeFakeEffectConnectorLayer(fc),
+          output.layer,
+          telemetry.layer,
+        ),
+      },
+    );
+    await Effect.runPromise(Fiber.join(responder));
+
+    assert.equal(err._tag, 'CliCommandError');
+    assert.equal(err.code, 'DEVTOOL_PROTOCOL_MALFORMED');
+  }
+
+  // (c) failFast: false (default) — null switches decode to false, malformed key records error and continues
+  {
+    const fc = await Effect.runPromise(makeFrameConnection<never>());
+    const output = CliOutput.makeCapture();
+    const telemetry = CliTelemetry.makeCapture();
+
+    const responder = Effect.runFork(
+      Effect.gen(function*() {
+        for (let i = 0; i < GLOBAL_SWITCH_KEYS.length; i++) {
+          const msg = (yield* fc.takeMessage) as {
+            data: { id?: number; };
+          };
+          const message = i === 0
+            ? 'null'
+            : i === 1
+            ? { global_value: 'null' }
+            : i === 2
+            ? 123
+            : 'true';
+          yield* fc.send({
+            event: 'Customized',
+            data: {
+              type: 'GetGlobalSwitch',
+              id: msg.data.id,
+              data: { client_id: -1, session_id: -1, message },
+            },
+          });
+        }
+      }),
+    );
+
+    const result = await runCliEffect(
+      globalSwitchListEffect({ clientId: 'client-1' }),
+      {
+        layer: Layer.mergeAll(
+          makeFakeEffectConnectorLayer(fc),
+          output.layer,
+          telemetry.layer,
+        ),
+      },
+    );
+    await Effect.runPromise(Fiber.join(responder));
+
+    assert.equal(result.switches.length, GLOBAL_SWITCH_KEYS.length);
+    assert.equal(result.switches[0]?.value, false);
+    assert.equal(result.switches[1]?.value, false);
+    assert.equal(result.switches[2]?.value, undefined);
+    assert.ok(typeof result.switches[2]?.error === 'string');
+    assert.equal(result.switches[3]?.value, true);
+  }
+});
+
+test('Commander evaluate and global-switch list run through controlled transports', async (t) => {
+  const printedLines: string[] = [];
+  t.mock.method(console, 'log', (line: unknown) => {
+    printedLines.push(String(line));
+  });
+
+  const controlledTransport: Transport = {
+    id: 'controlled-wire-2',
+    async close() {},
+    async listAvailableTargets() {
+      return [{ deviceId: 'wire-dev-2', port: 9200 }];
+    },
+    connect: async <TInput, TOutput>() => {
+      let enqueue!: (chunk: TOutput) => void;
+      const readable = new ReadableStream<TOutput>({
+        start(controller) {
+          enqueue = (chunk) => controller.enqueue(chunk);
+        },
+      });
+      const writable = new WritableStream<TInput>({
+        write(chunk) {
+          const envelope = chunk as Record<string, unknown>;
+          const data = envelope['data'] as Record<string, unknown> | undefined;
+          if (envelope['event'] === 'Customized' && data?.['type'] === 'CDP') {
+            const inner = data['data'] as {
+              session_id: number;
+              message: { id: number; method: string; };
+            };
+            enqueue({
+              event: 'Customized',
+              data: {
+                type: 'CDP',
+                data: {
+                  client_id: -1,
+                  session_id: inner.session_id,
+                  message: inner.message.method === 'Debugger.enable'
+                    ? { id: inner.message.id, result: {} }
+                    : {
+                      id: inner.message.id,
+                      result: { result: { type: 'number', value: 42 } },
+                    },
+                },
+              },
+            } as TOutput);
+          } else if (
+            envelope['event'] === 'Customized'
+            && data?.['type'] === 'GetGlobalSwitch'
+          ) {
+            const inner = data['data'] as {
+              message: { global_key?: string; };
+            };
+            enqueue({
+              event: 'Customized',
+              data: {
+                type: 'GetGlobalSwitch',
+                id: data['id'],
+                data: {
+                  client_id: -1,
+                  session_id: -1,
+                  message: inner.message.global_key === 'enable_devtool'
+                    ? 'true'
+                    : 'null',
+                },
+              },
+            } as TOutput);
+          }
+        },
+      });
+      return {
+        readable,
+        writable,
+        async [Symbol.asyncDispose]() {},
+      };
+    },
+  };
+
+  const clientId = 'controlled-wire-2:wire-dev-2:9200';
+  const context: CliContext = {
+    transports: [controlledTransport],
+  };
+
+  const program = new Command();
+  registerEvaluateCommand(program, context);
+  registerGlobalSwitchCommand(program, context);
+
+  // 1. evaluate
+  await program.parseAsync([
+    'node',
+    'agent-lynx',
+    'evaluate',
+    '21 * 2',
+    '-c',
+    clientId,
+    '-s',
+    '9',
+    '--thread',
+    'main',
+  ]);
+  assert.deepEqual(JSON.parse(printedLines[0]!), {
+    result: { type: 'number', value: 42 },
+  });
+
+  // 2. global-switch list
+  await program.parseAsync([
+    'node',
+    'agent-lynx',
+    'global-switch',
+    'list',
+    '-c',
+    clientId,
+  ]);
+  const listOutput = JSON.parse(printedLines[1]!) as {
+    switches: Array<{ key: string; value?: boolean; }>;
+  };
+  assert.equal(listOutput.switches.length, GLOBAL_SWITCH_KEYS.length);
+  assert.deepEqual(
+    listOutput.switches.find((s) => s.key === 'enable_devtool'),
+    { key: 'enable_devtool', value: true },
+  );
+  assert.deepEqual(
+    listOutput.switches.find((s) => s.key !== 'enable_devtool')?.value,
+    false,
+  );
+});
+
+test('inspectCommandEffect prints inspector URL and records telemetry', async () => {
+  const output = CliOutput.makeCapture();
+  const telemetry = CliTelemetry.makeCapture();
+
+  const url = await runCliEffect(
+    inspectCommandEffect({
+      clientId: 'client 1',
+      sessionId: 7,
+      port: 22000,
+    }),
+    {
+      layer: Layer.mergeAll(output.layer, telemetry.layer),
+    },
+  );
+
+  assert.equal(
+    url,
+    'http://127.0.0.1:22000/devtool/connector/inspector?clientId=client%201&sessionId=7',
+  );
+  assert.deepEqual(output.lines, [url]);
+  assert.equal(telemetry.events.length, 1);
+  assert.equal(telemetry.events[0]!.code, MonitorCode.COMMAND_OPEN);
+});
+
+test('snapshot/tap/long-press/fill/clear/scroll/get/get-source-info/wait command effects delegate to CliCommandClient', async () => {
+  const executed: Array<{ command: string; params: unknown; }> = [];
+  const commandClient = {
+    async execute(command: string, params: unknown) {
+      executed.push({ command, params });
+      return {
+        ok: true,
+        action: command,
+        data: { command, params },
+      };
+    },
+    async *stream(command: string, params: unknown) {
+      executed.push({ command, params });
+      yield { ok: true, action: 'wait-progress', data: { elapsedMs: 100 } };
+      yield {
+        ok: true,
+        action: 'wait',
+        data: { by: 'text', query: 'Ready', elapsedMs: 250 },
+      };
+    },
+  } as unknown as CommandClient;
+
+  const layer = CliCommandClient.layerFromCommandClient(commandClient);
+
+  const snap = await runCliEffect(
+    snapshotCommandEffect({ visibleOnly: true }),
+    { layer },
+  );
+  assert.deepEqual(snap, {
+    command: 'snapshot',
+    params: { visibleOnly: true },
+  });
+
+  const tap = await runCliEffect(
+    tapCommandEffect({ ref: '@e1', snapshotAfter: false }),
+    { layer },
+  );
+  assert.deepEqual(tap, {
+    command: 'tap',
+    params: { ref: '@e1', snapshotAfter: false },
+  });
+
+  const longPress = await runCliEffect(
+    longPressCommandEffect({ ref: '@e1', duration: 600, snapshotAfter: false }),
+    { layer },
+  );
+  assert.deepEqual(longPress, {
+    command: 'long-press',
+    params: { ref: '@e1', duration: 600, snapshotAfter: false },
+  });
+
+  const fill = await runCliEffect(
+    fillCommandEffect({ ref: '@e1', text: 'hi', snapshotAfter: false }),
+    { layer },
+  );
+  assert.deepEqual(fill, {
+    command: 'fill',
+    params: { ref: '@e1', text: 'hi', snapshotAfter: false },
+  });
+
+  const clear = await runCliEffect(
+    clearCommandEffect({ ref: '@e1', snapshotAfter: false }),
+    { layer },
+  );
+  assert.deepEqual(clear, {
+    command: 'clear',
+    params: { ref: '@e1', snapshotAfter: false },
+  });
+
+  const scroll = await runCliEffect(
+    scrollCommandEffect({
+      ref: '@e2',
+      direction: 'down',
+      snapshotAfter: false,
+    }),
+    { layer },
+  );
+  assert.deepEqual(scroll, {
+    command: 'scroll',
+    params: { ref: '@e2', direction: 'down', snapshotAfter: false },
+  });
+
+  const getText = await runCliEffect(
+    getCommandEffect({ kind: 'text', params: { ref: '@e1' } }),
+    { layer },
+  );
+  assert.deepEqual(getText, {
+    command: 'get-text',
+    params: { ref: '@e1' },
+  });
+
+  const getStyle = await runCliEffect(
+    getCommandEffect({
+      kind: 'style',
+      params: { ref: '@e1', property: ['color'] },
+    }),
+    { layer },
+  );
+  assert.deepEqual(getStyle, {
+    command: 'get-style',
+    params: { ref: '@e1', property: ['color'] },
+  });
+
+  const sourceInfo = await runCliEffect(
+    getSourceInfoCommandEffect({ ref: '@e1' }),
+    { layer },
+  );
+  assert.deepEqual(sourceInfo, {
+    command: 'get-source-info',
+    params: { ref: '@e1' },
+  });
+
+  const wait = await runCliEffect(
+    waitCommandEffect({ text: 'Ready', timeout: 5000, interval: 500 }),
+    { layer },
+  );
+  assert.deepEqual(wait, {
+    by: 'text',
+    query: 'Ready',
+    elapsedMs: 250,
+  });
+
+  assert.deepEqual(
+    executed.map((e) => e.command),
+    [
+      'snapshot',
+      'tap',
+      'long-press',
+      'fill',
+      'clear',
+      'scroll',
+      'get-text',
+      'get-style',
+      'get-source-info',
+      'wait',
+    ],
+  );
+});
+
+test('waitCommandEffect fails with CliCommandError (empty-stream) when stream ends without final event', async () => {
+  const commandClient = {
+    async *stream() {
+      yield { ok: true, action: 'wait-progress', data: { elapsedMs: 100 } };
+    },
+  } as unknown as CommandClient;
+
+  const err = await runCliEffect(
+    Effect.flip(
+      waitCommandEffect({ text: 'Never', timeout: 1000, interval: 200 }),
+    ),
+    { layer: CliCommandClient.layerFromCommandClient(commandClient) },
+  );
+
+  assert.equal(err._tag, 'CliCommandError');
+  assert.equal(
+    (err.cause as { reason?: string; } | undefined)?.reason,
+    'empty-stream',
+  );
 });

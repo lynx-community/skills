@@ -2,15 +2,17 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import {
-  collectConsoleMessages,
-  formatConsoleMessage,
-} from '@lynx-js/devtool-connector/_internal/command';
+import { formatConsoleMessage } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
 import * as z from 'zod';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const ListConsole = /*#__PURE__*/ defineTool({
+export const ListConsole = /*#__PURE__*/ defineEffectTool({
   name: 'Runtime_listConsole',
   description: 'List console messages with UTC time, level, and VM thread.',
   schema: {
@@ -37,22 +39,23 @@ export const ListConsole = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params, extra }, response, context) {
-    const messages = await collectConsoleMessages(
-      context.connector(),
-      params.clientId,
-      params.sessionId,
-      {
-        offset: params.offset,
-        limit: params.limit,
-        includeStackTraces: params.includeStackTraces,
-        levels: params.level,
-        threads: params.thread,
-        trackPageEnable: true,
-        signal: extra.signal,
-      },
-    );
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const messages = yield* connector.collectConsoleMessages(
+        params.clientId,
+        params.sessionId,
+        {
+          offset: params.offset,
+          limit: params.limit,
+          includeStackTraces: params.includeStackTraces,
+          levels: params.level,
+          threads: params.thread,
+          trackPageEnable: true,
+        },
+      );
 
-    response.appendLines(...messages.map(formatConsoleMessage));
-  },
+      yield* response.appendLines(...messages.map(formatConsoleMessage));
+    }),
 });

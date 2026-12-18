@@ -1,25 +1,28 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { Cause, ConfigProvider, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Fiber, Layer, Option, Scope, Stream } from "effect";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { WebSocketServer } from "ws";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import * as Cdp from "../src/effect/cdp.ts";
-import { ProtocolConnection } from "../src/effect/connection.ts";
+import { ConnectionTransportError, connectMessages, ProtocolConnection } from "../src/effect/connection.ts";
 import { EffectConnector } from "../src/effect/connector.ts";
 import {
   connectTcpRaw,
+  connectWebSocketMessages,
   EffectTransportError,
   layerConnectorFromEffectTransports,
   makeDesktopEffectTransport,
   toLegacyTargetTransport,
 } from "../src/effect/transport.ts";
 import { DaemonTransport } from "../src/transport/daemon.ts";
+import { DesktopTransport } from "../src/transport/desktop.ts";
 import { encodePeertalkMessage } from "../src/transport/peertalk.ts";
 
 interface PeertalkServerController {
@@ -803,4 +806,288 @@ test("layerConnectorFromEffectTransports preserves injected ConfigProvider and c
   assert.equal(finalizerRan, true);
   assert.equal(completedLate, false);
   assert.equal(connectAttempted, false);
+});
+
+async function startWebSocketServer(
+  onConnection: (ws: import("ws").WebSocket) => void,
+): Promise<{ readonly port: number; readonly url: string; close(): Promise<void> }> {
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  wss.on("connection", onConnection);
+  await new Promise<void>((resolve, reject) => {
+    wss.once("listening", () => {
+      wss.off("error", reject);
+      resolve();
+    });
+    wss.once("error", reject);
+  });
+  const address = wss.address();
+  assert(address !== null && typeof address !== "string");
+  return {
+    port: address.port,
+    url: `ws://127.0.0.1:${address.port}`,
+    close: async () => {
+      for (const client of wss.clients) {
+        client.terminate();
+      }
+      await new Promise<void>(resolve => wss.close(() => resolve()));
+    },
+  };
+}
+
+test("connectWebSocketMessages exchanges JSON messages via connectMessages and closes cleanly on Scope release", async t => {
+  let serverClosed = false;
+  let serverClosedResolve: (() => void) | undefined;
+  const serverClosedPromise = new Promise<void>(resolve => {
+    serverClosedResolve = resolve;
+  });
+
+  const server = await startWebSocketServer(ws => {
+    ws.on("message", data => {
+      const parsed = JSON.parse(data.toString("utf8")) as { id: number; ping: string };
+      ws.send(JSON.stringify({ id: parsed.id, pong: parsed.ping }));
+    });
+    ws.once("close", () => {
+      serverClosed = true;
+      serverClosedResolve?.();
+    });
+  });
+  t.after(() => server.close());
+
+  const reply = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function*() {
+        const conn = yield* connectMessages(connectWebSocketMessages(server.url));
+        return yield* conn.request(
+          { id: 1, ping: "hello-ws" },
+          msg => {
+            const rec = msg as { id?: number; pong?: string };
+            return rec.id === 1 && rec.pong !== undefined ? Option.some(rec.pong) : Option.none();
+          },
+        );
+      }),
+    ),
+  );
+
+  assert.equal(reply, "hello-ws");
+  await serverClosedPromise;
+  assert.equal(serverClosed, true);
+});
+
+test("connectWebSocketMessages fails with ConnectFailed on unreachable port and ReadFailed on malformed JSON", async t => {
+  const closedPort = await getClosedEphemeralPort();
+  const connectErr = await Effect.runPromise(
+    Effect.scoped(connectWebSocketMessages(`ws://127.0.0.1:${closedPort}`)).pipe(Effect.flip),
+  );
+  assert(connectErr instanceof EffectTransportError);
+  assert.equal(connectErr.reason, "ConnectFailed");
+
+  const badJsonServer = await startWebSocketServer(ws => {
+    ws.send("not-valid-json{{{");
+  });
+  t.after(() => badJsonServer.close());
+
+  const readErr = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function*() {
+        const raw = yield* connectWebSocketMessages(badJsonServer.url);
+        return yield* raw.readable.pipe(Stream.runCollect, Effect.flip);
+      }),
+    ),
+  );
+  assert(readErr instanceof EffectTransportError);
+  assert.equal(readErr.reason, "ReadFailed");
+});
+
+test("connectWebSocketMessages terminates WebSocket promptly when interrupted during handshake", async t => {
+  // Raw TCP server that accepts connections but never completes the HTTP/WS upgrade handshake.
+  let serverSocketClosed = false;
+  let serverSocketClosedResolve: (() => void) | undefined;
+  const serverSocketClosedPromise = new Promise<void>(resolve => {
+    serverSocketClosedResolve = resolve;
+  });
+  const hangingServer = net.createServer(socket => {
+    socket.resume();
+    socket.once("close", () => {
+      serverSocketClosed = true;
+      serverSocketClosedResolve?.();
+    });
+  });
+  await new Promise<void>(resolve => hangingServer.listen(0, "127.0.0.1", resolve));
+  const addr = hangingServer.address();
+  assert(addr !== null && typeof addr !== "string");
+  t.after(() => new Promise<void>(resolve => hangingServer.close(() => resolve())));
+
+  const exit = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function*() {
+        const fiber = yield* Effect.forkScoped(
+          connectWebSocketMessages(`ws://127.0.0.1:${addr.port}`, { setupTimeout: "5 seconds" }),
+        );
+        yield* Effect.sleep("30 millis");
+        yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
+      }),
+    ),
+  );
+  assert(Exit.isFailure(exit));
+  await serverSocketClosedPromise;
+  assert.equal(serverSocketClosed, true);
+});
+
+test("connectWebSocketMessages retains pre-subscription abnormal close and fails writes after close", async t => {
+  let serverWs: import("ws").WebSocket | undefined;
+  const server = await startWebSocketServer(ws => {
+    serverWs = ws;
+  });
+  t.after(() => server.close());
+
+  const err = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function*() {
+        const raw = yield* connectWebSocketMessages(server.url);
+        // Trigger abnormal close (1011) before readable subscribes.
+        serverWs?.close(1011, "server boom");
+        yield* Effect.sleep("30 millis");
+        const writeErr = yield* raw.write({ hello: "after-close" }).pipe(Effect.flip);
+        assert(writeErr instanceof EffectTransportError);
+        assert.equal(writeErr.reason, "WriteFailed");
+
+        const conn = yield* connectMessages(Effect.succeed(raw));
+        return yield* conn.closed.pipe(Effect.flip);
+      }),
+    ),
+  );
+
+  assert(err instanceof ConnectionTransportError);
+  assert.equal(err.operation, "read");
+});
+
+test("DesktopTransport delegates through Effect TCP/Peertalk transport", async t => {
+  const server = await startPeertalkServer((raw, socket) => {
+    const msg = raw as { event?: string; data?: { type?: string; data?: { message?: string; session_id?: number } } };
+    if (msg.event === "Customized" && msg.data?.type === "CDP") {
+      const cdp = JSON.parse(msg.data.data?.message ?? "{}") as { id: number };
+      sendPeertalk(socket, {
+        event: "Customized",
+        data: {
+          type: "CDP",
+          data: {
+            session_id: msg.data.data?.session_id ?? 1,
+            message: JSON.stringify({ id: cdp.id, result: { via: "desktop-effect" } }),
+          },
+        },
+      });
+    }
+  });
+  t.after(() => server.close());
+
+  const transport = new DesktopTransport(false);
+  const conn = await transport.connect({ deviceId: "localhost", port: server.port });
+  t.after(() => conn[Symbol.asyncDispose]());
+
+  const writer = conn.writable.getWriter();
+  const reader = conn.readable.getReader();
+  try {
+    await writer.write({
+      event: "Customized",
+      data: {
+        type: "CDP",
+        sender: server.port,
+        data: {
+          session_id: 1,
+          message: JSON.stringify({ id: 7, method: "Runtime.enable" }),
+        },
+      },
+    });
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    const envelope = value as { data?: { data?: { message?: string } } };
+    assert.deepEqual(JSON.parse(envelope.data?.data?.message ?? "{}"), {
+      id: 7,
+      result: { via: "desktop-effect" },
+    });
+  } finally {
+    reader.releaseLock();
+    writer.releaseLock();
+  }
+});
+
+test("connectWebSocketMessages delivers 302-frame burst without drops or pause deadlock", async t => {
+  const total = 302;
+  const server = await startWebSocketServer(ws => {
+    for (let i = 0; i < total; i += 1) {
+      ws.send(JSON.stringify({ seq: i }));
+    }
+    ws.close(1000, "done");
+  });
+  t.after(() => server.close());
+
+  const received = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function*() {
+        const raw = yield* connectWebSocketMessages(server.url);
+        const seqs: Array<number> = [];
+        yield* raw.readable.pipe(
+          Stream.mapEffect(msg =>
+            Effect.gen(function*() {
+              const seq = (msg as { seq: number }).seq;
+              seqs.push(seq);
+              if (seq === 0) {
+                yield* Effect.sleep("50 millis");
+              }
+            })
+          ),
+          Stream.runDrain,
+        );
+        return seqs;
+      }),
+    ),
+  );
+
+  assert.equal(received.length, total);
+  for (let i = 0; i < total; i += 1) {
+    assert.equal(received[i], i);
+  }
+});
+
+test("connectWebSocketMessages closes promptly after Stream.runHead early unsubscribe", async t => {
+  const server = await startWebSocketServer(ws => {
+    ws.send(JSON.stringify({ first: true }));
+    ws.send(JSON.stringify({ second: true }));
+  });
+  t.after(() => server.close());
+
+  const start = Date.now();
+  const head = await Effect.runPromise(
+    Effect.scoped(
+      connectWebSocketMessages(server.url).pipe(
+        Effect.flatMap(raw => Stream.runHead(raw.readable)),
+      ),
+    ),
+  );
+  const elapsedMs = Date.now() - start;
+
+  assert.deepEqual(head, Option.some({ first: true }));
+  assert.ok(elapsedMs < 1000, `expected < 1000ms, got ${elapsedMs}ms`);
+});
+
+test("connectWebSocketMessages fails with typed error on malformed JSON and closes promptly", async t => {
+  const server = await startWebSocketServer(ws => {
+    ws.send("{bad");
+  });
+  t.after(() => server.close());
+
+  const start = Date.now();
+  const err = await Effect.runPromise(
+    Effect.scoped(
+      connectWebSocketMessages(server.url).pipe(
+        Effect.flatMap(raw => raw.readable.pipe(Stream.runCollect, Effect.flip)),
+      ),
+    ),
+  );
+  const elapsedMs = Date.now() - start;
+
+  assert(err instanceof EffectTransportError);
+  assert.equal(err.reason, "ReadFailed");
+  assert.ok(elapsedMs < 1000, `expected < 1000ms, got ${elapsedMs}ms`);
 });
