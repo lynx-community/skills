@@ -5,6 +5,7 @@
 import { Connector } from '@lynx-js/devtool-connector';
 import {
   type CommandClient,
+  fail,
   HttpCommandClient,
   InProcessCommandClient,
 } from '@lynx-js/devtool-connector/_internal/command';
@@ -28,7 +29,8 @@ import { test } from 'node:test';
 import { registerAppCommand } from '../src/commands/app.ts';
 import { registerCdpCommand } from '../src/commands/cdp.ts';
 import { registerGlobalSwitchCommand } from '../src/commands/global-switch.ts';
-import { fail, runCommand } from '../src/commands/result.ts';
+import { runOpenCommand } from '../src/commands/open.ts';
+import { runCommand } from '../src/commands/result.ts';
 import type { Context as CliContext } from '../src/commands/utils.ts';
 import {
   appCommandEffect,
@@ -38,14 +40,18 @@ import {
   CliOutput,
   CliTelemetry,
   EffectConnector,
+  evaluateCommandEffect,
+  executeActionCommandEffect,
   fromCommandFailure,
   globalSwitchGetEffect,
   globalSwitchSetEffect,
   listClientsCommandEffect,
   listSessionsCommandEffect,
+  openCommandEffect,
   runCliEffect,
   waitForClientCommandEffect,
 } from '../src/effect/index.ts';
+import { wrapExpression } from '../src/evaluate-expression.ts';
 import { MonitorCode } from '../src/telemetry.ts';
 
 function createSampleClient(id = 'client-1'): Client {
@@ -1059,4 +1065,408 @@ test('fromCommandFailure -> runCliEffect -> runCommand preserves custom CommandF
   assert.equal(second.error?.reason, 'custom');
   assert.equal(second.error?.recoverable, false);
   assert.deepEqual(second.error?.nextActions, []);
+});
+
+test('openCommandEffect and runOpenCommand preserve telemetry, output, and error parity', async () => {
+  const url = 'lynx://example/page';
+  const response = {
+    event: 'Customized',
+    data: {
+      type: 'SessionList',
+      data: [{ session_id: 7, type: 'lynx', url }],
+    },
+  };
+  const calls: Array<{ command: string; params: unknown; }> = [];
+  const commandClient = {
+    async execute(command: string, params: unknown) {
+      calls.push({ command, params });
+      return { ok: true, data: { response } };
+    },
+  } as unknown as CommandClient;
+
+  const output = CliOutput.makeCapture();
+  const telemetry = CliTelemetry.makeCapture();
+
+  await runCliEffect(openCommandEffect({ url, clientId: 'client-1' }), {
+    layer: Layer.mergeAll(
+      output.layer,
+      telemetry.layer,
+      CliCommandClient.layerFromCommandClient(commandClient),
+    ),
+  });
+
+  assert.deepEqual(calls, [
+    { command: 'open', params: { url, clientId: 'client-1' } },
+  ]);
+  assert.equal(output.lines.length, 1);
+  assert.deepEqual(JSON.parse(output.lines[0]!), response);
+  assert.deepEqual(telemetry.events, [
+    { code: MonitorCode.COMMAND_OPEN, data: {} },
+    { code: MonitorCode.COMMAND_OPEN_SUCCESS, data: { d1: url } },
+  ]);
+
+  const openLines: string[] = [];
+  const openEvents: Array<{ code: number; data: Record<string, unknown>; }> =
+    [];
+  await runOpenCommand(commandClient, url, 'client-2', {
+    logMonitor: (code, data) => {
+      openEvents.push({ code, data: data as Record<string, unknown> });
+    },
+    print: (line) => {
+      openLines.push(line);
+    },
+  });
+  assert.deepEqual(JSON.parse(openLines[0]!), response);
+  assert.deepEqual(openEvents, [
+    { code: MonitorCode.COMMAND_OPEN, data: {} },
+    { code: MonitorCode.COMMAND_OPEN_SUCCESS, data: { d1: url } },
+  ]);
+
+  const failingClient = {
+    async execute() {
+      return {
+        ok: false,
+        error: { reason: 'failed', message: 'Open failed' },
+      };
+    },
+  } as unknown as CommandClient;
+
+  await assert.rejects(
+    runCliEffect(openCommandEffect({ url }), {
+      layer: Layer.mergeAll(
+        output.layer,
+        telemetry.layer,
+        CliCommandClient.layerFromCommandClient(failingClient),
+      ),
+    }),
+    { message: 'Open failed' },
+  );
+  await assert.rejects(
+    runOpenCommand(failingClient, url, undefined, {
+      logMonitor: () => {},
+      print: () => {},
+    }),
+    { message: 'Open failed' },
+  );
+});
+
+test('evaluateCommandEffect sends Debugger.enable + wrapped Runtime.evaluate on 1 connection for background and unwrapped Main for main thread', async () => {
+  const client = createSampleClient();
+  const fc = Effect.runSync(makeFrameConnection<never>());
+  let connectCount = 0;
+  const connectorLayer: Layer.Layer<EffectConnector> = Layer.effect(
+    EffectConnector,
+    Effect.gen(function*() {
+      const connection = yield* Effect.orDie(connect(Effect.succeed(fc)));
+      const service: EffectConnectorService = {
+        listClients: () => Effect.succeed([]),
+        connect: () => Effect.succeed(connection),
+        withClient: <A, E, R>(
+          _target: unknown,
+          effect: Effect.Effect<A, E, R | ProtocolConnection>,
+        ) =>
+          Effect.suspend(() => {
+            connectCount += 1;
+            return Effect.provideService(
+              effect,
+              ProtocolConnection,
+              connection,
+            );
+          }),
+      } as unknown as EffectConnectorService;
+      return service;
+    }),
+  );
+
+  const output = CliOutput.makeCapture();
+  const telemetry = CliTelemetry.makeCapture();
+  const layer = Layer.mergeAll(output.layer, telemetry.layer, connectorLayer);
+
+  const received: Array<{
+    method: string;
+    params?: Record<string, unknown>;
+    sessionId?: string;
+  }> = [];
+
+  const responder = Effect.runFork(
+    Effect.gen(function*() {
+      for (let i = 0; i < 3; i++) {
+        const msg = (yield* fc.takeMessage) as {
+          event: string;
+          data: {
+            type: string;
+            data: {
+              session_id: number;
+              message: {
+                id: number;
+                method: string;
+                params?: Record<string, unknown>;
+                sessionId?: string;
+              };
+            };
+          };
+        };
+        const inner = msg.data.data.message;
+        received.push({
+          method: inner.method,
+          ...(inner.params === undefined ? {} : { params: inner.params }),
+          ...(inner.sessionId === undefined
+            ? {}
+            : { sessionId: inner.sessionId }),
+        });
+
+        const result = inner.method === 'Debugger.enable'
+          ? {}
+          : { result: { type: 'number', value: i === 1 ? 2 : 4 } };
+
+        yield* fc.send({
+          event: 'Customized',
+          data: {
+            type: 'CDP',
+            data: {
+              session_id: msg.data.data.session_id,
+              message: {
+                id: inner.id,
+                result,
+              },
+            },
+          },
+        });
+      }
+    }),
+  );
+
+  const { bgResult, mainResult } = await runCliEffect(
+    Effect.gen(function*() {
+      const bg = yield* evaluateCommandEffect({
+        clientId: client.id,
+        sessionId: 7,
+        expression: '1 + 1',
+      });
+      assert.equal(connectCount, 1);
+      assert.deepEqual(bg, { result: { type: 'number', value: 2 } });
+
+      const main = yield* evaluateCommandEffect({
+        clientId: client.id,
+        sessionId: 7,
+        expression: '2 + 2',
+        thread: 'main',
+      });
+      assert.equal(connectCount, 2);
+      assert.deepEqual(main, { result: { type: 'number', value: 4 } });
+
+      return { bgResult: bg, mainResult: main };
+    }),
+    { layer },
+  );
+
+  await Effect.runPromise(Fiber.join(responder));
+
+  assert.equal(received.length, 3);
+  assert.equal(received[0]!.method, 'Debugger.enable');
+  assert.equal(received[1]!.method, 'Runtime.evaluate');
+  assert.equal(received[1]!.params?.['expression'], wrapExpression('1 + 1'));
+  assert.equal(received[1]!.sessionId, undefined);
+  assert.equal(received[2]!.method, 'Runtime.evaluate');
+  assert.equal(received[2]!.params?.['expression'], '2 + 2');
+  assert.equal(received[2]!.sessionId, 'Main');
+
+  assert.equal(output.lines.length, 2);
+  assert.deepEqual(JSON.parse(output.lines[0]!), bgResult);
+  assert.deepEqual(JSON.parse(output.lines[1]!), mainResult);
+  assert.equal(
+    telemetry.events.filter((e) => e.code === MonitorCode.COMMAND_CDP).length,
+    2,
+  );
+  assert.equal(
+    telemetry.events.filter((e) => e.code === MonitorCode.COMMAND_CDP_SUCCESS)
+      .length,
+    2,
+  );
+});
+
+test('executeActionCommandEffect executes ActionCore commands via CliCommandClient', async () => {
+  const executed: Array<{ command: string; params: unknown; }> = [];
+  const commandClient = {
+    async execute(command: string, params: unknown) {
+      executed.push({ command, params });
+      if (command === 'tap') {
+        return {
+          ok: false,
+          error: { reason: 'stale-ref', message: 'Ref @e9 not found' },
+        };
+      }
+      return { ok: true, data: { action: command, params } };
+    },
+  } as unknown as CommandClient;
+
+  const layer = CliCommandClient.layerFromCommandClient(commandClient);
+
+  const snap = await runCliEffect(
+    executeActionCommandEffect('snapshot', { visibleOnly: true }),
+    { layer },
+  );
+  assert.deepEqual(snap, {
+    action: 'snapshot',
+    params: { visibleOnly: true },
+  });
+
+  const fill = await runCliEffect(
+    executeActionCommandEffect('fill', {
+      ref: '@e1',
+      text: 'hello',
+      snapshotAfter: false,
+    }),
+    { layer },
+  );
+  assert.deepEqual(fill, {
+    action: 'fill',
+    params: { ref: '@e1', text: 'hello', snapshotAfter: false },
+  });
+
+  const scroll = await runCliEffect(
+    executeActionCommandEffect('scroll', {
+      ref: '@e2',
+      direction: 'down',
+      snapshotAfter: false,
+    }),
+    { layer },
+  );
+  assert.deepEqual(scroll, {
+    action: 'scroll',
+    params: { ref: '@e2', direction: 'down', snapshotAfter: false },
+  });
+
+  const wait = await runCliEffect(
+    executeActionCommandEffect('wait', {
+      text: 'Ready',
+      timeout: 5000,
+      interval: 500,
+    }),
+    { layer },
+  );
+  assert.deepEqual(wait, {
+    action: 'wait',
+    params: { text: 'Ready', timeout: 5000, interval: 500 },
+  });
+
+  await assert.rejects(
+    runCliEffect(
+      executeActionCommandEffect('tap', { ref: '@e9', snapshotAfter: false }),
+      { layer },
+    ),
+    { message: 'Ref @e9 not found' },
+  );
+
+  assert.equal(executed.length, 5);
+});
+
+test('executeActionCommandEffect and runCommand preserve CommandFailure code, reason, and metadata in Effect, JSON, and text modes', async (t) => {
+  const failure = fail('tap', 'Element @e3 is stale', {
+    reason: 'stale-ref',
+    recoverable: true,
+    nextActions: ['Run `agent-lynx snapshot` first.'],
+  });
+  const commandClient = {
+    async execute() {
+      return failure;
+    },
+  } as unknown as CommandClient;
+  const layer = CliCommandClient.layerFromCommandClient(commandClient);
+
+  const cliErr = await runCliEffect(
+    Effect.flip(
+      executeActionCommandEffect('tap', { ref: '@e3', snapshotAfter: false }),
+    ),
+    { layer },
+  );
+  assert.equal(cliErr._tag, 'CliCommandError');
+  assert.equal(cliErr.code, 'DEVTOOL_SNAPSHOT_REF_STALE');
+  assert.equal(
+    (cliErr.cause as { reason?: string; } | undefined)?.reason,
+    'stale-ref',
+  );
+  assert.equal(cliErr.recoverable, true);
+  assert.equal(cliErr.retryable, false);
+  assert.equal(cliErr.outcome, 'not_sent');
+  assert.deepEqual(cliErr.nextActions, ['Run `agent-lynx snapshot` first.']);
+
+  const jsonLines: string[] = [];
+  const textErrors: string[] = [];
+  t.mock.method(
+    console,
+    'log',
+    (line: unknown) => jsonLines.push(String(line)),
+  );
+  t.mock.method(
+    console,
+    'error',
+    (line: unknown) => textErrors.push(String(line)),
+  );
+
+  try {
+    await runCommand(
+      'tap',
+      { json: true },
+      async () => {
+        const data = await runCliEffect(
+          executeActionCommandEffect('tap', {
+            ref: '@e3',
+            snapshotAfter: false,
+          }),
+          { layer },
+        );
+        return { ok: true, action: 'tap', data };
+      },
+      () => 'ok',
+    );
+  } finally {
+    process.exitCode = undefined;
+  }
+
+  const parsed = JSON.parse(jsonLines[0] ?? 'null') as {
+    ok: boolean;
+    error?: {
+      code?: string;
+      reason?: string;
+      recoverable?: boolean;
+      retryable?: boolean;
+      outcome?: string;
+      nextActions?: string[];
+    };
+  };
+  assert.equal(parsed.ok, false);
+  assert.equal(parsed.error?.code, 'DEVTOOL_SNAPSHOT_REF_STALE');
+  assert.equal(parsed.error?.reason, 'stale-ref');
+  assert.equal(parsed.error?.recoverable, true);
+  assert.equal(parsed.error?.retryable, false);
+  assert.equal(parsed.error?.outcome, 'not_sent');
+  assert.deepEqual(parsed.error?.nextActions, [
+    'Run `agent-lynx snapshot` first.',
+  ]);
+
+  try {
+    await runCommand(
+      'tap',
+      { json: false },
+      async () => {
+        const data = await runCliEffect(
+          executeActionCommandEffect('tap', {
+            ref: '@e3',
+            snapshotAfter: false,
+          }),
+          { layer },
+        );
+        return { ok: true, action: 'tap', data };
+      },
+      () => 'ok',
+    );
+  } finally {
+    process.exitCode = undefined;
+  }
+
+  const textOutput = textErrors.join('\n');
+  assert.match(textOutput, /DEVTOOL_SNAPSHOT_REF_STALE/);
+  assert.match(textOutput, /Element @e3 is stale/);
+  assert.match(textOutput, /Run `agent-lynx snapshot` first\./);
 });

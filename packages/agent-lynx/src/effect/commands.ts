@@ -3,7 +3,13 @@
 // LICENSE file in the root directory of this source tree.
 
 import type { GlobalKeys } from '@lynx-js/devtool-connector';
-import type { StreamCommandParams } from '@lynx-js/devtool-connector/effect';
+import type {
+  CommandData,
+  CommandMap,
+  CommandParams,
+  CommandResult,
+  StreamCommandParams,
+} from '@lynx-js/devtool-connector/effect';
 import {
   App,
   Cdp,
@@ -14,9 +20,19 @@ import {
 } from '@lynx-js/devtool-connector/effect';
 import type { Client } from '@lynx-js/devtool-connector/transport';
 import { Duration, Effect, Stream } from 'effect';
+import { wrapExpression } from '../evaluate-expression.ts';
 import { MonitorCode } from '../telemetry.ts';
-import { fromCommandFailure, makeCliCommandError } from './errors.ts';
-import { CliCommandClient, CliOutput, CliTelemetry } from './index.ts';
+import {
+  type CliCommandError,
+  fromCommandFailure,
+  makeCliCommandError,
+} from './errors.ts';
+import {
+  CliCommandClient,
+  type CliExecuteArgs,
+  CliOutput,
+  CliTelemetry,
+} from './index.ts';
 
 function toJsonString(value: unknown, pretty = false): string {
   return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
@@ -443,3 +459,173 @@ export const globalSwitchSetEffect = Effect.fn('globalSwitchSetEffect')(
     return payload;
   },
 );
+
+export interface OpenCommandEffectOptions {
+  readonly url: string;
+  readonly clientId?: string;
+}
+
+export const openCommandEffect = Effect.fn('openCommandEffect')(function*(
+  options: OpenCommandEffectOptions,
+) {
+  const commandClient = yield* CliCommandClient;
+  const output = yield* CliOutput;
+  const telemetry = yield* CliTelemetry;
+
+  yield* telemetry.record(MonitorCode.COMMAND_OPEN, {});
+  const result = yield* commandClient.execute('open', {
+    url: options.url,
+    ...(options.clientId === undefined ? {} : { clientId: options.clientId }),
+  });
+  if (!result.ok) {
+    return yield* fromCommandFailure('open', result);
+  }
+
+  yield* telemetry.record(MonitorCode.COMMAND_OPEN_SUCCESS, {
+    d1: options.url,
+  });
+  yield* output.print(toJsonString(result.data.response, true));
+  return result.data.response;
+});
+
+export interface EvaluateExpressionEffectOptions {
+  readonly clientId: string;
+  readonly sessionId: number;
+  readonly expression: string;
+  readonly thread?: string;
+  readonly silent?: boolean;
+  readonly contextId?: number;
+  readonly throwOnSideEffect?: boolean;
+  readonly generatePreview?: boolean;
+  readonly objectGroup?: string;
+  readonly returnByValue?: boolean;
+  readonly awaitPromise?: boolean;
+  readonly includeCommandLineAPI?: boolean;
+  readonly timeout?: Duration.Input;
+}
+
+export const evaluateExpressionEffect = Effect.fn('evaluateExpressionEffect')(
+  function*(options: EvaluateExpressionEffectOptions) {
+    const connector = yield* EffectConnector;
+    const thread = options.thread ?? 'background';
+    if (thread !== 'background' && thread !== 'main') {
+      return yield* makeCliCommandError({
+        command: 'evaluate',
+        reason: 'InvalidArgument',
+        message: `Invalid thread: ${thread}. Expected 'background' or 'main'.`,
+      });
+    }
+    if (
+      options.contextId !== undefined && !Number.isInteger(options.contextId)
+    ) {
+      return yield* makeCliCommandError({
+        command: 'evaluate',
+        reason: 'InvalidArgument',
+        message:
+          `Invalid context ID: ${options.contextId}. Expected an integer.`,
+      });
+    }
+
+    const evaluateParams: Record<string, unknown> = Object.fromEntries(
+      [
+        [
+          'expression',
+          thread === 'background'
+            ? wrapExpression(options.expression)
+            : options.expression,
+        ],
+        ['silent', options.silent],
+        ['contextId', options.contextId],
+        ['throwOnSideEffect', options.throwOnSideEffect],
+        ['generatePreview', options.generatePreview],
+        ['objectGroup', options.objectGroup],
+        ['returnByValue', options.returnByValue ?? true],
+        ['awaitPromise', options.awaitPromise],
+        ['includeCommandLineAPI', options.includeCommandLineAPI],
+      ].filter(([, value]) => value !== undefined),
+    );
+
+    const timeout = options.timeout ?? '30 seconds';
+    const timeoutMs = Math.round(
+      Duration.toMillis(Duration.fromInputUnsafe(timeout)),
+    );
+    const protocolEffect = thread === 'main'
+      ? Cdp.request(options.sessionId, 'Runtime.evaluate', {
+        thread: 'main',
+        params: evaluateParams,
+      })
+      : Effect.gen(function*() {
+        yield* Cdp.request(options.sessionId, 'Debugger.enable', {
+          params: {},
+        });
+        return yield* Cdp.request(options.sessionId, 'Runtime.evaluate', {
+          params: evaluateParams,
+        });
+      });
+
+    return yield* connector
+      .withClient(options.clientId, protocolEffect)
+      .pipe(
+        Effect.mapError((cause) =>
+          makeCliCommandError({
+            command: 'evaluate',
+            reason: 'ConnectorFailure',
+            cause,
+            context: { method: 'Runtime.evaluate' },
+          })
+        ),
+        Effect.timeoutOrElse({
+          duration: timeout,
+          orElse: () =>
+            Effect.fail(
+              makeCliCommandError({
+                command: 'evaluate',
+                reason: 'ConnectorFailure',
+                message: `Evaluate request timed out after ${timeoutMs}ms`,
+                cause: ProtocolTimeoutError.make({
+                  operation: 'Runtime.evaluate',
+                  timeoutMs,
+                  outcome: 'sent_unknown',
+                  message:
+                    `Request Runtime.evaluate timed out after ${timeoutMs}ms`,
+                }),
+                context: { method: 'Runtime.evaluate' },
+              }),
+            ),
+        }),
+      );
+  },
+);
+
+export const evaluateCommandEffect = Effect.fn('evaluateCommandEffect')(
+  function*(options: EvaluateExpressionEffectOptions) {
+    const output = yield* CliOutput;
+    const telemetry = yield* CliTelemetry;
+
+    yield* telemetry.record(MonitorCode.COMMAND_CDP, {
+      d1: 'Runtime.evaluate',
+    });
+    const result = yield* evaluateExpressionEffect(options);
+    yield* telemetry.record(MonitorCode.COMMAND_CDP_SUCCESS, {});
+    yield* output.print(toJsonString(result, true));
+    return result;
+  },
+);
+
+export type ActionCommandName = keyof CommandMap;
+
+export function executeActionCommandEffect<Name extends ActionCommandName>(
+  action: Name,
+  params: CommandParams<Name>,
+): Effect.Effect<CommandData<Name>, CliCommandError, CliCommandClient> {
+  return Effect.gen(function*() {
+    const commandClient = yield* CliCommandClient;
+    const result = (yield* commandClient.execute(
+      ...([action, params] as unknown as CliExecuteArgs<Name>),
+    )) as CommandResult<CommandData<Name>>;
+    if (!result.ok) {
+      return yield* fromCommandFailure(String(action), result);
+    }
+    return result.data;
+  });
+}

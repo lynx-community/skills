@@ -2,9 +2,15 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
 import * as z from 'zod';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId, sessionId, x, y } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
 const type = z.enum(['mousePressed', 'mouseReleased', 'mouseMoved'])
   .describe(
@@ -21,7 +27,7 @@ const deltaY = z.number().optional().describe(
   'Vertical scroll delta (optional)',
 );
 
-export const EmulateTouchFromMouseEvent = defineTool({
+export const EmulateTouchFromMouseEvent = defineEffectTool({
   name: 'Input_emulateTouchFromMouseEvent',
   description:
     'Send one touch gesture event to a Lynx page. For a tap, send mousePressed then mouseReleased at the same coordinates with button left, using the same clientId and sessionId. For a drag, send mouseMoved events between press and release. Send events sequentially with nondecreasing timestamps; after a press, attempt release even if a later gesture step fails. Get coordinates from DOM_getBoxModel and validate the target with DOM_getNodeForLocation before pressing.',
@@ -43,40 +49,34 @@ export const EmulateTouchFromMouseEvent = defineTool({
     deltaX,
     deltaY,
   },
-  async handler(
-    {
-      params: {
+  execute: ({
+    clientId,
+    sessionId,
+    type,
+    x,
+    y,
+    timestamp,
+    button,
+    deltaX,
+    deltaY,
+  }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.cdpRequest(
         clientId,
         sessionId,
-        type,
-        x,
-        y,
-        timestamp,
-        button,
-        deltaX,
-        deltaY,
-      },
-    },
-    response,
-    context,
-  ) {
-    const connector = context.connector();
-
-    const result = await connector.sendCDPMessage(
-      clientId,
-      sessionId,
-      'Input.emulateTouchFromMouseEvent',
-      {
-        type,
-        x,
-        y,
-        timestamp,
-        button,
-        deltaX,
-        deltaY,
-      },
-    );
-
-    response.appendLines(JSON.stringify(result));
-  },
+        'Input.emulateTouchFromMouseEvent',
+        {
+          type,
+          x,
+          y,
+          timestamp,
+          button,
+          deltaX,
+          deltaY,
+        },
+      );
+      yield* response.appendLines(formatJson(result));
+    }),
 });

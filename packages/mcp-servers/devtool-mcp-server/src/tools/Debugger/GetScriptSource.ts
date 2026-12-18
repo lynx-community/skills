@@ -2,14 +2,20 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import * as z from 'zod';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+  toConnectorError,
+} from '../../effect/index.ts';
 import { clientId, scriptId, sessionId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const GetScriptSource = /*#__PURE__*/ defineTool({
+export const GetScriptSource = /*#__PURE__*/ defineEffectTool({
   name: 'Debugger_getScriptSource',
   description:
     'Get the source code of a script identified by the given script identifier. Use `saveToTmp` if the response is too large.',
@@ -28,30 +34,37 @@ export const GetScriptSource = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params }, response, context) {
-    const connector = context.connector();
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const { scriptSource } = (yield* connector.cdpRequest(
+        params.clientId,
+        params.sessionId,
+        'Debugger.getScriptSource',
+        { scriptId: params.scriptId },
+      )) as { scriptSource: string; };
 
-    const { scriptSource } = await connector.sendCDPMessage<
-      { scriptSource: string; },
-      { scriptId: string; }
-    >(
-      params.clientId,
-      params.sessionId,
-      'Debugger.getScriptSource',
-      { scriptId: params.scriptId },
-    );
-
-    if (params.saveToTmp) {
-      const tmp = await fs.mkdtemp(path.join(tmpdir(), 'lynx-devtool-mcp-'));
-      await fs.writeFile(
-        path.join(tmp, `${params.scriptId}.js`),
-        scriptSource,
-      );
-      response.appendLines(`Script saved to ${tmp}/${params.scriptId}.js`);
-    } else {
-      response.appendLines('```javascript');
-      response.appendLines(scriptSource);
-      response.appendLines('```');
-    }
-  },
+      if (params.saveToTmp) {
+        const tmp = yield* Effect.tryPromise({
+          try: () => fs.mkdtemp(path.join(tmpdir(), 'lynx-devtool-mcp-')),
+          catch: toConnectorError('Debugger_getScriptSource'),
+        });
+        yield* Effect.tryPromise({
+          try: () =>
+            fs.writeFile(
+              path.join(tmp, `${params.scriptId}.js`),
+              scriptSource,
+            ),
+          catch: toConnectorError('Debugger_getScriptSource'),
+        });
+        yield* response.appendLines(
+          `Script saved to ${tmp}/${params.scriptId}.js`,
+        );
+      } else {
+        yield* response.appendLines('```javascript');
+        yield* response.appendLines(scriptSource);
+        yield* response.appendLines('```');
+      }
+    }),
 });
