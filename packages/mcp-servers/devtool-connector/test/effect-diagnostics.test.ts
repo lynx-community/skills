@@ -7,7 +7,9 @@ import { fail } from "../src/command/result.ts";
 import { AppError } from "../src/effect/app.ts";
 import { LegacyTransportConnectError } from "../src/effect/bridge.ts";
 import { CdpError } from "../src/effect/cdp.ts";
+import { ConnectionPoolError } from "../src/effect/connection-pool.ts";
 import { ConnectionClosed, ConnectionTransportError } from "../src/effect/connection.ts";
+import { EffectConnectorError } from "../src/effect/connector.ts";
 import { DebugRouterError } from "../src/effect/debug-router.ts";
 import {
   DevtoolErrorCode,
@@ -181,6 +183,47 @@ test("toDevtoolDiagnostic maps Effect TaggedErrors to distinct error codes and n
     }),
   );
   assert.equal(unsupportedSwitch.code, "DEVTOOL_APP_REMOTE_ERROR");
+
+  assert.equal(
+    toDevtoolDiagnostic(
+      ConnectionPoolError.make({ key: "k", reason: "Closed", message: "Pool closed" }),
+    ).code,
+    "DEVTOOL_DAEMON_UNAVAILABLE",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      ConnectionPoolError.make({ key: "k", reason: "SetupTimeout", message: "Dial timed out" }),
+    ).code,
+    "DEVTOOL_CONNECT_TIMEOUT",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      ConnectionPoolError.make({ key: "k", reason: "RegisterTimeout", message: "No Register" }),
+    ).code,
+    "DEVTOOL_HANDSHAKE_TIMEOUT",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      ConnectionPoolError.make({ key: "k", reason: "DisposalFailed", message: "Socket stuck" }),
+    ).code,
+    "DEVTOOL_PORT_DISPOSAL_FAILED",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      EffectConnectorError.make({ reason: "InvalidClientId", message: "Bad clientId" }),
+    ).code,
+    "DEVTOOL_TARGET_NOT_FOUND",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      EffectConnectorError.make({
+        reason: "DiscoveryFailed",
+        message: "Discovery failed",
+        cause: ConnectionPoolError.make({ key: "k", reason: "RegisterTimeout", message: "No Register" }),
+      }),
+    ).code,
+    "DEVTOOL_HANDSHAKE_TIMEOUT",
+  );
 });
 
 test("fail() automatically enriches ActionCore CommandFailure with error code, outcome, and nextActions", () => {
