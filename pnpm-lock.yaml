@@ -293,7 +293,7 @@ importers:
         specifier: ^10.0.0
         version: 10.0.0
       plist:
-        specifier: ^5.2.1
+        specifier: ^5.2.2
         version: 5.2.2
       rsbuild-plugin-publint:
         specifier: ^1.0.0
