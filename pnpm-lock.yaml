@@ -49,12 +49,18 @@ importers:
 
   .:
     devDependencies:
+      '@effect/tsgo':
+        specifier: 0.76.2
+        version: 0.76.2
       '@rslint/core':
         specifier: ^0.11.1
         version: 0.11.1
       dprint:
         specifier: ^0.67.1
         version: 0.67.1
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
       eslint-plugin-headers:
         specifier: ^1.3.5
         version: 1.3.5
@@ -70,6 +76,9 @@ importers:
       turbo:
         specifier: 2.11.14
         version: 2.11.14
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
@@ -252,6 +261,9 @@ importers:
       '@yume-chan/adb':
         specifier: catalog:adb
         version: 3.0.0-beta.5
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@jsquash/jpeg':
         specifier: ^1.6.0
@@ -721,6 +733,45 @@ packages:
     resolution: {integrity: sha512-SwFstyrQc+m6UCr+jzv+noaBksdSaEVfv1eRzdpa1tGgsgFgbLo0i/ITBMMai/cIkQ3M8X56LjiNoknjFzQrFQ==}
     cpu: [x64]
     os: [win32]
+
+  '@effect/tsgo-darwin-arm64@0.76.2':
+    resolution: {integrity: sha512-VBuxqd6cdvO5cyvFCom8BXaT2sFzevTndkwVCzthTw3zbEqN9hiZ6cBvARspx8rNbEPuywyogeF1l9T9ihqCXg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@effect/tsgo-darwin-x64@0.76.2':
+    resolution: {integrity: sha512-XK4J8Tc9CysGC5SA5pNIrz4riPI8FBBY/yONx+9U+Y0xw/eA7Ysc8j9Tg7cVTg1R9Pt9IzAG0V3AQmS4tsM4rQ==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@effect/tsgo-linux-arm64@0.76.2':
+    resolution: {integrity: sha512-5d4qdTEawQHZWTqVtb2TzzWnAg24HqnAEO4tFmwGthiBXayyeHryQs8DN5KDwjDmiEjdP3G/1uhHBPe1IzVLJA==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@effect/tsgo-linux-arm@0.76.2':
+    resolution: {integrity: sha512-VPPAUQPM/h9HkUI18WxV81alLXoUPSHfKtd+onWSVU5ZraWrjCUzLoSGLG0O+uUlD7uPlydqpTrUtqSmZVIWFA==}
+    cpu: [arm]
+    os: [linux]
+
+  '@effect/tsgo-linux-x64@0.76.2':
+    resolution: {integrity: sha512-DAdAE4ptbJ183ZJsXdrXdv2K9S8kg5DCn6e9ek48iI6LgpYKI+/VYSFBB5YeamAtl+ObU2EfEgDGonjIDI5KDA==}
+    cpu: [x64]
+    os: [linux]
+
+  '@effect/tsgo-win32-arm64@0.76.2':
+    resolution: {integrity: sha512-4UJSN+1xAIgMFyDACPEyxTJvf7cRm0Rq7Hs+45gOVAFGUNE6MMvNP7Xb4xJcxC1bO97TQkgor4popWFkWGdRUA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@effect/tsgo-win32-x64@0.76.2':
+    resolution: {integrity: sha512-hXWzKVJWGQsNwYEaphRvykvf+AiIHqMiI+j+HdII11VOdjtCfxQhH/T6TuFKY8+83PfGPjV+QuQ/T4fOW1NxsQ==}
+    cpu: [x64]
+    os: [win32]
+
+  '@effect/tsgo@0.76.2':
+    resolution: {integrity: sha512-IzF38vGxb71R1kAHDkYlQKxgVDtA0DbFJQI5sj9DG2tW6KSSy2lCNa8wHojw9NfBGaMCqLT3vIAhkX10kNuHRg==}
+    hasBin: true
 
   '@emnapi/core@2.0.0-beta.3':
     resolution: {integrity: sha512-KA+gOBtbifRATmUa/Gpf5C2B2EJ0r4brHUT3XSgACeHREcuiObXH56xd+B3fFsEFbUT04VBEe6MuZiCtMp0tQg==}
@@ -1877,6 +1928,9 @@ packages:
 
   ee-first@1.1.1:
     resolution: {integrity: sha512-WMwm9LhRUo+WUaRN+vRuETqG89IgZphVSNkdFgeb6sS/E4OrDIN7t48CAewSHXc6C8lefD8KKfr5vY61brQlow==}
+
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   encodeurl@2.0.3:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
@@ -3124,6 +3178,37 @@ snapshots:
   '@dprint/win32-x64@0.67.1':
     optional: true
 
+  '@effect/tsgo-darwin-arm64@0.76.2':
+    optional: true
+
+  '@effect/tsgo-darwin-x64@0.76.2':
+    optional: true
+
+  '@effect/tsgo-linux-arm64@0.76.2':
+    optional: true
+
+  '@effect/tsgo-linux-arm@0.76.2':
+    optional: true
+
+  '@effect/tsgo-linux-x64@0.76.2':
+    optional: true
+
+  '@effect/tsgo-win32-arm64@0.76.2':
+    optional: true
+
+  '@effect/tsgo-win32-x64@0.76.2':
+    optional: true
+
+  '@effect/tsgo@0.76.2':
+    optionalDependencies:
+      '@effect/tsgo-darwin-arm64': 0.76.2
+      '@effect/tsgo-darwin-x64': 0.76.2
+      '@effect/tsgo-linux-arm': 0.76.2
+      '@effect/tsgo-linux-arm64': 0.76.2
+      '@effect/tsgo-linux-x64': 0.76.2
+      '@effect/tsgo-win32-arm64': 0.76.2
+      '@effect/tsgo-win32-x64': 0.76.2
+
   '@emnapi/core@2.0.0-beta.3':
     dependencies:
       '@emnapi/wasi-threads': 2.2.0
@@ -4157,6 +4242,8 @@ snapshots:
       gopd: 1.2.0
 
   ee-first@1.1.1: {}
+
+  effect@4.2.1: {}
 
   encodeurl@2.0.3: {}
 
