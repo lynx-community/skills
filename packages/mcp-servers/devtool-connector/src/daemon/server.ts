@@ -19,13 +19,7 @@ import { AndroidTransport } from "../transport/android.ts";
 import { DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
-import {
-  isClientTransport,
-  isTargetTransport,
-  type Transport,
-  type TransportTarget,
-  withTransports,
-} from "../transport/transport.ts";
+import { isClientTransport, isTargetTransport, type Transport, withTransports } from "../transport/transport.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { AnnotationWorker } from "./annotation-queue.ts";
 import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
@@ -962,6 +956,10 @@ export class DevtoolDaemon {
     const discoveryFailures: unknown[] = [];
     let lowerAuthorityFulfilled = false;
 
+    // Stay inside the daemon control request's 10s deadline. Only bound the
+    // scan and its wait for probes, never the lifetime of a pooled connection.
+    const signal = AbortSignal.timeout(DEVICE_CONN_SETUP_TIMEOUT_MS + DEVICE_DISCOVERY_TIMEOUT_MS);
+
     // 0. Query HDT multiplexing transports first.
     const hdtClientResults = await Promise.allSettled(
       this.#hdtTransports.map(async transport => ({ clients: await transport.listClients(), id: transport.id })),
@@ -996,101 +994,59 @@ export class DevtoolDaemon {
       throwClientDiscoveryFailures(discoveryFailures);
     }
 
-    // 0.5. Collect clients from transports with listClients().
-    // These are added to the entries list and do not contend with HDT.
-    const clientListTransports = this.#transports
-      .filter(t => !(t instanceof HDTTransport))
-      .filter(isClientTransport);
-    const clientListResults = await Promise.allSettled(
-      clientListTransports.map(async t => ({ clients: await t.listClients(), id: t.id })),
+    // Start probing each non-contending transport as soon as it enumerates its
+    // targets. One unresponsive endpoint must not stall registration on others.
+    const connections = new Set(this.#deviceConnections.values());
+    const candidateTransports = this.#transports.filter(
+      transport =>
+        !(transport instanceof HDTTransport)
+        && (isClientTransport(transport) || !hdtFulfilled || isSpecScopedTransport(transport)),
     );
-    for (const r of clientListResults) {
-      if (r.status === "fulfilled") {
-        lowerAuthorityFulfilled = true;
-        transports.push(r.value.id);
-        for (const { id, info } of r.value.clients) {
-          if (!entries.some((e) => e.id === id)) {
-            entries.push({ id, info, type: "runtime" });
-          }
+    const results = await Promise.allSettled(
+      candidateTransports.map(async transport => {
+        if (isClientTransport(transport)) {
+          return { id: transport.id, clients: await withAbortSignal(transport.listClients(), signal) };
         }
-      } else {
-        discoveryFailures.push(r.reason);
-      }
-    }
 
-    // 1. Report already-connected device connections that completed handshake
-    for (const [, conn] of this.#deviceConnections) {
-      if (conn.transport instanceof HDTTransport) {
+        const targets = await withAbortSignal(transport.listAvailableTargets({ signal }), signal);
+        const probes = await Promise.allSettled(
+          targets.map(async ({ deviceId, port }) => {
+            const existing = this.#deviceConnections.get(this.#deviceConnectionKey(transport, deviceId, port));
+            // Failed pre-Register probes are evicted after disposal. Don't wait
+            // for a stuck dial to release its port or open a second connection.
+            if (existing && (!existing.isDisposed || !existing.appInfo)) return existing;
+            return await withAbortSignal(this.#getOrCreateDeviceConnection(transport, deviceId, port), signal);
+          }),
+        );
+        return { id: transport.id, probes };
+      }),
+    );
+    for (const result of results) {
+      if (result.status === "rejected") {
+        discoveryFailures.push(result.reason);
         continue;
       }
-      if (
-        hdtFulfilled
-        && isTargetTransport(conn.transport)
-        && !isSpecScopedTransport(conn.transport)
-      ) {
-        continue;
-      }
-      if (conn.appInfo && !conn.isDisposed) {
-        const id = conn.key;
-        if (entries.some((e) => e.id === id)) continue;
-        if (!transports.includes(conn.transport.id)) {
-          transports.push(conn.transport.id);
+      lowerAuthorityFulfilled = true;
+      if (!transports.includes(result.value.id)) transports.push(result.value.id);
+      for (const { id, info } of result.value.clients ?? []) {
+        if (!entries.some(e => e.id === id)) {
+          entries.push({ id, info, type: "runtime" });
         }
-        entries.push({
-          id,
-          info: conn.appInfo,
-          type: "runtime",
-        });
+      }
+      for (const probe of result.value.probes ?? []) {
+        if (probe.status === "fulfilled") connections.add(probe.value);
       }
     }
 
-    // 2. Probe available unconnected targets across non-contending target transports
-    const allTargets: { transport: Transport; targets: readonly TransportTarget[] }[] = [];
-    const transportResults = await Promise.allSettled(
-      this.#transports
-        .filter(isTargetTransport)
-        .filter((transport) => !hdtFulfilled || isSpecScopedTransport(transport))
-        .map(async (transport) => ({
-          transport,
-          targets: await transport.listAvailableTargets(),
-        })),
-    );
-    for (const r of transportResults) {
-      if (r.status === "fulfilled") {
-        lowerAuthorityFulfilled = true;
-        if (!transports.includes(r.value.transport.id)) {
-          transports.push(r.value.transport.id);
-        }
-        allTargets.push(r.value);
-      } else {
-        discoveryFailures.push(r.reason);
-      }
-    }
-
-    const existingKeys = new Set(
-      this.#deviceConnections.entries()
-        .filter(([, connection]) => !connection.isDisposed)
-        .map(([key]) => key),
-    );
-
-    const probeResults = await Promise.allSettled(
-      allTargets.flatMap(({ transport, targets }) =>
-        targets
-          .filter((target) => !existingKeys.has(this.#deviceConnectionKey(transport, target.deviceId, target.port)))
-          .map((target) => this.#getOrCreateDeviceConnection(transport, target.deviceId, target.port))
-      ),
-    );
-
-    for (const r of probeResults) {
-      if (r.status === "fulfilled") {
-        const conn = r.value;
-        if (conn.appInfo && !conn.isDisposed) {
-          const clientId = conn.key;
-          if (!entries.some((e) => e.id === clientId)) {
-            entries.push({ id: clientId, info: conn.appInfo, type: "runtime" });
-          }
-        }
-      }
+    // A previously registered client may have disconnected during the scan.
+    for (const conn of connections) {
+      if (conn.transport instanceof HDTTransport) continue;
+      if (hdtFulfilled && isTargetTransport(conn.transport) && !isSpecScopedTransport(conn.transport)) continue;
+      if (!conn.appInfo || conn.isDisposed) continue;
+      const id = conn.key;
+      if (entries.some(e => e.id === id)) continue;
+      if (!transports.includes(conn.transport.id)) transports.push(conn.transport.id);
+      entries.push({ id, info: conn.appInfo, type: "runtime" });
     }
 
     if (entries.length === 0 && !lowerAuthorityFulfilled && discoveryFailures.length > 0) {
@@ -1144,30 +1100,38 @@ export class DevtoolDaemon {
         throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
       }
 
-      const setupSignal = AbortSignal.timeout(DEVICE_CONN_SETUP_TIMEOUT_MS);
+      const setupAbortController = new AbortController();
+      // Keep the setup deadline clearable so the signal passed to transport.connect()
+      // does not fire after setup has already succeeded.
+      const setupTimeout = setTimeout(() => {
+        setupAbortController.abort(createDeviceConnectionSetupTimeoutError(key));
+      }, DEVICE_CONN_SETUP_TIMEOUT_MS);
+      setupTimeout.unref?.();
       const conn = new DeviceConnection(transport, {
         deviceId,
         port,
-        signal: setupSignal,
+        signal: setupAbortController.signal,
       });
       const connectPromise = conn.connect();
 
       try {
         try {
-          await withAbortSignal(connectPromise, setupSignal);
+          await withAbortSignal(connectPromise, setupAbortController.signal);
           if (this.#closed) {
             throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
           }
           // Trigger the Initialize handshake so the device sends back Register
           await withAbortSignal(
             conn.send({ event: "Initialize", data: port }),
-            setupSignal,
+            setupAbortController.signal,
           );
         } catch (err) {
-          if (setupSignal.aborted) {
+          if (setupAbortController.signal.aborted) {
             throw createDeviceConnectionSetupTimeoutError(key);
           }
           throw err;
+        } finally {
+          clearTimeout(setupTimeout);
         }
         if (!(transport instanceof HDTTransport)) {
           const registerSignal = AbortSignal.timeout(DEVICE_DISCOVERY_TIMEOUT_MS);
