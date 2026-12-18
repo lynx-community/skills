@@ -1,5 +1,9 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.7
+
+No changes in this release.
+
 ## 0.16.6
 
 ### Patch Changes
