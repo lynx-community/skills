@@ -600,37 +600,21 @@ export class Connector {
       return withTransports(clients, clients.transports ?? ["daemon"]);
     }
 
-    const discoveryFailures: unknown[] = [];
-
-    // 1. Try HDT transport first in direct mode, which supports multiplexing.
-    const hdtClientResults = await Promise.allSettled(
-      this.#hdtTransports.map(async (transport) => ({
-        clients: await transport.listClients(),
-        id: transport.id,
-      })),
+    const hdtResults = await Promise.allSettled(
+      this.#hdtTransports.map(async transport => ({ id: transport.id, clients: await transport.listClients() })),
     );
-    const fulfilledHDTClientResults = hdtClientResults
-      .filter((r) => r.status === "fulfilled");
-    const hdtFulfilled = fulfilledHDTClientResults.length > 0;
-    if (!hdtFulfilled) {
-      discoveryFailures.push(
-        ...hdtClientResults.filter((r) => r.status === "rejected").map((r) => r.reason),
-      );
-    }
-    const hdtClients = fulfilledHDTClientResults.flatMap((r) => r.value.clients);
-    if (hdtFulfilled) {
-      debug("Using clients from HDT transport: %o", hdtClients);
-    }
+    const discoveryFailures: unknown[] = hdtResults.filter(r => r.status === "rejected").map(r => r.reason);
+    const hdtProviders = hdtResults.filter(r => r.status === "fulfilled").filter(r => r.value.clients.length > 0);
+    const hdtClients = hdtProviders.flatMap(r => r.value.clients);
+    const skipLocal = hdtClients.length > 0;
+    if (skipLocal) debug("Using clients from HDT transport: %o", hdtClients);
 
-    // 2. Try other client registries and non-contending target transports.
-    // When HDT responded, skip unscoped local target transports so direct
-    // probing cannot evict HDT's physical device connections.
     const clientListTransports = this.#transports
       .filter(t => !(t instanceof HDTTransport))
       .filter(isClientTransport);
     const targetProbeTransports = this.#transports
       .filter(isTargetTransport)
-      .filter(t => !hdtFulfilled || isSpecScopedTransport(t));
+      .filter(t => !skipLocal || isSpecScopedTransport(t));
 
     const [clientListResults, transportTargets] = await Promise.all([
       Promise.allSettled(
@@ -666,7 +650,7 @@ export class Connector {
     const fulfilledTransportTargets = transportTargets
       .filter(result => result.status === "fulfilled");
     if (
-      !hdtFulfilled
+      !skipLocal
       && fulfilledClientListResults.length === 0
       && fulfilledTransportTargets.length === 0
       && discoveryFailures.length > 0
@@ -684,7 +668,7 @@ export class Connector {
     const fulfilledClientResults = results
       .filter((r) => r.status === "fulfilled");
     if (
-      !hdtFulfilled
+      !skipLocal
       && fulfilledClientListResults.length === 0
       && fulfilledClientResults.length === 0
       && results.length > 0
@@ -698,7 +682,7 @@ export class Connector {
     }
 
     const fulfilledTransports = [
-      ...fulfilledHDTClientResults.map(r => r.value.id),
+      ...hdtProviders.map(r => r.value.id),
       ...fulfilledClientListResults.map(r => r.value.id),
       ...fulfilledTransportTargets.map(r => r.value.transport.id),
     ];
