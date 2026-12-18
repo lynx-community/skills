@@ -252,6 +252,9 @@ export interface EffectConnectorOptions {
   readonly identifyTimeout?: Duration.Input;
   readonly idleGrace?: Duration.Input;
   readonly pool?: ConnectionPoolService;
+  readonly listAvailableTargets?: (
+    transport: TargetTransport,
+  ) => Effect.Effect<ReadonlyArray<TransportTarget>, EffectConnectorError>;
   readonly connectTarget?: (
     transport: Transport,
     target: EffectClientTarget,
@@ -773,19 +776,21 @@ export const makeEffectConnector: (
           Effect.forEach(
             targetProbeTransports,
             transport =>
-              Effect.tryPromise({
-                try: () => transport.listAvailableTargets(),
-                catch: cause =>
-                  EffectConnectorError.make({
-                    reason: "DiscoveryFailed",
-                    transportId: transport.id,
-                    message: `TargetTransport discovery failed: ${formatCauseMessage(cause)}`,
-                    cause,
-                  }),
-              }).pipe(
-                Effect.map(targets => ({ transport, targets })),
-                Effect.exit,
-              ),
+              (options.listAvailableTargets !== undefined
+                ? options.listAvailableTargets(transport)
+                : Effect.tryPromise({
+                  try: signal => transport.listAvailableTargets({ signal }),
+                  catch: cause =>
+                    EffectConnectorError.make({
+                      reason: "DiscoveryFailed",
+                      transportId: transport.id,
+                      message: `TargetTransport discovery failed: ${formatCauseMessage(cause)}`,
+                      cause,
+                    }),
+                })).pipe(
+                  Effect.map(targets => ({ transport, targets })),
+                  Effect.exit,
+                ),
             { concurrency: "unbounded" },
           ),
         ], { concurrency: "unbounded" });
