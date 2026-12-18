@@ -6,10 +6,17 @@ import {
   type OriginalNodeSourceInfo,
   remapOriginalNodeSourceInfo,
 } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+  toConnectorError,
+} from '../../effect/index.ts';
 import { clientId, nodeId, sessionId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const GetOriginalNodeSourceInfo = /*#__PURE__*/ defineTool({
+export const GetOriginalNodeSourceInfo = /*#__PURE__*/ defineEffectTool({
   name: 'DOM_getOriginalNodeSourceInfo',
   description:
     'Get source info for an element node. When debug metadata is available, remap it and append repo, source, line, and column.',
@@ -21,24 +28,23 @@ export const GetOriginalNodeSourceInfo = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler(
-    { params: { clientId, sessionId, nodeId } },
-    response,
-    context,
-  ) {
-    const connector = context.connector();
+  execute: ({ clientId, sessionId, nodeId }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.cdpRequest(
+        clientId,
+        sessionId,
+        'DOM.getOriginalNodeSourceInfo',
+        { nodeId },
+      );
 
-    const result = await connector.sendCDPMessage(
-      clientId,
-      sessionId,
-      'DOM.getOriginalNodeSourceInfo',
-      { nodeId },
-    );
+      const remapped = yield* Effect.tryPromise({
+        try: () =>
+          remapOriginalNodeSourceInfo(result as OriginalNodeSourceInfo),
+        catch: toConnectorError('DOM_getOriginalNodeSourceInfo'),
+      });
 
-    const remapped = await remapOriginalNodeSourceInfo(
-      result as OriginalNodeSourceInfo,
-    );
-
-    response.appendLines(JSON.stringify(remapped));
-  },
+      yield* response.appendLines(formatJson(remapped));
+    }),
 });

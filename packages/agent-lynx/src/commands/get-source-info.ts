@@ -7,7 +7,15 @@ import {
   getOriginalNodeSourceInfo,
 } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
+import { Effect } from 'effect';
 import { cliPlaceholder } from '../cli-invocation.ts';
+import {
+  CliCommandClient,
+  CliCommandError,
+  CliOutput,
+  getSourceInfoCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
 import { ok, runCommand, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
@@ -17,6 +25,10 @@ import {
   resolveClientAndSession,
   SESSION_OPTION,
 } from './utils.ts';
+
+function formatJson(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
 
 function parseNodeId(value: string): number {
   const nodeId = Number(value);
@@ -59,47 +71,90 @@ export function registerGetSourceInfoCommand(
           'get-source-info',
           command,
           { json: Boolean(options.json) },
-          () =>
-            getCommandClient(context).execute('get-source-info', {
-              ...(options.client ? { clientId: options.client } : {}),
-              ...(options.session
-                ? { sessionId: Number(options.session) }
-                : {}),
-              ref: target,
-            }),
+          async () =>
+            ok(
+              'get-source-info',
+              await runCliEffect(
+                getSourceInfoCommandEffect({
+                  ...(options.client ? { clientId: options.client } : {}),
+                  ...(options.session
+                    ? { sessionId: Number(options.session) }
+                    : {}),
+                  ref: target,
+                }),
+                {
+                  layer: CliCommandClient.layerFromCommandClient(
+                    getCommandClient(context),
+                  ),
+                },
+              ),
+            ),
           data => JSON.stringify(data, null, 2),
         );
       } else if (options.json) {
         await runCommand<CommandData<'get-source-info'>>(
           'get-source-info',
           { json: true },
-          async () => {
-            const { connector, clientId, sessionId } =
-              await resolveClientAndSession(context, options);
-            const result =
-              await (context.getSourceInfo ?? getOriginalNodeSourceInfo)(
-                connector,
-                clientId,
-                Number(sessionId),
-                target,
-              );
-            return ok('get-source-info', result);
-          },
+          () =>
+            runCliEffect(
+              Effect.tryPromise({
+                try: async () => {
+                  const { connector, clientId, sessionId } =
+                    await resolveClientAndSession(context, options);
+                  const result =
+                    await (context.getSourceInfo ?? getOriginalNodeSourceInfo)(
+                      connector,
+                      clientId,
+                      Number(sessionId),
+                      target,
+                    );
+                  return ok('get-source-info', result);
+                },
+                catch: (cause) =>
+                  CliCommandError.make({
+                    command: 'get-source-info',
+                    reason: 'CommandFailed',
+                    message: cause instanceof Error
+                      ? cause.message
+                      : String(cause),
+                    cause,
+                  }),
+              }),
+            ),
           data => JSON.stringify(data, null, 2),
           undefined,
           cliPlaceholder(context),
         );
       } else {
-        const { connector, clientId, sessionId } =
-          await resolveClientAndSession(context, options);
-        const result =
-          await (context.getSourceInfo ?? getOriginalNodeSourceInfo)(
-            connector,
-            clientId,
-            Number(sessionId),
-            target,
-          );
-        console.log(JSON.stringify(result, null, 2));
+        await runCliEffect(
+          Effect.gen(function*() {
+            const output = yield* CliOutput;
+            const result = yield* Effect.tryPromise({
+              try: async () => {
+                const { connector, clientId, sessionId } =
+                  await resolveClientAndSession(context, options);
+                return await (context.getSourceInfo
+                  ?? getOriginalNodeSourceInfo)(
+                    connector,
+                    clientId,
+                    Number(sessionId),
+                    target,
+                  );
+              },
+              catch: (cause) =>
+                CliCommandError.make({
+                  command: 'get-source-info',
+                  reason: 'CommandFailed',
+                  message: cause instanceof Error
+                    ? cause.message
+                    : String(cause),
+                  cause,
+                }),
+            });
+            yield* output.print(formatJson(result));
+          }),
+          { layer: CliOutput.live },
+        );
       }
     },
   );
