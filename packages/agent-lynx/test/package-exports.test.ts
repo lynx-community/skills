@@ -159,6 +159,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     '@lynx-js/devtool-connector',
     '@lynx-js/devtool-connector/_internal/command',
     '@lynx-js/devtool-connector/daemon',
+    '@lynx-js/devtool-connector/effect',
     '@lynx-js/devtool-connector/streams',
     '@lynx-js/devtool-connector/transport',
   ]);
@@ -289,7 +290,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
   };
   assert.deepEqual(
     Object.keys(packedManifest.dependencies ?? {}).sort(),
-    ['@lynx-js/devtool-connector', '@lynx-js/trace-processor'],
+    ['@lynx-js/devtool-connector', '@lynx-js/trace-processor', 'effect'],
   );
   assert.ok(packedManifest.exports?.['./_internal/cli']);
   assert.equal(packedManifest.exports?.['./cli'], undefined);

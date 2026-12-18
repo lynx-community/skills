@@ -91,6 +91,9 @@ importers:
       '@lynx-js/trace-processor':
         specifier: 0.0.1
         version: 0.0.1
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@lynx-js/docs-mcp-server':
         specifier: workspace:*
@@ -325,6 +328,9 @@ importers:
       '@lynx-js/devtool-connector':
         specifier: workspace:*
         version: link:../devtool-connector
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
     devDependencies:
       '@modelcontextprotocol/sdk':
         specifier: catalog:mcp_sdk

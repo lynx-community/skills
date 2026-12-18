@@ -384,7 +384,9 @@ test('takeContentScreenshot bounds half-open RPCs and finally cleanup to the dea
       }),
     /Timed out waiting for takeContentScreenshot/,
   );
-  t.assert.ok(callCount >= 3);
+  if (callCount < 3) {
+    throw new Error(`Expected at least 3 calls, got ${callCount}`);
+  }
 });
 
 test('takeContentScreenshot maps TimeoutError even when monotonic timer fires before wall-clock deadline', async (t) => {
