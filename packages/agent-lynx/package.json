@@ -11,6 +11,7 @@
   "type": "module",
   "exports": {
     "./connector": "./src/connector.ts",
+    "./effect": "./src/effect/index.ts",
     "./_internal/cli": "./src/cli.ts",
     "./bin": "./dist/index.mjs",
     "./package.json": "./package.json"
@@ -29,11 +30,13 @@
     "build": "rslib build",
     "test": "node --test 'test/**/*.test.ts'",
     "test:e2e": "node --test --test-concurrency=1 'e2e/**/*.test.ts'",
-    "test:e2e:public": "node --test --test-concurrency=1 'e2e/public/**/*.test.ts'"
+    "test:e2e:public": "node --test --test-concurrency=1 'e2e/public/**/*.test.ts'",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@lynx-js/devtool-connector": "workspace:*",
-    "@lynx-js/trace-processor": "0.0.1"
+    "@lynx-js/trace-processor": "0.0.1",
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@lynx-js/docs-mcp-server": "workspace:*",
@@ -61,6 +64,10 @@
       "./connector": {
         "types": "./dist/connector.d.ts",
         "default": "./dist/connector.mjs"
+      },
+      "./effect": {
+        "types": "./dist/effect.d.ts",
+        "default": "./dist/effect.mjs"
       },
       "./_internal/cli": {
         "types": "./dist/cli.d.ts",

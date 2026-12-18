@@ -60,6 +60,7 @@ export default defineConfig({
       source: {
         entry: {
           connector: './src/connector.ts',
+          effect: './src/effect/index.ts',
           cli: './src/cli.ts',
         },
         tsconfigPath: './tsconfig.connector.json',

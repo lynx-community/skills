@@ -13,6 +13,7 @@ export default defineConfig({
     custom: (exports) => {
       const {
         '.': mcp,
+        './effect': effectExport,
         './schema': schema,
         './tools': tools,
         './utils': utils,
@@ -20,6 +21,7 @@ export default defineConfig({
       } = exports;
       return {
         ...rest,
+        ...(effectExport ? { './effect': effectExport } : {}),
         ...(mcp ? { './_internal/mcp': mcp } : {}),
         ...(schema ? { './_internal/schema': schema } : {}),
         ...(tools ? { './_internal/tools': tools } : {}),
@@ -34,12 +36,13 @@ export default defineConfig({
       source: {
         entry: {
           index: './src/index.ts',
+          'effect/index': './src/effect/index.ts',
           'schema/index': './src/schema/index.ts',
           'tools/index': './src/tools/index.ts',
           'utils/index': './src/utils/index.ts',
         },
       },
-      dts: { bundle: { bundledPackages: [] } },
+      dts: true,
     },
     {
       source: { entry: { main: './src/main.ts' } },

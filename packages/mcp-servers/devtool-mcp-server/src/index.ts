@@ -2,10 +2,12 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Connector } from '@lynx-js/devtool-connector';
 import type { Transport } from '@lynx-js/devtool-connector/transport';
 import { DaemonTransport } from '@lynx-js/devtool-connector/transport';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool } from './registerTool.ts';
+import { McpContext } from './McpContext.ts';
+import { registerToolWithContext } from './registerTool.ts';
 import { coreTools } from './tools/index.ts';
 
 export {
@@ -21,8 +23,10 @@ export function setupCoreServer(
   transports?: Transport[],
 ): void {
   transports ??= [new DaemonTransport()];
+  const connector = new Connector(transports);
+  const contextPromise = McpContext.withConnector(connector);
   for (const tool of coreTools) {
-    registerTool(mcpServer, tool, transports);
+    registerToolWithContext(mcpServer, tool, () => contextPromise);
   }
 }
 
