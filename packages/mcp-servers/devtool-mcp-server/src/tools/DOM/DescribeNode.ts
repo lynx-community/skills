@@ -2,6 +2,13 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import {
   backendNodeId,
   clientId,
@@ -10,13 +17,8 @@ import {
   pierce,
   sessionId,
 } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
-import {
-  createCdpCallSignal,
-  openCallCdpSession,
-} from '../openCallCdpSession.ts';
 
-export const DescribeNode = /*#__PURE__*/ defineTool({
+export const DescribeNode = /*#__PURE__*/ defineEffectTool({
   name: 'DOM_describeNode',
   description: 'Describe a DOM node, optionally including descendants.',
   schema: {
@@ -30,38 +32,24 @@ export const DescribeNode = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler(
-    {
-      params: { clientId, sessionId, nodeId, backendNodeId, depth, pierce },
-      extra,
-    },
-    response,
-    context,
-  ) {
-    const connector = context.connector();
-    await using session = await openCallCdpSession(
-      connector,
-      clientId,
-      sessionId,
-      extra.signal,
-    );
-
-    await session.call(
-      'DOM.enable',
-      { useCompression: true },
-      { signal: createCdpCallSignal(extra.signal) },
-    );
-    const result = await session.call(
-      'DOM.describeNode',
-      {
-        nodeId,
-        backendNodeId,
-        depth,
-        pierce,
-      },
-      { signal: createCdpCallSignal(extra.signal) },
-    );
-
-    response.appendLines(JSON.stringify(result));
-  },
+  execute: ({ clientId, sessionId, nodeId, backendNodeId, depth, pierce }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.withCdpSession(
+        clientId,
+        sessionId,
+        (session) =>
+          Effect.gen(function*() {
+            yield* session.call('DOM.enable', { useCompression: true });
+            return yield* session.call('DOM.describeNode', {
+              nodeId,
+              backendNodeId,
+              depth,
+              pierce,
+            });
+          }),
+      );
+      yield* response.appendLines(formatJson(result));
+    }),
 });

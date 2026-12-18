@@ -33,6 +33,10 @@ export class McpToolError extends Schema.TaggedError<
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
+export function formatJson(value: unknown, space?: number): string {
+  return JSON.stringify(value, null, space);
+}
+
 export function formatErrorMessage(cause: unknown): string {
   if (
     typeof cause === 'object' && cause !== null && 'message' in cause

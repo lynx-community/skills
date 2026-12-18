@@ -2,11 +2,15 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { collectParsedScripts } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId, sessionId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const ListScripts = /*#__PURE__*/ defineTool({
+export const ListScripts = /*#__PURE__*/ defineEffectTool({
   name: 'Debugger_listScripts',
   description:
     'List all scripts parsed in the given Lynx session. Returns script IDs and URLs. If no scripts found, it means that the page is opened before the DevTool connected. Use `Page_reload` to reload the page and get the scripts again.',
@@ -17,22 +21,23 @@ export const ListScripts = /*#__PURE__*/ defineTool({
     clientId,
     sessionId,
   },
-  async handler({ params, extra }, response, context) {
-    const scripts = await collectParsedScripts(
-      context.connector(),
-      params.clientId,
-      params.sessionId,
-      {
-        idleMs: 500,
-        maxMs: 5_000,
-        signal: extra.signal,
-      },
-    );
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const scripts = yield* connector.listParsedScripts(
+        params.clientId,
+        params.sessionId,
+        {
+          idleMs: 500,
+          maxMs: 5_000,
+        },
+      );
 
-    response.appendLines(
-      ...scripts.map(({ scriptId, url }) =>
-        `- scriptId: ${scriptId}, url: ${url}`
-      ),
-    );
-  },
+      yield* response.appendLines(
+        ...scripts.map(({ scriptId, url }) =>
+          `- scriptId: ${scriptId}, url: ${url}`
+        ),
+      );
+    }),
 });

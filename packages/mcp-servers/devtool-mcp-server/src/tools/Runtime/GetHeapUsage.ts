@@ -2,14 +2,16 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
+import { Effect } from 'effect';
 import {
-  createCdpCallSignal,
-  openCallCdpSession,
-} from '../openCallCdpSession.ts';
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
+import { clientId, sessionId, thread } from '../../schema/index.ts';
 
-export const GetHeapUsage = /*#__PURE__*/ defineTool({
+export const GetHeapUsage = /*#__PURE__*/ defineEffectTool({
   name: 'Runtime_getHeapUsage',
   description: 'Returns the JavaScript heap usage for the given session.',
   schema: {
@@ -20,27 +22,24 @@ export const GetHeapUsage = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params, extra }, response, context) {
-    const connector = context.connector();
-    const isMainThread = params.thread === 'main';
-    await using session = await openCallCdpSession(
-      connector,
-      params.clientId,
-      params.sessionId,
-      extra.signal,
-    );
-
-    await session.call(
-      'Runtime.enable',
-      {},
-      { isMainThread, signal: createCdpCallSignal(extra.signal) },
-    );
-    const result = await session.call(
-      'Runtime.getHeapUsage',
-      {},
-      { isMainThread, signal: createCdpCallSignal(extra.signal) },
-    );
-
-    response.appendLines(JSON.stringify(result, null, 2));
-  },
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const isMainThread = params.thread === 'main';
+      const result = yield* connector.withCdpSession(
+        params.clientId,
+        params.sessionId,
+        (session) =>
+          Effect.gen(function*() {
+            yield* session.call('Runtime.enable', {}, { isMainThread });
+            return yield* session.call(
+              'Runtime.getHeapUsage',
+              {},
+              { isMainThread },
+            );
+          }),
+      );
+      yield* response.appendLines(formatJson(result, 2));
+    }),
 });
