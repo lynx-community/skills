@@ -1,5 +1,13 @@
 # agent-lynx
 
+## 0.16.9
+
+### Patch Changes
+
+- Updated dependency `@microsoft/api-extractor` to `^7.61.1`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.4
+
 ## 0.16.8
 
 ### Patch Changes

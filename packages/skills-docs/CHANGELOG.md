@@ -1,5 +1,12 @@
 # @lynx-js/skills-docs
 
+## 0.6.7
+
+### Patch Changes
+
+- Updated dependency `lucide-react` to `1.93.0`.
+- Updated dependency `remark-cjk-friendly` to `2.3.5`.
+
 ## 0.6.6
 
 ### Patch Changes

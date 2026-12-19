@@ -1,5 +1,11 @@
 # @lynx-js/devtool-connector
 
+## 0.21.4
+
+### Patch Changes
+
+- Updated dependency `ws` to `^8.23.3`.
+
 ## 0.21.3
 
 ### Patch Changes
