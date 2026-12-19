@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { CommandData } from "../src/command/contract.ts";
 import { ActionCore } from "../src/command/core.ts";
 import { NO_CLIENTS_FOUND_MESSAGE } from "../src/command/list-clients.ts";
-import type { DomNode } from "../src/command/snapshot.ts";
+import { buildRefs, type DomNode, enrichSnapshot } from "../src/command/snapshot.ts";
 import { DevtoolDaemon } from "../src/daemon/server.ts";
 import { Connector } from "../src/index.ts";
 import { withTransports } from "../src/transport/transport.ts";
@@ -74,6 +74,7 @@ function fakeConnector(options: {
   sessions?: Array<{ session_id: number; type: string; url: string }>;
   innerTextError?: Error;
   uiValues?: Record<number, string>;
+  systemInfo?: { platform?: string; modelName?: string };
 } = {}): Connector {
   const calls = options.calls ?? [];
   const roots = [...(options.roots ?? [page()])];
@@ -109,6 +110,9 @@ function fakeConnector(options: {
         const nodeId = (params as { UINodeId: number }).UINodeId;
         const value = options.uiValues?.[nodeId];
         return value === undefined ? {} : { view: { readonlyProps: { mText: value } } };
+      }
+      if (method === "SystemInfo.getInfo") {
+        return options.systemInfo ?? {};
       }
       if (method === "Runtime.evaluate") {
         return { result: { type: "boolean", value: true } };
@@ -1823,5 +1827,130 @@ describe("ActionCore", () => {
       4,
       "fill + validateRef + touchTap + setValue + snapshotAfter should share one openCDPSession",
     );
+  });
+
+  test("skips UITree.getUIInfoForNode on iOS transports and preserves DOM editable values", async () => {
+    const inputTree: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 300, 500) },
+      children: [
+        {
+          nodeId: 2,
+          localName: "x-input",
+          attributes: ["value", "1", "placeholder", "0"],
+          box_model: { content: quad(10, 20, 120, 30) },
+        },
+        {
+          nodeId: 3,
+          localName: "input",
+          attributes: ["value", "", "placeholder", "Enter Template URL"],
+          box_model: { content: quad(10, 60, 120, 30) },
+        },
+      ],
+    };
+
+    for (
+      const clientId of [
+        "ios:00008140-0012493E020A801C:8901",
+        "ios-bdc%3A127.0.0.1%3A25777:00008140-0012493E020A801C:8902",
+        "ios-hubble%3Ahttp%3A%2F%2F127.0.0.1%3A8100:00008140-0012493E020A801C:8903",
+      ]
+    ) {
+      const calls: CdpCall[] = [];
+      const core = new ActionCore();
+      const connector = fakeConnector({
+        roots: [inputTree],
+        calls,
+        uiValues: { 2: "\uFFFC", 3: "\uFFFC" },
+      });
+
+      const result = await core.execute("snapshot", { clientId, sessionId: 1 }, { connector });
+      assert.equal(result.ok, true, result.error?.message);
+      const methods = calls.map(call => call.method);
+      assert.equal(methods.includes("SystemInfo.getInfo"), false);
+      assert.equal(methods.includes("UITree.enable"), false);
+      assert.equal(methods.includes("UITree.getUIInfoForNode"), false);
+      const refs = (result.data as CommandData<"snapshot">).refs;
+      const editable = refs.find(ref => ref.nodeId === 2);
+      assert.equal(editable?.attributes["value"], "1");
+      assert.equal(editable?.text, "1");
+      const emptyEditable = refs.find(ref => ref.nodeId === 3);
+      assert.equal(emptyEditable?.attributes["value"], "");
+      assert.equal(emptyEditable?.text, "Enter Template URL");
+
+      const enrichCalls: CdpCall[] = [];
+      const snapshot = {
+        viewport: { x: 0, y: 0, width: 300, height: 500 },
+        refs: buildRefs(inputTree, { x: 0, y: 0, width: 300, height: 500 }),
+      };
+      await enrichSnapshot(fakeConnector({ calls: enrichCalls }), clientId, 1, snapshot);
+      assert.deepEqual(enrichCalls, []);
+      assert.equal(snapshot.refs.find(ref => ref.nodeId === 3)?.text, "Enter Template URL");
+    }
+  });
+
+  test("uses SystemInfo.getInfo on brokered transports to skip UITree only on Darwin iOS", async () => {
+    const inputTree: DomNode = {
+      nodeId: 1,
+      localName: "page",
+      box_model: { content: quad(0, 0, 300, 500) },
+      children: [{
+        nodeId: 2,
+        localName: "input",
+        attributes: ["value", "initial", "placeholder", "Search"],
+        box_model: { content: quad(10, 20, 120, 30) },
+      }],
+    };
+
+    const iosCalls: CdpCall[] = [];
+    const iosResult = await new ActionCore().execute(
+      "snapshot",
+      { clientId: "hdt:19783:322", sessionId: 1 },
+      {
+        connector: fakeConnector({
+          roots: [inputTree],
+          calls: iosCalls,
+          systemInfo: { platform: "iOS", modelName: "iPhone17,3" },
+          uiValues: { 2: "\uFFFC" },
+        }),
+      },
+    );
+    assert.equal(iosResult.ok, true, iosResult.error?.message);
+    assert.deepEqual(iosCalls.map(call => call.method), [
+      "DOM.enable",
+      "DOM.getDocumentWithBoxModel",
+      "SystemInfo.getInfo",
+    ]);
+    const iosInput = (iosResult.data as CommandData<"snapshot">).refs.find(ref => ref.nodeId === 2);
+    assert.equal(iosInput?.attributes["value"], "initial");
+    assert.equal(iosInput?.text, "initial");
+
+    for (
+      const systemInfo of [
+        { platform: "Android", modelName: "Pixel 8" },
+        { platform: "iOS", modelName: "" },
+      ]
+    ) {
+      const calls: CdpCall[] = [];
+      const result = await new ActionCore().execute(
+        "snapshot",
+        { clientId: "hdt:19783:322", sessionId: 1 },
+        {
+          connector: fakeConnector({
+            roots: [inputTree],
+            calls,
+            systemInfo,
+            uiValues: { 2: "Live native value" },
+          }),
+        },
+      );
+      assert.equal(result.ok, true, result.error?.message);
+      assert.ok(calls.some(call => call.method === "SystemInfo.getInfo"));
+      assert.ok(calls.some(call => call.method === "UITree.getUIInfoForNode"));
+      const input = (result.data as CommandData<"snapshot">).refs.find(ref => ref.nodeId === 2);
+      assert.equal(input?.attributes["value"], "Live native value");
+      assert.equal(input?.text, "Live native value");
+    }
   });
 });

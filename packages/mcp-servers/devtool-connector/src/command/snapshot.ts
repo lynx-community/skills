@@ -1,8 +1,10 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { ClientId } from "../client-id.ts";
 import { Connector } from "../index.ts";
 import { decompressCDPResult } from "../streams/cdp.ts";
+import { Platform } from "../transport/transport.ts";
 
 /** A bounding box in CDP logical coordinates. */
 export interface Box {
@@ -506,6 +508,80 @@ interface UiNodeInfo {
   view?: { readonlyProps?: Record<string, unknown> };
 }
 
+interface SystemInfoResult {
+  modelName?: string;
+  platform?: string;
+}
+
+type UiNodeInfoSupport = "supported" | "unsupported" | "unknown";
+
+function isEnrichableEditableRef(ref: SnapshotRef): boolean {
+  return ref.flags.visible
+    && ref.flags.editable
+    && !ref.attributes["type"]?.toLowerCase().includes("password");
+}
+
+function applyDomEditableFallbackText(refs: readonly SnapshotRef[]): void {
+  for (const ref of refs) {
+    if (!isEnrichableEditableRef(ref)) continue;
+    ref.text = (ref.attributes["value"] || ref.attributes["placeholder"] || ref.text).slice(0, 80);
+  }
+}
+
+function classifyUiNodeInfoSupport(clientId: string): UiNodeInfoSupport {
+  const parsed = ClientId.deserialize(clientId);
+  if (parsed === null) return "unknown";
+  const { baseId } = ClientId.parseTransportId(parsed.transportId);
+  // Darwin LynxUITreeHelper reflects UITextField/UITextView properties via KVC
+  // valueForKey:, which invokes mutating UITextInput getters (inserting U+FFFC
+  // dictation placeholders and locking input state) and can block the iOS main
+  // thread indefinitely. Desktop and Simulator return empty UI node info.
+  if (
+    baseId === Platform.iOS
+    || baseId.startsWith("ios-")
+    || baseId === Platform.Desktop
+    || baseId === Platform.Simulator
+  ) {
+    return "unsupported";
+  }
+  if (baseId === Platform.Android || baseId === "sandbox" || baseId === "hdc") {
+    return "supported";
+  }
+  return "unknown";
+}
+
+async function shouldQueryUiNodeInfo(
+  connector: Connector,
+  clientId: string,
+  sessionId: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const support = classifyUiNodeInfoSupport(clientId);
+  if (support === "supported") return true;
+  if (support === "unsupported") return false;
+
+  try {
+    const info = await connector.sendCDPMessage<SystemInfoResult>(
+      clientId,
+      sessionId,
+      "SystemInfo.getInfo",
+      undefined,
+      false,
+      signal,
+    );
+    signal?.throwIfAborted();
+    // Lynx SystemInfoAgent reports "Android" on Android and "iOS" on other
+    // native targets; Darwin supplies a non-empty uname machine modelName,
+    // whereas OpenHarmony's default global facade leaves modelName empty ("").
+    if (info.platform?.toLowerCase() === "ios" && info.modelName !== "") {
+      return false;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return true;
+}
+
 function firstStringProperty(
   records: Array<Record<string, unknown> | undefined>,
   names: readonly string[],
@@ -526,12 +602,12 @@ async function enrichEditableValues(
   refs: SnapshotRef[],
   signal?: AbortSignal,
 ): Promise<void> {
-  const editableRefs = refs.filter(ref =>
-    ref.flags.visible
-    && ref.flags.editable
-    && !ref.attributes["type"]?.toLowerCase().includes("password")
-  );
+  const editableRefs = refs.filter(isEnrichableEditableRef);
   if (editableRefs.length === 0) return;
+  if (!(await shouldQueryUiNodeInfo(connector, clientId, sessionId, signal))) {
+    applyDomEditableFallbackText(editableRefs);
+    return;
+  }
 
   try {
     await connector.sendCDPMessage(clientId, sessionId, "UITree.enable", undefined, false, signal);
@@ -727,10 +803,12 @@ export async function enrichSnapshot(
   snapshot: SnapshotResult,
   signal?: AbortSignal,
 ): Promise<SnapshotResult> {
+  const canEnrichEditables = classifyUiNodeInfoSupport(clientId) !== "unsupported";
+  if (!canEnrichEditables) applyDomEditableFallbackText(snapshot.refs);
   const needsEnrichment = snapshot.refs.some(ref =>
     ref.flags.visible
     && (ref[SNAPSHOT_REF_NEEDS_HIT_TEST] === true
-      || (ref.flags.editable && !ref.attributes["type"]?.toLowerCase().includes("password")))
+      || (canEnrichEditables && isEnrichableEditableRef(ref)))
   );
   if (!needsEnrichment) return snapshot;
   return await withSessionConnector(connector, clientId, sessionId, signal, async scoped => {
