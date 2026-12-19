@@ -29,6 +29,9 @@
   is an empty object.
 - If UI tree inspection is not enabled, the current handler returns without
   sending a CDP response.
+- On Darwin (iOS), Objective-C KVC property reflection on editable text controls
+  (`UITextField` / `UITextView`) invokes mutating `UITextInput` getters and can
+  block the main thread; avoid calling this method on editable input nodes on iOS.
 
 ## Example
 
