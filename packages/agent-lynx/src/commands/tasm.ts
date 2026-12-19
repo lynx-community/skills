@@ -21,7 +21,9 @@ export {
   findDebugMetadataUrl,
   resolveTemplateDebugInfo,
   type TasmDebugMetadata,
+  type TasmDebugMetadataFetchOptions,
   type TasmDebugMetadataLoader,
+  validateDebugMetadataUrl,
 } from '../tasm-debug-info.ts';
 export {
   PUBLIC_TASM_PACKAGE,
