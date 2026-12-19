@@ -36,8 +36,8 @@ Key Scenarios:
   </skill>
   <skill>
     <name>lynx-trace-record</name>
-    <description>This guide provides step-by-step instructions for recording Lynx performance traces. Use this guide when the user asks how to record a trace.</description>
-    <location>/tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-lynx-trace-record/SKILL.md</location>
+    <description>Record, download, and validate Lynx performance traces with agent-lynx. Use for startup, first-frame, interaction, or memory capture, .pftrace export, and capture-quality checks.</description>
+    <location>/tmp/agent-lynx-perf-docs-20261030/node_modules/agent-lynx/skills/lynx-trace-record/SKILL.md</location>
   </skill>
 </available_skills>`,
       result: 'Capture and analysis guides found',
@@ -47,18 +47,18 @@ Key Scenarios:
       id: 'trace-skill',
       name: 'agent-lynx skills get lynx-trace-record',
       description:
-        'Excerpt the start-before-open rule and memory/GC options; use the current CLI trace commands to execute them.',
+        'Read when to start recording and how to enable memory data.',
       command: 'agent-lynx skills get lynx-trace-record',
       outputLang: 'markdown',
-      output: `### Step 2. Start recording:
-Execute the start command **BEFORE** building or opening the page on your device. This ensures you capture the entire first frame of the page. Use the \`--client\` parameter with the client ID from Step 1.
+      output: `### 2. Start tracing before the workload
+
+Use \`agent-lynx trace start --client <clientId>\` before building or opening the page.
 
 …
 
-| Enable memory data collection | \`--enable-memory-trace\` | \`enableMemoryTrace\` | \`false\` |
-| Disable automatic Garbage Collection | \`--no-force-gc\` | \`forceGC\` | \`true\` |
+- Memory data: add \`--enable-memory-trace\`; it is off by default.
 
-Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-lynx-trace-record`,
+Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/agent-lynx/skills/lynx-trace-record`,
       result: 'Capture order established',
     },
     {
@@ -66,7 +66,7 @@ Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-
       id: 'trace-start',
       name: 'agent-lynx trace start --enable-memory-trace',
       description:
-        'Start before loading the page, explicitly enable memory data, and keep automatic GC enabled by default.',
+        'Start before loading the page and enable memory collection.',
       command:
         'agent-lynx trace start --client "$CLIENT_ID" --enable-memory-trace',
       outputLang: 'jsonc',
@@ -176,15 +176,14 @@ Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-
       id: 'trace-proof',
       name: 'agent-lynx trace query',
       description:
-        'Check load/DOM-ready events and the memory/GC configuration actually recorded in TRACE_BEGIN. jq formats the validation as compact text.',
+        'Check load and DOM-ready events and the memory capture marker in TRACE_BEGIN.',
       command:
-        "agent-lynx trace query ./settings-memory.pftrace --sql \"SELECT name AS evidence, CAST(COUNT(*) AS TEXT) AS value FROM slice WHERE name IN ('LynxLoadTemplate', 'LynxDomReady') GROUP BY name UNION ALL SELECT a.key, a.display_value FROM slice s JOIN args a ON a.arg_set_id = s.arg_set_id WHERE s.name = 'TRACE_BEGIN'\" | jq -r '\"parseSucceeded: \\(.parseSucceeded), truncated: \\(.truncated)\", (.rows[] | \"\\(.evidence): \\(.value)\")'",
+        "agent-lynx trace query ./settings-memory.pftrace --sql \"SELECT name AS evidence, CAST(COUNT(*) AS TEXT) AS value FROM slice WHERE name IN ('LynxLoadTemplate', 'LynxDomReady') GROUP BY name UNION ALL SELECT a.key, a.display_value FROM slice s JOIN args a ON a.arg_set_id = s.arg_set_id WHERE s.name = 'TRACE_BEGIN' AND a.key = 'debug.enable_memory_trace'\" | jq -r '\"parseSucceeded: \\(.parseSucceeded), truncated: \\(.truncated)\", (.rows[] | \"\\(.evidence): \\(.value)\")'",
       outputLang: 'text',
       output: `parseSucceeded: true, truncated: false
 LynxDomReady: 1
 LynxLoadTemplate: 1
-debug.enable_memory_trace: 1
-debug.memory_trace_force_gc: 1`,
+debug.enable_memory_trace: 1`,
       result: 'Load and memory settings verified',
       defaultOpen: true,
     },

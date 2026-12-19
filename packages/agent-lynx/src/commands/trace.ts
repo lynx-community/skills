@@ -34,9 +34,6 @@ interface TraceStartOptions {
   includedCategories: string[];
   excludedCategories: string[];
   enableMemoryTrace: boolean;
-  forceGC: boolean;
-  enableAutoHeapSnapshot: boolean;
-  sharedGroupId: string;
   jsProfileInterval: number;
   jsProfileType: JSProfileType;
 }
@@ -47,9 +44,6 @@ interface TraceStartCommandOptions {
   includeCategories: string;
   excludeCategories: string;
   enableMemoryTrace: boolean;
-  forceGc: boolean;
-  enableAutoHeapSnapshot: boolean;
-  sharedGroupId: string;
   jsProfileInterval: number;
   jsProfileType: JSProfileType;
 }
@@ -199,9 +193,6 @@ export async function runTraceStart(
         excludedCategories: options.excludedCategories,
         enableSystrace: options.enableSystrace,
         enableMemoryTrace: options.enableMemoryTrace,
-        forceGC: options.forceGC,
-        enableAutoHeapSnapshot: options.enableAutoHeapSnapshot,
-        sharedGroupId: options.sharedGroupId,
         bufferSize: 200 * 1024,
         JSProfileInterval: options.jsProfileInterval,
         JSProfileType: options.jsProfileType,
@@ -434,18 +425,6 @@ export function registerTraceCommand(program: Command, context: Context): void {
       '*',
     )
     .option('--enable-memory-trace', 'Enable memory data collection', false)
-    .option('--force-gc', 'Enable automatic Garbage Collection', true)
-    .option('--no-force-gc', 'Disable automatic Garbage Collection')
-    .option(
-      '--enable-auto-heap-snapshot',
-      'Enable automatic heap snapshots for "shared-group" VMs',
-      false,
-    )
-    .option(
-      '--shared-group-id <id>',
-      'Only capture automatic heap snapshots for the specified "shared-group" VM',
-      '',
-    )
     .option(
       '--js-profile-interval <interval>',
       'JS profile interval; defaults to 100 when profiling is enabled, otherwise -1',
@@ -484,9 +463,6 @@ export function registerTraceCommand(program: Command, context: Context): void {
           includedCategories,
           excludedCategories,
           enableMemoryTrace: options.enableMemoryTrace,
-          forceGC: options.forceGc,
-          enableAutoHeapSnapshot: options.enableAutoHeapSnapshot,
-          sharedGroupId: options.sharedGroupId,
           jsProfileInterval,
           jsProfileType: options.jsProfileType,
         },

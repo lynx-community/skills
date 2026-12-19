@@ -37,15 +37,10 @@ page to capture its first frame.
    `restartRequired: true`. Restart the app and run `trace start` again before
    continuing.
 
-   Translate memory, category, and JS profiling requirements from the user's
-   request into `trace start` flags. For example:
+   For memory data, add `--enable-memory-trace`:
 
    ```bash
-   agent-lynx trace start \
-     --client <clientId> \
-     --enable-memory-trace \
-     --enable-auto-heap-snapshot \
-     --shared-group-id xxx
+   agent-lynx trace start --client <clientId> --enable-memory-trace
    ```
 
 3. Build or open the page, then perform the interactions to measure.
@@ -70,16 +65,11 @@ page to capture its first frame.
 ### `trace start`
 
 `trace start` sends `Tracing.start` to session `-1`, the app-global DevTool
-mediator. Its default configuration matches the former `lynx-trace-record`
-script:
+mediator. The CLI uses these defaults:
 
-- continuous recording;
 - included and excluded trace categories both set to `*`;
 - systrace enabled;
 - memory data collection disabled;
-- automatic garbage collection enabled;
-- automatic heap snapshots disabled;
-- no `shared-group` VM filter;
 - native trace buffer setting `200 * 1024`;
 - JS profiling disabled;
 - compressed output.
@@ -94,12 +84,7 @@ Options:
 - `--exclude-categories <categories>`: Comma-separated trace categories to
   exclude. Defaults to `*`.
 - `--enable-memory-trace`: Enable memory data collection. Disabled by default.
-- `--force-gc` / `--no-force-gc`: Enable or disable automatic garbage
-  collection. Enabled by default.
-- `--enable-auto-heap-snapshot`: Automatically capture heap snapshots for
-  `shared-group` VMs. Disabled by default.
-- `--shared-group-id <id>`: Limit automatic heap snapshots to the specified
-  `shared-group` VM. Defaults to an empty string.
+  Keep the `lynx` category when using category filters on a memory trace.
 - `--js-profile-type <quickjs|v8>`: Enable profiling for the selected JS
   runtime. JS profiling is disabled when this option is omitted.
 - `--js-profile-interval <interval>`: `-1` or a non-negative integer. Defaults
