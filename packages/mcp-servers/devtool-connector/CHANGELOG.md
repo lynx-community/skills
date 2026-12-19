@@ -1,5 +1,11 @@
 # @lynx-js/devtool-connector
 
+## 0.21.3
+
+### Patch Changes
+
+- Skip UITree.getUIInfoForNode during iOS snapshot capture so editable <input> and <x-input> nodes do not block the Darwin main thread or mutate live text via UITextInput KVC reflection, and document the Darwin behavior.
+
 ## 0.21.2
 
 ### Patch Changes

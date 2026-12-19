@@ -1,5 +1,12 @@
 # agent-lynx
 
+## 0.16.8
+
+### Patch Changes
+
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.3
+
 ## 0.16.7
 
 ### Patch Changes
