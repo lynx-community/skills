@@ -4,15 +4,19 @@
     "should_trigger": true
   },
   {
-    "query": "trace_record list-clients 没有设备，录制 trace 前该怎么排查？",
+    "query": "agent-lynx list-clients 没有设备，录制 Trace 前该怎么排查？",
     "should_trigger": true
   },
   {
-    "query": "Tracing is not started, please start tracing first 这个 trace_record 错误怎么修？",
+    "query": "agent-lynx trace end 报 Tracing is not started，怎么重新录制？",
     "should_trigger": true
   },
   {
-    "query": "trace_record end 输出 stream 后，怎么 readData 保存成 pftrace？",
+    "query": "agent-lynx trace end 返回 stream 后，怎么把录制结果保存为 .pftrace？",
+    "should_trigger": true
+  },
+  {
+    "query": "帮我录制带内存样本的 Lynx Trace，只保留 Lynx 和 JavaScript 事件。",
     "should_trigger": true
   },
   {

@@ -27,7 +27,7 @@ The capture window determines which questions a trace can answer. To include fir
 
 <AgentConversation {...traceCaptureExample} locale="en">
 
-Saved `settings-memory.pftrace` and parsed **8,257 events with 889 distinct names**, with no data loss reported. The file contains `LynxLoadTemplate` and `LynxDomReady`; its memory-capture and automatic-GC settings are both recorded as `1`.
+Saved `settings-memory.pftrace` and parsed **8,257 events with 889 distinct names**, with no data loss reported. The file contains `LynxLoadTemplate` and `LynxDomReady`; its memory capture setting is recorded as `1`.
 
 This trace is ready for inspecting the captured page load and memory changes. The next step is to load the analysis skill and choose a guide for the question being investigated.
 
@@ -35,7 +35,7 @@ This trace is ready for inspecting the captured page load and memory changes. Th
 
 The stream returned by `trace end` belongs to that recording and must be downloaded with `trace read-data` on the same client. After downloading, `event-summary`, `query`, and the analysis scripts can run offline. If `trace start` returns `restartRequired: true`, restart the app, rediscover its client, and start again. Open the page only after receiving `started: true`.
 
-`--enable-memory-trace` requests memory data from the runtime. Check the file's configuration and actual data as well as the command options; older runtimes may lack the required tracks. `--force-gc` is enabled by default and affects the memory curve. Use `--no-force-gc` when observing natural GC behavior, and keep collection conditions consistent when comparing results.
+`--enable-memory-trace` requests memory data from the runtime. Check both the memory capture marker in `TRACE_BEGIN` and the actual memory samples. The runtime triggers GC during memory tracing, so keep capture conditions consistent when comparing results.
 
 ## Continue with the Analysis Skill {#analyze-memory-trace}
 
@@ -72,7 +72,6 @@ The global response's `totalBytes` measures Lynx-attributed memory, while `appBy
 | Capture and validate traces           | `trace start`, `end`, and `read-data` record and download; `event-summary` checks parsing, event names, counts, and file identity                                     |
 | Select capture scope                  | `--include-categories` and `--exclude-categories` select event categories; `--no-systrace` disables system tracing                                                    |
 | Collect memory and JS profiles        | `--enable-memory-trace` adds memory data; `--js-profile-type quickjs` or `v8` enables sampling for that engine, with `--js-profile-interval` controlling its interval |
-| Capture shared-VM heaps automatically | `--enable-auto-heap-snapshot` targets shared-group VMs; `--shared-group-id` narrows the target, subject to runtime support                                            |
 | Analyze by question                   | `lynx-trace-analysis` supplies guides and scripts for loading, jank, rendering pipelines, NativeModules, regressions, and memory                                      |
 | Query local traces                    | `trace query` accepts inline SQL or a SQL file and reports file hashes, row counts, and truncation for reproducible results                                           |
 | Inspect global memory                 | `Memory.getAllMemoryUsage` reports registered instances' element, view, runtime, and app memory, with collection status                                               |
