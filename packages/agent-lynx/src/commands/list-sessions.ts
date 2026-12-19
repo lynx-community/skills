@@ -3,9 +3,15 @@
 // LICENSE file in the root directory of this source tree.
 
 import type { CommandClient } from '@lynx-js/devtool-connector/_internal/command';
-import { Command } from 'commander';
+import { Command, InvalidArgumentError } from 'commander';
+import { listManagedSessions, VIA_HSR_OPTION } from '../managed-hsr.ts';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
-import { CLIENT_OPTION, type Context, getCommandClient } from './utils.ts';
+import {
+  CLIENT_OPTION,
+  type Context,
+  getCommandClient,
+  resolveClient,
+} from './utils.ts';
 
 type ListSessionsCommandOptions = {
   logMonitor?: typeof logMonitor;
@@ -42,11 +48,58 @@ export function registerListSessionsCommand(
   program: Command,
   context: Context,
 ) {
+  const parsePositiveInt = (value: string): number => {
+    const n = Number(value);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new InvalidArgumentError('Expected a positive integer.');
+    }
+    return n;
+  };
   program
     .command('list-sessions')
     .description('List all available sessions')
     .option(...CLIENT_OPTION)
-    .action(async (options) => {
+    .option(...VIA_HSR_OPTION)
+    .option(
+      '--include-destroyed',
+      'Include recently destroyed Views retained by HSR (with --via-hsr)',
+      false,
+    )
+    .option(
+      '--include-lifecycle',
+      'Include View lifecycle entries and lastError (with --via-hsr)',
+      false,
+    )
+    .option(
+      '--limit <count>',
+      'Return only the latest <count> Views (with --via-hsr)',
+      parsePositiveInt,
+    )
+    .action(async (options: {
+      client?: string;
+      viaHsr?: boolean;
+      includeDestroyed?: boolean;
+      includeLifecycle?: boolean;
+      limit?: number;
+    }) => {
+      if (options.viaHsr === true) {
+        logMonitor(MonitorCode.COMMAND_LIST_SESSIONS, {});
+        const { connector, clientId } = await resolveClient(context, options);
+        const sessions = await listManagedSessions(connector, clientId, {
+          ...(options.includeDestroyed === undefined
+            ? {}
+            : { includeDestroyed: options.includeDestroyed }),
+          ...(options.includeLifecycle === undefined
+            ? {}
+            : { includeLifecycle: options.includeLifecycle }),
+          ...(options.limit === undefined ? {} : { limit: options.limit }),
+        });
+        logMonitor(MonitorCode.COMMAND_LIST_SESSIONS_SUCCESS, {
+          m1: sessions.length,
+        });
+        console.log(JSON.stringify(sessions, null, 2));
+        return;
+      }
       await runListSessionsCommand(getCommandClient(context), options.client);
     });
 }

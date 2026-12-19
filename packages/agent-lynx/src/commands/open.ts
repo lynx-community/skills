@@ -4,8 +4,19 @@
 
 import type { CommandClient } from '@lynx-js/devtool-connector/_internal/command';
 import { Command, InvalidArgumentError } from 'commander';
+import {
+  openManagedUrl,
+  readJsonObjectOrAtFile,
+  VIA_HSR_OPTION,
+} from '../managed-hsr.ts';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
-import { CLIENT_OPTION, type Context, getCommandClient } from './utils.ts';
+import {
+  CLIENT_OPTION,
+  type Context,
+  getCommandClient,
+  resolveClient,
+  SESSION_OPTION,
+} from './utils.ts';
 
 type OpenCommandOptions = {
   logMonitor?: typeof logMonitor;
@@ -50,6 +61,20 @@ export function registerOpenCommand(program: Command, context: Context): void {
     .command('open')
     .description('Open page')
     .option(...CLIENT_OPTION)
+    .option(...SESSION_OPTION)
+    .option(...VIA_HSR_OPTION)
+    .option(
+      '--bundle <path>',
+      'Local compiled template bundle file to inject via HSR loadTemplate (with --via-hsr)',
+    )
+    .option(
+      '--init-data <jsonOrAtFile>',
+      'Initial template data JSON object or @file passed on HSR navigation (with --via-hsr)',
+    )
+    .option(
+      '--global-props <jsonOrAtFile>',
+      'Global properties JSON object or @file passed on HSR navigation (with --via-hsr)',
+    )
     .option(
       '--page-env <path-or-url>',
       'Lynx Simulator page environment: JSON or local .mjs/.js',
@@ -81,6 +106,11 @@ export function registerOpenCommand(program: Command, context: Context): void {
     .argument('<url>', 'The url of the page')
     .action(async (url: string, options: {
       client?: string;
+      session?: string;
+      viaHsr?: boolean;
+      bundle?: string;
+      initData?: string;
+      globalProps?: string;
       pageEnv?: string;
       simulatorWindowWidth?: string;
       simulatorWindowHeight?: string;
@@ -88,6 +118,35 @@ export function registerOpenCommand(program: Command, context: Context): void {
       simulatorDpr?: string;
       simulatorWindowBackgroundColor?: string;
     }) => {
+      if (options.viaHsr === true) {
+        logMonitor(MonitorCode.COMMAND_OPEN, {});
+        const { connector, clientId } = await resolveClient(context, options);
+        const sessionId = options.session === undefined
+          ? undefined
+          : Number(options.session);
+        const initialData = options.initData === undefined
+          ? undefined
+          : await readJsonObjectOrAtFile(options.initData, '--init-data');
+        const globalProps = options.globalProps === undefined
+          ? undefined
+          : await readJsonObjectOrAtFile(options.globalProps, '--global-props');
+        const result = await openManagedUrl(
+          connector,
+          clientId,
+          url,
+          sessionId,
+          {
+            ...(options.bundle === undefined
+              ? {}
+              : { bundlePath: options.bundle }),
+            ...(initialData === undefined ? {} : { initialData }),
+            ...(globalProps === undefined ? {} : { globalProps }),
+          },
+        );
+        logMonitor(MonitorCode.COMMAND_OPEN_SUCCESS, { d1: url });
+        console.log(JSON.stringify(result, null, 2));
+        return;
+      }
       if (
         options.simulatorWindowless === false && process.platform === 'linux'
       ) {
