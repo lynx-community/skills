@@ -27,7 +27,7 @@ import {
 
 <AgentConversation {...traceCaptureExample} locale="zh">
 
-已保存 `settings-memory.pftrace`，解析得到 **8,257 条事件、889 种事件名**，采集未报告数据丢失。文件包含 `LynxLoadTemplate` 和 `LynxDomReady`，内存采集与自动 GC 的记录值均为 `1`。
+已保存 `settings-memory.pftrace`，解析得到 **8,257 条事件、889 种事件名**，采集未报告数据丢失。文件包含 `LynxLoadTemplate` 和 `LynxDomReady`，内存采集的记录值为 `1`。
 
 这份 Trace 可以继续用于查看本次页面加载和内存变化；下一步可以加载分析 skill，针对具体问题读取对应指南。
 
@@ -35,7 +35,7 @@ import {
 
 `trace end` 返回的 stream 属于本次采集，需要在同一个 client 上用 `trace read-data` 下载；完成后，`event-summary`、`query` 和分析脚本都可以离线运行。如果 `trace start` 返回 `restartRequired: true`，应重启应用、重新确认 client 并再次开始采集，直到 `started: true` 后再打开页面。
 
-`--enable-memory-trace` 用于请求运行时输出内存数据。除了确认参数，还要核对文件中的配置和实际数据；旧运行时可能缺少所需轨道。`--force-gc` 默认开启，会影响内存曲线；需要观察自然 GC 行为时可用 `--no-force-gc`，并在比较结果时保持采集条件一致。
+`--enable-memory-trace` 用于请求运行时输出内存数据。请同时检查 `TRACE_BEGIN` 中的内存采集标记和实际的内存样本。运行时会在内存录制期间主动触发 GC，比较结果时应保持采集条件一致。
 
 ## 让分析 skill 接着处理这份 Trace {#analyze-memory-trace}
 
@@ -72,7 +72,6 @@ import {
 | 采集与校验 Trace         | `trace start`、`end`、`read-data` 完成录制和下载；`event-summary` 检查解析状态、事件名、数量与文件标识                           |
 | 选择采集范围             | `--include-categories`、`--exclude-categories` 按类别控制事件；`--no-systrace` 关闭系统 Trace                                    |
 | 采集内存与 JS Profile    | `--enable-memory-trace` 加入内存数据；`--js-profile-type quickjs` 或 `v8` 启用对应引擎采样，`--js-profile-interval` 调整采样间隔 |
-| 自动抓取共享 VM 的堆快照 | `--enable-auto-heap-snapshot` 针对 shared-group VM，`--shared-group-id` 进一步限定目标；需要运行时支持                           |
 | 按问题分析 Trace         | `lynx-trace-analysis` 提供加载、卡顿、渲染流水线、NativeModule、回归对比和内存分析指南与脚本                                     |
 | 查询本地 Trace           | `trace query` 支持内联 SQL 或 SQL 文件，输出包含文件哈希、行数与截断状态，便于复核结果                                           |
 | 查看全局内存构成         | `Memory.getAllMemoryUsage` 返回已注册实例的元素、视图、运行时和应用占用，以及采集完成状态                                        |

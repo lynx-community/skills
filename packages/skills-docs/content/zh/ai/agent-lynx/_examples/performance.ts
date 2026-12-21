@@ -34,8 +34,8 @@ Key Scenarios:
   </skill>
   <skill>
     <name>lynx-trace-record</name>
-    <description>This guide provides step-by-step instructions for recording Lynx performance traces. Use this guide when the user asks how to record a trace.</description>
-    <location>/tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-lynx-trace-record/SKILL.md</location>
+    <description>Record, download, and validate Lynx performance traces with agent-lynx. Use for startup, first-frame, interaction, or memory capture, .pftrace export, and capture-quality checks.</description>
+    <location>/tmp/agent-lynx-perf-docs-20261030/node_modules/agent-lynx/skills/lynx-trace-record/SKILL.md</location>
   </skill>
 </available_skills>`,
       result: '找到采集与分析指南',
@@ -44,27 +44,25 @@ Key Scenarios:
       type: 'tool',
       id: 'trace-skill',
       name: 'agent-lynx skills get lynx-trace-record',
-      description:
-        '节选先录制后打开页面的规则，以及内存与 GC 选项；执行入口使用当前 CLI 的 trace 命令。',
+      description: '节选先录制后打开页面的规则和内存采集选项。',
       command: 'agent-lynx skills get lynx-trace-record',
       outputLang: 'markdown',
-      output: `### Step 2. Start recording:
-Execute the start command **BEFORE** building or opening the page on your device. This ensures you capture the entire first frame of the page. Use the \`--client\` parameter with the client ID from Step 1.
+      output: `### 2. Start tracing before the workload
+
+Use \`agent-lynx trace start --client <clientId>\` before building or opening the page.
 
 …
 
-| Enable memory data collection | \`--enable-memory-trace\` | \`enableMemoryTrace\` | \`false\` |
-| Disable automatic Garbage Collection | \`--no-force-gc\` | \`forceGC\` | \`true\` |
+- Memory data: add \`--enable-memory-trace\`; it is off by default.
 
-Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-lynx-trace-record`,
+Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/agent-lynx/skills/lynx-trace-record`,
       result: '确认采集顺序',
     },
     {
       type: 'tool',
       id: 'trace-start',
       name: 'agent-lynx trace start --enable-memory-trace',
-      description:
-        '在页面加载前开始采集，显式开启内存数据；自动 GC 保持默认开启。',
+      description: '在页面加载前开始录制并开启内存采集。',
       command:
         'agent-lynx trace start --client "$CLIENT_ID" --enable-memory-trace',
       outputLang: 'jsonc',
@@ -171,15 +169,14 @@ Skill directory: /tmp/agent-lynx-perf-docs-20261030/node_modules/@lynx-js/skill-
       id: 'trace-proof',
       name: 'agent-lynx trace query',
       description:
-        '核对加载、DOM 就绪事件，以及 TRACE_BEGIN 中实际记录的内存和 GC 配置。 用 jq 将校验结果显示为紧凑文本。',
+        '核对加载、DOM 就绪事件，以及 TRACE_BEGIN 中的内存采集标记。',
       command:
-        "agent-lynx trace query ./settings-memory.pftrace --sql \"SELECT name AS evidence, CAST(COUNT(*) AS TEXT) AS value FROM slice WHERE name IN ('LynxLoadTemplate', 'LynxDomReady') GROUP BY name UNION ALL SELECT a.key, a.display_value FROM slice s JOIN args a ON a.arg_set_id = s.arg_set_id WHERE s.name = 'TRACE_BEGIN'\" | jq -r '\"parseSucceeded: \\(.parseSucceeded), truncated: \\(.truncated)\", (.rows[] | \"\\(.evidence): \\(.value)\")'",
+        "agent-lynx trace query ./settings-memory.pftrace --sql \"SELECT name AS evidence, CAST(COUNT(*) AS TEXT) AS value FROM slice WHERE name IN ('LynxLoadTemplate', 'LynxDomReady') GROUP BY name UNION ALL SELECT a.key, a.display_value FROM slice s JOIN args a ON a.arg_set_id = s.arg_set_id WHERE s.name = 'TRACE_BEGIN' AND a.key = 'debug.enable_memory_trace'\" | jq -r '\"parseSucceeded: \\(.parseSucceeded), truncated: \\(.truncated)\", (.rows[] | \"\\(.evidence): \\(.value)\")'",
       outputLang: 'text',
       output: `parseSucceeded: true, truncated: false
 LynxDomReady: 1
 LynxLoadTemplate: 1
-debug.enable_memory_trace: 1
-debug.memory_trace_force_gc: 1`,
+debug.enable_memory_trace: 1`,
       result: '加载与内存配置已核对',
       defaultOpen: true,
     },
