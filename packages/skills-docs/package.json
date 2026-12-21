@@ -38,7 +38,7 @@
     "react-dom": "catalog:ui",
     "remark-cjk-friendly": "2.3.5",
     "remark-gfm": "4.0.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22"
