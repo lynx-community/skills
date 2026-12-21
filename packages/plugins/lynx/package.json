@@ -44,7 +44,7 @@
     "@types/node": "^26.6.12",
     "build-plugin": "workspace:*",
     "commander": "^13.1.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=18"

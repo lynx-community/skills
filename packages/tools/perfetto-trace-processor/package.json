@@ -37,7 +37,7 @@
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "nanotar": "^0.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=18"

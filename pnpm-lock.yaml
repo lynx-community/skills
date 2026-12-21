@@ -123,7 +123,7 @@ importers:
         specifier: ^3.0.0
         version: 3.0.0
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
       yaml:
         specifier: ^2.9.1
@@ -147,7 +147,7 @@ importers:
         specifier: ^5.1.3
         version: 5.1.3
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/cmd/build-plugin:
@@ -165,7 +165,7 @@ importers:
         specifier: ^5.1.3
         version: 5.1.3
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/marketplace:
@@ -299,7 +299,7 @@ importers:
         specifier: ^7.8.6
         version: 7.8.6
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
       ws:
         specifier: ^8.23.3
@@ -327,7 +327,7 @@ importers:
         specifier: ^1.0.0
         version: 1.0.0(@rsbuild/core@2.3.10)
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
       zod:
         specifier: 4.6.7
@@ -358,7 +358,7 @@ importers:
         specifier: ^26.6.12
         version: 26.6.12
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/plugins/lynx:
@@ -422,7 +422,7 @@ importers:
         specifier: ^13.1.0
         version: 13.1.0
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/plugins/lynx-debug:
@@ -487,7 +487,7 @@ importers:
         specifier: 4.0.1
         version: 4.0.1(supports-color@8.1.1)
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/skills/agent-lynx: {}
@@ -501,7 +501,7 @@ importers:
         specifier: ^26.6.12
         version: 26.6.12
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/skills/lynx-a2ui: {}
@@ -527,7 +527,7 @@ importers:
         specifier: ^13.1.0
         version: 13.1.0
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
       zod:
         specifier: 4.6.7
@@ -542,7 +542,7 @@ importers:
         specifier: ^26.6.12
         version: 26.6.12
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/skills/lynx-devtool: {}
@@ -575,7 +575,7 @@ importers:
         specifier: ^26.6.12
         version: 26.6.12
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
   packages/skills/rspeedy-bundle-size: {}
@@ -608,7 +608,7 @@ importers:
         specifier: ^0.3.0
         version: 0.3.0
       typescript:
-        specifier: ^7.0.2
+        specifier: ^7.1.2
         version: 7.1.2
 
 packages:
