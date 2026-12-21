@@ -105,8 +105,8 @@ importers:
         specifier: 0.0.12
         version: 0.0.12
       '@lynx-js/skill-lynx-trace-record':
-        specifier: 0.0.6
-        version: 0.0.6
+        specifier: workspace:*
+        version: link:../skills/lynx-trace-record
       '@microsoft/api-extractor':
         specifier: ^7.61.1
         version: 7.61.1(@types/node@26.6.12)
@@ -219,8 +219,8 @@ importers:
         specifier: 0.0.12
         version: 0.0.12
       '@lynx-js/skill-lynx-trace-record':
-        specifier: 0.0.6
-        version: 0.0.6
+        specifier: workspace:*
+        version: link:../skills/lynx-trace-record
       '@lynx-js/skill-lynx-typescript':
         specifier: workspace:*
         version: link:../skills/lynx-typescript
@@ -391,8 +391,8 @@ importers:
         specifier: 0.0.12
         version: 0.0.12
       '@lynx-js/skill-lynx-trace-record':
-        specifier: 0.0.6
-        version: 0.0.6
+        specifier: workspace:*
+        version: link:../../skills/lynx-trace-record
       '@lynx-js/skill-lynx-typescript':
         specifier: workspace:*
         version: link:../../skills/lynx-typescript
@@ -554,6 +554,8 @@ importers:
   packages/skills/lynx-simulator: {}
 
   packages/skills/lynx-tasm-codec: {}
+
+  packages/skills/lynx-trace-record: {}
 
   packages/skills/lynx-typescript: {}
 
@@ -913,10 +915,6 @@ packages:
 
   '@lynx-js/skill-lynx-trace-analysis@0.0.12':
     resolution: {integrity: sha512-ASbFS5zECqLq44RJ8tTdTcVWSRsBFYXGn0SyacpYzfCP6nGH8dha9Mms194sJafn2TfR6hF/bdq16MhniMURNg==}
-    engines: {node: '>=18'}
-
-  '@lynx-js/skill-lynx-trace-record@0.0.6':
-    resolution: {integrity: sha512-dM5Ev+2oz8pjKxaCFilWtwUEv+p0jLlcMSjgqgXSx/4ebPWEeNzB07zvno/uHBw+2S4JNnJ1rT4TFioT6YAo1Q==}
     engines: {node: '>=18'}
 
   '@lynx-js/skill-lynx-ui@3.133.14':
@@ -3222,8 +3220,6 @@ snapshots:
   '@lynx-js/skill-lynx-openui@0.0.3': {}
 
   '@lynx-js/skill-lynx-trace-analysis@0.0.12': {}
-
-  '@lynx-js/skill-lynx-trace-record@0.0.6': {}
 
   '@lynx-js/skill-lynx-ui@3.133.14': {}
 

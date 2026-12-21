@@ -1,0 +1,59 @@
+{
+  "skill_name": "lynx-trace-record",
+  "description": "End-to-end task evals for the external lynx-trace-record skill. These evals cover the required command order for recording and reading Lynx performance traces.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "startup-recording-command-order",
+      "prompt": "我要录制 Lynx 首帧 trace，设备已经连上。请给完整命令顺序，要求能捕获 build/open 前的启动阶段。",
+      "expected_output": "An agent-lynx workflow that selects a client, starts tracing before building or opening the page, stops tracing, downloads the returned stream, and verifies that the file contains startup events.",
+      "expectations": [
+        "The first step lists connected clients with `agent-lynx list-clients`.",
+        "The workflow runs `agent-lynx trace start` before building or opening the page.",
+        "The workflow keeps the DOM tree switch off through download and restores it afterward if originally enabled.",
+        "The workflow uses the same client for `trace start`, `trace end`, and `trace read-data`, passing the handle returned by `trace end` and an output path to `trace read-data`.",
+        "The workflow uses the saved trace to verify startup events rather than assuming the file contains them."
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "no-clients-troubleshooting",
+      "prompt": "`list-clients` 没有返回任何设备。我只是想录 Lynx trace，应该怎么处理？",
+      "expected_output": "Troubleshooting guidance telling the user to connect the device via USB, open the debugging app, then rerun `list-clients`; if multiple clients appear, pick one and pass it via `--client`.",
+      "expectations": [
+        "The answer tells the user to connect the device via USB or otherwise make it reachable.",
+        "The answer tells the user to open the debugging app or target app before retrying.",
+        "The answer tells the user to rerun `list-clients` after the device/app is ready.",
+        "The answer says to choose a client id when multiple clients are found.",
+        "The answer does not skip directly to `start` without a client discovery step."
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "name": "tracing-not-started-error",
+      "prompt": "我直接执行 `agent-lynx trace end`，报 `Tracing is not started`。正确录制和下载的步骤是什么？",
+      "expected_output": "A correction that starts a new recording with `agent-lynx trace start`, reproduces the workload, uses `trace end` to get a stream, then downloads it with `trace read-data`.",
+      "expectations": [
+        "The response identifies the error as caused by not running `start` first.",
+        "The response gives the correct order: `agent-lynx trace start`, build/open or perform actions, `agent-lynx trace end`, and `agent-lynx trace read-data`.",
+        "The response uses the stream handle returned by `trace end` in `trace read-data`.",
+        "The response does not recommend reading trace data before a stream handle exists."
+      ],
+      "files": []
+    },
+    {
+      "id": 4,
+      "name": "memory-trace-with-category-filter",
+      "prompt": "怎么录制 Lynx 页面退出后的内存 Trace？只保留 Lynx 和 JavaScript 事件，给出开始命令和验收方法。",
+      "expected_output": "A trace start command that enables memory collection, includes Lynx and JavaScript, and describes how to verify post-exit evidence after downloading.",
+      "expectations": [
+        "The start command includes `--enable-memory-trace` and `--include-categories lynx,javascript` or the equivalent category order.",
+        "The capture covers page exit and the following GC.",
+        "The answer checks `TRACE_BEGIN.debug.enable_memory_trace` and actual memory samples, and treats snapshot events as evidence only when present for the requested page or VM."
+      ],
+      "files": []
+    }
+  ]
+}

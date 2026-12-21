@@ -27,7 +27,6 @@ test('the public graph retains unconnected Skills and the routing entry', () => 
       card.name === 'lynx-check-css-support' && card.commands.length === 0
     ),
   );
-  // The diagram intentionally anticipates this Skill's planned CLI migration.
   assert.deepEqual(
     graph.cards.find(card => card.name === 'lynx-trace-record').commands,
     ['trace'],
