@@ -302,7 +302,7 @@ importers:
         specifier: ^7.1.2
         version: 7.1.2
       ws:
-        specifier: ^8.23.3
+        specifier: ^8.23.4
         version: 8.23.4
 
   packages/mcp-servers/devtool-mcp-server:
