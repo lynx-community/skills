@@ -43,6 +43,9 @@ catalogs:
       specifier: 19.3.1
       version: 19.3.1
 
+overrides:
+  unhead>parse5: '>=8.1.1'
+
 packageExtensionsChecksum: sha256-ND0qIGfnvleWyK4IWPq8thXXHO/BpTkBNFNy1Ax1nIE=
 
 importers:
@@ -1875,10 +1878,6 @@ packages:
     resolution: {integrity: sha512-mIteYONiEfc4xWf2F1WXovh1c8npzS00vNeiUPdwFF+QlVJni+gNvpQltLMQhob8rew/bWWc/bGTuUr0EUGt0w==}
     engines: {node: '>= 0.8'}
 
-  entities@6.0.1:
-    resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
-    engines: {node: '>=0.12'}
-
   entities@9.0.0:
     resolution: {integrity: sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==}
     engines: {node: '>=20.19.0'}
@@ -2585,9 +2584,6 @@ packages:
   parse-node-version@1.0.1:
     resolution: {integrity: sha512-3YHlOa/JgH6Mnpr05jP9eDG254US9ek25LyIxZlDItp2iJtwyaXQb57lBYLdT3MowkUFYEV2XXNAYIPlESvJlA==}
     engines: {node: '>= 0.10'}
-
-  parse5@7.3.0:
-    resolution: {integrity: sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==}
 
   parse5@8.1.1:
     resolution: {integrity: sha512-EcR/6WDcU7b2N3vQSxKALCk9lXGtUMQxXio008OEMBE0kavu/7JLfBEeFPzi43nMqVDSbEn3QCK+BMCc9zO//w==}
@@ -4138,8 +4134,6 @@ snapshots:
 
   encodeurl@2.0.3: {}
 
-  entities@6.0.1: {}
-
   entities@9.0.0: {}
 
   errno@0.1.8:
@@ -5232,10 +5226,6 @@ snapshots:
 
   parse-node-version@1.0.1: {}
 
-  parse5@7.3.0:
-    dependencies:
-      entities: 6.0.1
-
   parse5@8.1.1:
     dependencies:
       entities: 9.0.0
@@ -5690,7 +5680,7 @@ snapshots:
   unhead@2.1.19:
     dependencies:
       hookable: 6.1.2
-      parse5: 7.3.0
+      parse5: 8.1.1
 
   unified@11.0.5:
     dependencies:
