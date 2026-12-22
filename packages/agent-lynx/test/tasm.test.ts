@@ -11,7 +11,11 @@ import { test, type TestContext } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import { Command } from 'commander';
-import { registerTasmCommand } from '../src/commands/tasm.ts';
+import {
+  fetchTasmDebugMetadataJson,
+  registerTasmCommand,
+  validateDebugMetadataUrl,
+} from '../src/commands/tasm.ts';
 import { createProgram } from '../src/devtool.ts';
 import {
   PUBLIC_TASM_PACKAGE,
@@ -546,4 +550,176 @@ test('decode --with-debug-info handles empty templates, total fetch failures, an
     /network access is disabled/,
   );
   assert.equal(debugFetchCalled, false);
+});
+
+test('decode --with-debug-info blocks SSRF targets, untrusted redirects, and oversized payloads', async () => {
+  const blockedUrls = [
+    'http://cdn.example.org/meta.json',
+    'https://user:pass@cdn.example.org/meta.json',
+    'https://127.0.0.1/meta.json',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.1/meta.json',
+    'https://172.16.0.1/meta.json',
+    'https://192.168.1.1/meta.json',
+    'https://100.64.0.1/meta.json',
+    'https://[::1]/meta.json',
+    'https://[::ffff:127.0.0.1]/meta.json',
+    'https://[fc00::1]/meta.json',
+    'https://[fe80::1]/meta.json',
+    'https://[2002:7f00:0001::1]/meta.json',
+    'https://localhost/meta.json',
+    'https://api.localhost/meta.json',
+    'https://metadata/meta.json',
+    'https://service.internal/meta.json',
+  ];
+  for (const url of blockedUrls) {
+    let called = false;
+    await assert.rejects(
+      fetchTasmDebugMetadataJson(url, async () => {
+        called = true;
+        return Response.json({});
+      }),
+      /Refusing to fetch debug metadata/,
+      `expected URL to be rejected: ${url}`,
+    );
+    assert.equal(called, false, `fetchImpl must not be called for ${url}`);
+  }
+
+  // DNS resolution returning private IPs is blocked; public IPs are allowed.
+  await assert.rejects(
+    validateDebugMetadataUrl('https://rebind.example.org/meta.json', {
+      lookupImpl: async () => [{ address: '10.20.30.40', family: 4 }],
+    }),
+    /resolving to private or local IP/,
+  );
+  await assert.rejects(
+    validateDebugMetadataUrl('https://rebind-v6.example.org/meta.json', {
+      lookupImpl: async () => [{
+        address: '::ffff:169.254.169.254',
+        family: 6,
+      }],
+    }),
+    /resolving to private or local IP/,
+  );
+  const validUrl = await validateDebugMetadataUrl(
+    'https://cdn.example.org/meta.json',
+    {
+      lookupImpl: async () => [{ address: '93.184.216.34', family: 4 }],
+    },
+  );
+  assert.equal(validUrl.origin, 'https://cdn.example.org');
+
+  // Redirects are followed manually with credentials omitted and re-validated at every hop.
+  const hops: Array<{ url: string; init: RequestInit | undefined; }> = [];
+  const redirected = await fetchTasmDebugMetadataJson<{ ok: boolean; }>(
+    'https://cdn.example.org/start.json',
+    async (input, init) => {
+      const url = String(input);
+      hops.push({ url, init });
+      if (url === 'https://cdn.example.org/start.json') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://assets.example.org/final.json' },
+        });
+      }
+      return Response.json({ ok: true });
+    },
+  );
+  assert.deepEqual(redirected, { ok: true });
+  assert.equal(hops.length, 2);
+  for (const hop of hops) {
+    assert.equal(hop.init?.redirect, 'manual');
+    assert.equal(hop.init?.credentials, 'omit');
+  }
+
+  // Redirect to a private host or HTTP downgrade is blocked before the second request.
+  const blockedRedirectTargets = [
+    'https://169.254.169.254/latest/meta-data/',
+    'http://cdn.example.org/downgrade.json',
+  ];
+  for (const target of blockedRedirectTargets) {
+    let hopCount = 0;
+    await assert.rejects(
+      fetchTasmDebugMetadataJson(
+        'https://cdn.example.org/start.json',
+        async () => {
+          hopCount += 1;
+          return new Response(null, {
+            status: 302,
+            headers: { location: target },
+          });
+        },
+      ),
+      /Refusing to fetch debug metadata/,
+    );
+    assert.equal(hopCount, 1);
+  }
+
+  // Redirect loop exceeding maxRedirects is rejected.
+  await assert.rejects(
+    fetchTasmDebugMetadataJson(
+      'https://cdn.example.org/loop',
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://cdn.example.org/loop' },
+        }),
+      { maxRedirects: 2 },
+    ),
+    /Too many redirects/,
+  );
+
+  // allowedOrigins blocks untrusted initial origins and untrusted redirect targets.
+  await assert.rejects(
+    fetchTasmDebugMetadataJson(
+      'https://untrusted.example.org/meta.json',
+      async () => Response.json({}),
+      { allowedOrigins: new Set(['https://trusted.example.org']) },
+    ),
+    /untrusted origin/,
+  );
+  await assert.rejects(
+    fetchTasmDebugMetadataJson(
+      'https://trusted.example.org/start',
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://untrusted.example.org/end' },
+        }),
+      { allowedOrigins: new Set(['https://trusted.example.org']) },
+    ),
+    /untrusted origin/,
+  );
+
+  // Oversized payloads are rejected both via Content-Length and streamed body size.
+  await assert.rejects(
+    fetchTasmDebugMetadataJson(
+      'https://cdn.example.org/too-big-header.json',
+      async () =>
+        new Response('{}', {
+          status: 200,
+          headers: { 'content-length': '2048' },
+        }),
+      { maxBytes: 1024 },
+    ),
+    /exceeds maximum allowed size/,
+  );
+  await assert.rejects(
+    fetchTasmDebugMetadataJson(
+      'https://cdn.example.org/too-big-stream.json',
+      async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(600));
+              controller.enqueue(new Uint8Array(600));
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        ),
+      { maxBytes: 1024 },
+    ),
+    /exceeds maximum allowed size/,
+  );
 });
