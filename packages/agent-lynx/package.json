@@ -38,6 +38,7 @@
   "devDependencies": {
     "@lynx-js/docs-mcp-server": "workspace:*",
     "@lynx-js/skill-lynx-devtool": "workspace:*",
+    "@lynx-js/skill-lynx-js-heap-snapshot-analysis": "workspace:*",
     "@lynx-js/skill-lynx-recorder": "workspace:*",
     "@lynx-js/skill-lynx-recorder-fixture": "workspace:*",
     "@lynx-js/skill-lynx-simulator": "workspace:*",

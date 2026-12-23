@@ -296,6 +296,7 @@ test('default public Agent skill discovery resolves the shipped public skills', 
 
   const expectedSkills = [
     'lynx-devtool',
+    'lynx-js-heap-snapshot-analysis',
     'lynx-recorder',
     'lynx-recorder-fixture',
     'lynx-simulator',

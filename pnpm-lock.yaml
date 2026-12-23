@@ -92,6 +92,9 @@ importers:
       '@lynx-js/skill-lynx-devtool':
         specifier: workspace:*
         version: link:../skills/lynx-devtool
+      '@lynx-js/skill-lynx-js-heap-snapshot-analysis':
+        specifier: workspace:*
+        version: link:../skills/lynx-js-heap-snapshot-analysis
       '@lynx-js/skill-lynx-recorder':
         specifier: workspace:*
         version: link:../skills/lynx-recorder
@@ -203,6 +206,9 @@ importers:
       '@lynx-js/skill-lynx-devtool':
         specifier: workspace:*
         version: link:../skills/lynx-devtool
+      '@lynx-js/skill-lynx-js-heap-snapshot-analysis':
+        specifier: workspace:*
+        version: link:../skills/lynx-js-heap-snapshot-analysis
       '@lynx-js/skill-lynx-openui':
         specifier: 0.0.3
         version: 0.0.3
@@ -381,6 +387,9 @@ importers:
       '@lynx-js/skill-lynx-devtool':
         specifier: workspace:*
         version: link:../../skills/lynx-devtool
+      '@lynx-js/skill-lynx-js-heap-snapshot-analysis':
+        specifier: workspace:*
+        version: link:../../skills/lynx-js-heap-snapshot-analysis
       '@lynx-js/skill-lynx-recorder':
         specifier: workspace:*
         version: link:../../skills/lynx-recorder
@@ -550,6 +559,8 @@ importers:
 
   packages/skills/lynx-devtool: {}
 
+  packages/skills/lynx-js-heap-snapshot-analysis: {}
+
   packages/skills/lynx-recorder: {}
 
   packages/skills/lynx-recorder-fixture: {}
@@ -631,6 +642,11 @@ packages:
   '@dprint/darwin-arm64@0.67.1':
     resolution: {integrity: sha512-DAYcmqf10q6xjdJst9g0uO+hYTDQ9Q1GREg5kr+/CrXBd6Ur3A7oxt+1iqxttGNKPlntRPQow3V1vPLKeF4Phg==}
     cpu: [arm64]
+    os: [darwin]
+
+  '@dprint/darwin-x64@0.67.1':
+    resolution: {integrity: sha512-KmHWj5iRtn/N6BPPGysF8KhcVam2L/e4HhXnE2bhhmDZqD4hSLVUy5vBMprKOzdRCagHv3k0uoqRNTNQczH86Q==}
+    cpu: [x64]
     os: [darwin]
 
   '@dprint/freebsd-arm64@0.67.1':
@@ -3058,6 +3074,9 @@ snapshots:
   '@dprint/darwin-arm64@0.67.1':
     optional: true
 
+  '@dprint/darwin-x64@0.67.1':
+    optional: true
+
   '@dprint/freebsd-arm64@0.67.1':
     optional: true
 
@@ -4108,6 +4127,7 @@ snapshots:
       '@dprint/android-arm64': 0.67.1
       '@dprint/android-x64': 0.67.1
       '@dprint/darwin-arm64': 0.67.1
+      '@dprint/darwin-x64': 0.67.1
       '@dprint/freebsd-arm64': 0.67.1
       '@dprint/freebsd-x64': 0.67.1
       '@dprint/linux-arm64-glibc': 0.67.1

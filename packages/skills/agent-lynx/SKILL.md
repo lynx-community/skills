@@ -4,6 +4,7 @@ description: >-
   agent-lynx is Lynx for your agent, providing a CLI and a set of sub-skills for your Lynx tasks:
   lynx-devtool: Android/iOS/Desktop DevTool/CDP/App/connector debugging, DOM/CSS/ReactLynx, UI snapshots/ref actions, annotated screenshots, sources, runtime/console logs and reload/open;
   lynx-trace-record/lynx-trace-analysis: performance trace capture/export/validation & analysis;
+  lynx-js-heap-snapshot-analysis: JS heap snapshot capture/comparison & leak analysis;
   lynx-recorder/lynx-recorder-fixture: Recorder/Testbench capture/replay diagnosis & fixture editing;
   lynx-tasm-codec: native TASM (template.js) encode/decode/compare;
 ---
@@ -53,6 +54,7 @@ agent-lynx skills get <name>
 | User intent                                                                                                                                                    | Load                             |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
 | Debug Android/iOS/Desktop clients or Lynx/WebView sessions with DevTool/CDP, DOM/CSS, ReactLynx, UI snapshots/refs, logs, or source lookup                     | `lynx-devtool`                   |
+| Capture, inspect, or compare Lynx JS heap snapshots; diagnose lifecycle residue, retainers, or leaks                                                           | `lynx-js-heap-snapshot-analysis` |
 | Record page interactions into replay JSON or diagnose a recording                                                                                              | `lynx-recorder`                  |
 | Inspect, decode, edit, or encode a Recorder/TestBench fixture, including mock responses and replay actions                                             | `lynx-recorder-fixture`          |
 | Encode template input JSON to TASM, decode template binaries to inspection JSON, or compare decoded templates                                                  | `lynx-tasm-codec`                |
@@ -73,7 +75,7 @@ If `skills list` or `skills get` fails, or the repository cannot be read, report
 - Fixture-only decoding or editing stays with `lynx-recorder-fixture`.
 - For Lynx/WebView debugging, select the session from returned metadata, not from the URL scheme alone.
 - Use `lynx-trace-record` for trace collection and capture-quality checks; use `lynx-trace-analysis` for startup, jank, event delivery, or trace-based memory diagnosis, including PSS, shared BTS contexts, and VM pools.
-- A high current memory total alone is not leak proof. Native C++ profiler, ASAN/tombstone, and `dumpsys meminfo` inputs are not JS heap snapshots.
+- Use `lynx-js-heap-snapshot-analysis` for JS object graphs, lifecycle comparisons, and retainers. A high current memory total alone is not leak proof. Native C++ profiler, ASAN/tombstone, and `dumpsys meminfo` inputs are not JS heap snapshots.
 - Use `lynx-recorder` to create or diagnose a recording.
 - Use `lynx-tasm-codec` through native `agent-lynx tasm encode` / `agent-lynx tasm decode`, not a separate codec CLI. Keep the fixed default backend, downloaded on first conversion with SHA-512 verification; do not automatically set `--codec-version`. TASM inspection JSON is not encoder-input JSON or a Recorder fixture. Follow the loaded Skill and `agent-lynx tasm --help` for conversion details.
 

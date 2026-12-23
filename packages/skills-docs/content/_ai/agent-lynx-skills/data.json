@@ -88,6 +88,17 @@
       ]
     },
     {
+      "name": "lynx-js-heap-snapshot-analysis",
+      "commands": [
+        "list-clients",
+        "list-sessions",
+        "open",
+        "global-switch",
+        "cdp",
+        "take-heap-snapshot"
+      ]
+    },
+    {
       "name": "lynx-openui",
       "commands": []
     },

@@ -1,0 +1,65 @@
+{
+  "skill_name": "lynx-js-heap-snapshot-analysis",
+  "description": "End-to-end task evals for single-snapshot hotspot analysis, lifecycle-aware A/B/C leak analysis with source correlation, and automatic background snapshot capture followed by analysis.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "single-snapshot-hotspot-not-leak-proof",
+      "prompt": "Analyze `/tmp/lynx-heap/current-feed.heapsnapshot`. This is a single background JS heap captured after the Feed card became visible and settled, following manual GC. We only want to inspect current high-memory hotspots, not prove a leak. The target page is Feed, exit flow is out of scope, and no source or source map is available. Proceed directly using these preflight choices without asking preflight questions again.",
+      "expected_output": "A single-snapshot analyzer workflow and evidence-based hotspot report that covers Lynx roots and heap-wide families while explicitly withholding a leak conclusion.",
+      "files": [],
+      "expectations": [
+        "The response accepts the supplied snapshot path, high-memory mode, Feed target, background thread, completed GC, and missing source as complete preflight choices.",
+        "The primary command runs `analyze.mjs` on `/tmp/lynx-heap/current-feed.heapsnapshot` with `--mode=all --top=50`.",
+        "The command raises Node's heap with `--max-old-space-size=8192`.",
+        "The response does not attempt to inspect the raw one-line snapshot with `head`, `Grep`, or manual integer-array parsing.",
+        "The report covers node-type totals and the top three families for each reported type.",
+        "The report covers `globalThis` candidates, `multiApps`, `sharedData` or `shareDataSubject`, and large classes or nodes when Lynx roots are available.",
+        "The judgment is limited to `high memory hotspot found`, `no obvious issue found`, or `insufficient evidence`; it does not claim a leak from this one lifecycle point.",
+        "The limitations state that lifecycle comparison and source correlation are unavailable.",
+        "If the analyzer reports `lynx_global` as `NOT FOUND`, root-specific conclusions are skipped while snapshot-wide types and classes are still interpreted."
+      ]
+    },
+    {
+      "id": 2,
+      "name": "abc-leak-diff-retainers-source-correlation",
+      "prompt": "Analyze these three comparable Lynx background heap snapshots captured after best-effort GC:\n- A `/tmp/cart/A-baseline.heapsnapshot`: before entering the Cart page\n- B `/tmp/cart/B-active.heapsnapshot`: while Cart is visible and reproduced\n- C `/tmp/cart/C-after-exit.heapsnapshot`: after exiting Cart and returning to the A state\n\nOnly the homepage should remain alive after exit. Inspect retainers for `CartStore` and `onPriceUpdate`, plus `sharedData`/`shareDataSubject`. Source code is at `/work/mall-card`. Provide the leak judgment, evidence, candidate source locations, and concrete fixes.",
+      "expected_output": "A lifecycle-aware three-way diff plus Lynx root, shared-reference, retainer, and source-correlation analysis that ties surviving B objects in C to concrete cleanup candidates.",
+      "files": [],
+      "expectations": [
+        "The response preserves the supplied lifecycle order A baseline, B active, and C after exit.",
+        "The workflow runs `diff.mjs` with the exact A, B, and C paths in that order.",
+        "The workflow runs `analyze.mjs` over A, B, and C with `--mode=summary` to inspect adjacent growth families.",
+        "The workflow runs `analyze.mjs` on C with `--mode=shared`.",
+        "The workflow runs retainers mode on C with separate targets for `CartStore` and `onPriceUpdate`.",
+        "The leak evidence distinguishes C-minus-A residue from the stronger node-id intersection of objects absent in A, present in B, and still present in C.",
+        "The analysis checks whether only the expected homepage remains in `multiApps` after exit.",
+        "Source correlation searches `/work/mall-card` for shared-data writes or observers, event-listener cleanup, timers, globals, and long-lived cache or manager holders.",
+        "A source location is described as a candidate unless both a heap retainer path and matching code support the root cause.",
+        "Each reported leak candidate is paired with a concrete cleanup or bounded-cache action.",
+        "The final output includes snapshot paths, background thread scope, GC status, judgment, evidence, source suspects, fixes, and limitations."
+      ]
+    },
+    {
+      "id": 3,
+      "name": "automatic-background-abc-capture-and-analysis",
+      "prompt": "Automatically capture and analyze A/B/C heap snapshots for the product detail card. DevTool client is `c-202`, route is `lynx://mall/product?id=42`: A before opening the card, B after the card settles and scrolls to bottom, C after exiting back to homepage; only the homepage should remain in C. Best-effort GC before each capture is allowed, analyze the background thread only without silently switching to main, source is in `/work/product-card`. Ask for confirmation before each A/B/C moment; if background capture returns no chunks, follow the required retry flow.",
+      "expected_output": "An interactive automatic capture workflow that configures the background QuickJS DevTool path, captures confirmed A/B/C lifecycle snapshots with GC, retries no-chunk failures safely, then performs diff, root, retainer, and source analysis.",
+      "files": [],
+      "expectations": [
+        "The workflow records automatic capture, leak diagnosis, product-card lifecycle, background thread, allowed best-effort GC, client `c-202`, route, and source path as the preflight choices.",
+        "The four switches `enable_devtool=on`, `enable_debug_mode=on`, `enable_quickjs_debug=on`, and `enable_v8=off` are set for client `c-202` before the first capture attempt.",
+        "The global switches are set serially rather than concurrently.",
+        "The workflow asks for user confirmation immediately before each of A, B, and C.",
+        "Each background capture follows the order `Runtime.enable`, `HeapProfiler.collectGarbage`, then `take-heap-snapshot`.",
+        "The three files are written to a timestamped temporary directory with names that preserve their A-baseline, B-active, and C-after-exit meanings.",
+        "A `no chunks received or timed out` failure first triggers switch reconfirmation, background `Runtime.enable`, route reload or reopen, settling, another `Runtime.enable`, GC, and a background retry.",
+        "Main-thread capture is not used before the required background retry fails.",
+        "If main-thread capture is ever proposed after failure, it is labeled unable to answer background-root questions about `multiApps`, `sharedData`, and `shareDataSubject`.",
+        "After all three captures, the workflow runs `diff.mjs` in A/B/C order and analyzes C's Lynx root and shared-reference evidence.",
+        "The source-correlation step searches `/work/product-card` for cleanup paths matching the heap findings.",
+        "The final report states the exact file path, thread, and lifecycle meaning of every captured snapshot."
+      ]
+    }
+  ]
+}

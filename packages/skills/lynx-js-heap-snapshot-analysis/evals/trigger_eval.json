@@ -1,0 +1,82 @@
+[
+  {
+    "query": "I uploaded `/tmp/Heap-20260503T101500.txt`. Analyze this Lynx heap snapshot for the largest classes, globals, and live pages.",
+    "should_trigger": true
+  },
+  {
+    "query": "Compare A-baseline.heapsnapshot, B-active.heapsnapshot, and C-after-exit.heapsnapshot to find which objects created in B stayed alive after exit.",
+    "should_trigger": true
+  },
+  {
+    "query": "`ProductCardStore` is still alive after a Lynx page is destroyed. Trace its retainer chain and check `sharedData` and `shareDataSubject`.",
+    "should_trigger": true
+  },
+  {
+    "query": "I only have one steady-state Heap-feed.txt snapshot. I do not need leak proof, just high-memory hotspots and oversized strings or ArrayBuffers.",
+    "should_trigger": true
+  },
+  {
+    "query": "Three Lynx heap snapshots show `multiApps` growing. Run an A/B/C diff and correlate suspicious closures with `/work/feed-card`.",
+    "should_trigger": true
+  },
+  {
+    "query": "Use agent-lynx to capture baseline, active, and after-exit JS heap snapshots for the product card and check for lifecycle residue.",
+    "should_trigger": true
+  },
+  {
+    "query": "I pasted a V8 heap JSON with top-level `snapshot`, `nodes`, `edges`, and `strings`. Extract Lynx globals and retainers.",
+    "should_trigger": true
+  },
+  {
+    "query": "The exited page's `multiApps` entry is still present in the snapshot. Check whether `destroyCard` was skipped or an observer kept it alive.",
+    "should_trigger": true
+  },
+  {
+    "query": "Heap-after.txt shows a large `***3P globalThis.analyticsSDK`. Quantify it and search the codebase for global assignments and teardown.",
+    "should_trigger": true
+  },
+  {
+    "query": "`analyze.mjs` reported `lynx_global NOT FOUND`, but I still want to compare type/class growth across two snapshots and trace `SomeManager` holders.",
+    "should_trigger": true
+  },
+  {
+    "query": "Call `Memory.getAllMemoryUsage` to list total/app/element/view/runtime memory across live Lynx instances; do not take a heap snapshot.",
+    "should_trigger": false
+  },
+  {
+    "query": "Save the current background JS heap snapshot to `/tmp/card.heapsnapshot` and stop there without parsing, diffing, or leak diagnosis.",
+    "should_trigger": false
+  },
+  {
+    "query": "Call `Runtime.getHeapUsage` on session 55 and report usedSize/totalSize without dumping an object graph.",
+    "should_trigger": false
+  },
+  {
+    "query": "Here is `adb shell dumpsys meminfo` output; explain native heap, graphics, code, and private dirty.",
+    "should_trigger": false
+  },
+  {
+    "query": "The native C++ host crashed with an ASAN heap-use-after-free. Analyze this tombstone and native stack trace.",
+    "should_trigger": false
+  },
+  {
+    "query": "I have a Node.js Chrome Heap-1.heapsnapshot from an Express backend with no Lynx anywhere; help me find the cache leak.",
+    "should_trigger": false
+  },
+  {
+    "query": "Our Lynx page is dropping frames. Record a performance trace to inspect main-thread long tasks and first-frame timing.",
+    "should_trigger": false
+  },
+  {
+    "query": "Which live Lynx page currently uses the most memory? I only have a connected app, no snapshot, and do not need object retainers.",
+    "should_trigger": false
+  },
+  {
+    "query": "Review this ReactLynx `useEffect` snippet to check whether `addListener` has a matching `removeListener`; do not capture or analyze snapshots.",
+    "should_trigger": false
+  },
+  {
+    "query": "How do I manually export a heap snapshot from Chrome DevTools Memory panel? Only explain the UI steps.",
+    "should_trigger": false
+  }
+]
