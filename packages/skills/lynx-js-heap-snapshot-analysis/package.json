@@ -1,0 +1,26 @@
+{
+  "name": "@lynx-js/skill-lynx-js-heap-snapshot-analysis",
+  "version": "0.0.0",
+  "description": "Analyze one or compare multiple Lynx JS heap snapshots to find leaks and size hotspots",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lynx-community/skills.git",
+    "directory": "packages/skills/lynx-js-heap-snapshot-analysis"
+  },
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": [
+    "SKILL.md",
+    "scripts",
+    "references"
+  ],
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -214,6 +214,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     [...list.stdout.matchAll(/<name>([^<]+)<\/name>/gu)].map(match => match[1]),
     [
       'lynx-devtool',
+      'lynx-js-heap-snapshot-analysis',
       'lynx-recorder',
       'lynx-recorder-fixture',
       'lynx-simulator',
@@ -226,6 +227,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
 
   for (
     const skill of [
+      'lynx-js-heap-snapshot-analysis',
       'lynx-recorder',
       'lynx-recorder-fixture',
       'lynx-simulator',
@@ -241,6 +243,23 @@ test('the built package starts its bin and exposes the typed connector API', asy
     );
     assert.ok(result.stdout.startsWith(`<skill_content name="${skill}">`));
     assert.match(result.stdout, /Skill directory:/u);
+    if (skill === 'lynx-js-heap-snapshot-analysis') {
+      assert.match(result.stdout, /<file>scripts\/analyze\.mjs<\/file>/u);
+      assert.match(result.stdout, /<file>scripts\/diff\.mjs<\/file>/u);
+      assert.match(result.stdout, /<file>scripts\/snapshot-lib\.mjs<\/file>/u);
+      assert.match(
+        result.stdout,
+        /<file>references\/capture-with-agent-lynx\.md<\/file>/u,
+      );
+      assert.match(
+        result.stdout,
+        /<file>references\/diff-workflow\.md<\/file>/u,
+      );
+      assert.match(
+        result.stdout,
+        /<file>references\/snapshot-format-and-scripts\.md<\/file>/u,
+      );
+    }
     if (skill === 'lynx-recorder-fixture') {
       assert.match(result.stdout, /<file>scripts\/fixture_tool\.mjs<\/file>/u);
       assert.doesNotMatch(result.stdout, /fixture_tool\.py/u);
@@ -303,6 +322,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
   for (
     const skill of [
       'lynx-devtool',
+      'lynx-js-heap-snapshot-analysis',
       'lynx-recorder',
       'lynx-recorder-fixture',
       'lynx-simulator',

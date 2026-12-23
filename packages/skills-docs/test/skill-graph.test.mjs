@@ -28,6 +28,18 @@ test('the public graph retains unconnected Skills and the routing entry', () => 
     ),
   );
   assert.deepEqual(
+    graph.cards.find(card => card.name === 'lynx-js-heap-snapshot-analysis')
+      .commands,
+    [
+      'list-clients',
+      'list-sessions',
+      'open',
+      'global-switch',
+      'cdp',
+      'take-heap-snapshot',
+    ],
+  );
+  assert.deepEqual(
     graph.cards.find(card => card.name === 'lynx-trace-record').commands,
     ['trace'],
   );
