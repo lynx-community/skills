@@ -1,5 +1,16 @@
 # agent-lynx
 
+## 0.16.9
+
+### Patch Changes
+
+- Updated dependency `@microsoft/api-extractor` to `^7.61.2`.
+- Updated dependency `typescript` to `^7.1.2`.
+- Harden tasm decode --with-debug-info metadata fetches by requiring HTTPS, blocking private and local targets including DNS-resolved IPs, validating redirect hops manually, and capping response payload size.
+- Use agent-lynx commands to record and validate Lynx traces, including memory data and category filters. The recording Skill no longer ships a separate recorder script, and the CLI no longer accepts obsolete GC and whole-VM snapshot controls.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.4
+
 ## 0.16.8
 
 ### Patch Changes

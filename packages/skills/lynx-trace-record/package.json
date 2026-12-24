@@ -1,6 +1,6 @@
 {
   "name": "@lynx-js/skill-lynx-trace-record",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "Record, download, and validate Lynx performance traces with the agent-lynx CLI",
   "repository": {
     "type": "git",
