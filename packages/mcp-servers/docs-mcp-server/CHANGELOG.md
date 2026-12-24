@@ -1,5 +1,12 @@
 # @lynx-js/docs-mcp-server
 
+## 0.2.10
+
+### Patch Changes
+
+- Updated dependency `@modelcontextprotocol/sdk` to `^1.32.3`.
+- Updated dependency `typescript` to `^7.1.2`.
+
 ## 0.2.9
 
 ### Patch Changes

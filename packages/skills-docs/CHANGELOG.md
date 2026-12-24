@@ -1,5 +1,15 @@
 # @lynx-js/skills-docs
 
+## 0.6.7
+
+### Patch Changes
+
+- Updated dependency `lucide-react` to `1.94.0`.
+- Updated dependency `remark-cjk-friendly` to `2.3.5`.
+- Updated dependency `@rsbuild/plugin-less` to `^2.2.1`.
+- Updated dependency `typescript` to `^7.1.2`.
+- Use agent-lynx commands to record and validate Lynx traces, including memory data and category filters. The recording Skill no longer ships a separate recorder script, and the CLI no longer accepts obsolete GC and whole-VM snapshot controls.
+
 ## 0.6.6
 
 ### Patch Changes

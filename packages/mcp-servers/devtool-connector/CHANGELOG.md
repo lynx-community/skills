@@ -1,5 +1,13 @@
 # @lynx-js/devtool-connector
 
+## 0.21.4
+
+### Patch Changes
+
+- Updated dependency `image-size` to `^2.4.0`.
+- Updated dependency `typescript` to `^7.1.2`.
+- Updated dependency `ws` to `^8.23.4`.
+
 ## 0.21.3
 
 ### Patch Changes

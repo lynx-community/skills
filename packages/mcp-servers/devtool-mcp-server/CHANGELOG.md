@@ -1,5 +1,14 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.4
+
+### Patch Changes
+
+- Updated dependency `@modelcontextprotocol/sdk` to `^1.32.3`.
+- Updated dependency `typescript` to `^7.1.2`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.4
+
 ## 0.19.3
 
 ### Patch Changes
