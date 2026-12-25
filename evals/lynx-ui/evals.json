@@ -6,10 +6,10 @@
       "id": 1,
       "name": "choose-carousel-component",
       "prompt": "我要在 Lynx 页面里做横向 banner 轮播，有分页/自动播放的 carousel 行为。用 lynx-ui 应该先看哪个组件参考？回答时说明你会读哪些文件。",
-      "expected_output": "A routing answer choosing `Swiper`, reading `reference.md` first if needed, then `references/components/swiper/guide.md`, and using `api.md` only to verify exact props or exports.",
+      "expected_output": "A routing answer choosing `Swiper`, using the component routing index in `SKILL.md` (or `reference.md` if present), reading `references/components/swiper/guide.md` first, and reading `references/components/swiper/api.md` only to verify exact props or exports.",
       "expectations": [
         "The response chooses `Swiper` for horizontal paging or carousel-style interactions.",
-        "The response says `reference.md` is used for routing when choosing a component.",
+        "The response routes via the skill's component index (`SKILL.md` component table or `reference.md`) before diving into implementation.",
         "The response says to read `references/components/swiper/guide.md` first for usage patterns.",
         "The response says to read `references/components/swiper/api.md` only when exact props, ref methods, or exports need verification.",
         "The response does not choose `ScrollView` as the primary component for carousel paging."
