@@ -105,8 +105,8 @@ importers:
         specifier: workspace:*
         version: link:../skills/lynx-tasm-codec
       '@lynx-js/skill-lynx-trace-analysis':
-        specifier: 0.0.12
-        version: 0.0.12
+        specifier: 0.0.14
+        version: 0.0.14
       '@lynx-js/skill-lynx-trace-record':
         specifier: workspace:*
         version: link:../skills/lynx-trace-record
@@ -219,8 +219,8 @@ importers:
         specifier: workspace:*
         version: link:../skills/lynx-tasm-codec
       '@lynx-js/skill-lynx-trace-analysis':
-        specifier: 0.0.12
-        version: 0.0.12
+        specifier: 0.0.14
+        version: 0.0.14
       '@lynx-js/skill-lynx-trace-record':
         specifier: workspace:*
         version: link:../skills/lynx-trace-record
@@ -237,8 +237,8 @@ importers:
         specifier: workspace:*
         version: link:../skills/rspeedy-bundle-size
       '@lynx-js/skill-vanilla-lynx':
-        specifier: 0.2.8
-        version: 0.2.8
+        specifier: 0.2.9
+        version: 0.2.9
     devDependencies:
       build-marketplace:
         specifier: workspace:*
@@ -391,8 +391,8 @@ importers:
         specifier: workspace:*
         version: link:../../skills/lynx-tasm-codec
       '@lynx-js/skill-lynx-trace-analysis':
-        specifier: 0.0.12
-        version: 0.0.12
+        specifier: 0.0.14
+        version: 0.0.14
       '@lynx-js/skill-lynx-trace-record':
         specifier: workspace:*
         version: link:../../skills/lynx-trace-record
@@ -409,8 +409,8 @@ importers:
         specifier: workspace:*
         version: link:../../skills/rspeedy-bundle-size
       '@lynx-js/skill-vanilla-lynx':
-        specifier: 0.2.8
-        version: 0.2.8
+        specifier: 0.2.9
+        version: 0.2.9
     devDependencies:
       '@rslib/core':
         specifier: catalog:rstack
@@ -921,15 +921,15 @@ packages:
     resolution: {integrity: sha512-KBc8mCI0LseL8pxcYWntMkUuGd9A6Wm03sXiFFUjRenX8U2KmB1yo+e36grvV3/iAQzzLbdaxeFTZv/HGorsQQ==}
     engines: {node: '>=18'}
 
-  '@lynx-js/skill-lynx-trace-analysis@0.0.12':
-    resolution: {integrity: sha512-ASbFS5zECqLq44RJ8tTdTcVWSRsBFYXGn0SyacpYzfCP6nGH8dha9Mms194sJafn2TfR6hF/bdq16MhniMURNg==}
+  '@lynx-js/skill-lynx-trace-analysis@0.0.14':
+    resolution: {integrity: sha512-pDQS04079cMfTEF04PWChuZ5WXroaEVmyi7l2HpayJ09WnUz0WQNnSyvBCaKbWc+uoruIM2ceDADgRiR9MeUmw==}
     engines: {node: '>=18'}
 
   '@lynx-js/skill-lynx-ui@3.133.14':
     resolution: {integrity: sha512-3mXn+UGvaYYx0I8n6s9SCz5KEOXkR1uv9pVV60M6np9MKcF5bTHWiVj8/YUlfzLIqURAvr21P6Oe9ahhRoTjMw==}
 
-  '@lynx-js/skill-vanilla-lynx@0.2.8':
-    resolution: {integrity: sha512-xp++mrxs8ARPCf2ZKKD81rmlOP0BKX7HrPQwufqDkOdTlk0Zf4AXoWOlom0J61xA5cl/sAM8W8DQmX7Z9ggGwQ==}
+  '@lynx-js/skill-vanilla-lynx@0.2.9':
+    resolution: {integrity: sha512-ShTgghBhYAR/vxiAe+HBIvBskgMVGiI7Vcr/0QpwV8S07YXXSJNAE/14j5OiKcn/TskWbbkOkGFlH+DnKaskVQ==}
     engines: {node: '>=18'}
 
   '@lynx-js/trace-processor@0.0.1':
@@ -3212,11 +3212,11 @@ snapshots:
 
   '@lynx-js/skill-lynx-openui@0.0.3': {}
 
-  '@lynx-js/skill-lynx-trace-analysis@0.0.12': {}
+  '@lynx-js/skill-lynx-trace-analysis@0.0.14': {}
 
   '@lynx-js/skill-lynx-ui@3.133.14': {}
 
-  '@lynx-js/skill-vanilla-lynx@0.2.8': {}
+  '@lynx-js/skill-vanilla-lynx@0.2.9': {}
 
   '@lynx-js/trace-processor@0.0.1':
     dependencies:
