@@ -6,12 +6,12 @@
       "id": 1,
       "name": "slow-startup-fcp-analysis",
       "prompt": "我给你一个 Lynx trace，FCP 很慢并且怀疑白屏。请说明你应该先加载哪个 guide、查询哪些启动阶段数据，以及最终报告要怎么呈现证据。",
-      "expected_output": "A trace-analysis workflow that loads `metrics-analysis`, queries startup/FCP/FMP/TTI or render pipeline stages, reports phase durations in a table, includes event links like `[EventName](id)`, and gives evidence-backed suggestions.",
+      "expected_output": "A trace-analysis workflow that loads `metrics-analysis`, queries startup/FCP/FMP/TTI or render pipeline stages, reports phase durations in a table, preserves concrete slice IDs (such as `EventName [slice id: {id}]` or `[EventName](id)`), and gives evidence-backed suggestions.",
       "expectations": [
         "The answer chooses `metrics-analysis` for FCP/FMP/TTI, startup, or white screen diagnosis.",
         "The answer says to query startup phases or render pipeline events before giving conclusions.",
         "The report format includes an executive summary and a data evidence breakdown table.",
-        "The answer preserves trace event identity using `[EventName](id)` style links when referencing concrete events.",
+        "The answer preserves concrete trace slice identity (such as `EventName [slice id: {id}]` or `[EventName](id)`) when referencing events.",
         "The suggestions are tied to trace data instead of generic performance advice."
       ],
       "files": []
