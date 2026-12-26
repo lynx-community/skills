@@ -33,7 +33,7 @@
     "@lynx-js/skill-lynx-ui": "3.133.14",
     "@lynx-js/skill-reactlynx-best-practices": "workspace:*",
     "@lynx-js/skill-rspeedy-bundle-size": "workspace:*",
-    "@lynx-js/skill-vanilla-lynx": "0.2.9"
+    "@lynx-js/skill-vanilla-lynx": "0.2.10"
   },
   "devDependencies": {
     "build-marketplace": "workspace:*",
