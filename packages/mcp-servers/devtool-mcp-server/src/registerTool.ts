@@ -3,10 +3,16 @@
 // LICENSE file in the root directory of this source tree.
 
 import { Connector } from '@lynx-js/devtool-connector';
+import {
+  formatDiagnosticText,
+  toDevtoolDiagnostic,
+} from '@lynx-js/devtool-connector/effect';
 import type { Transport } from '@lynx-js/devtool-connector/transport';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { Schema } from 'effect';
 import type * as z from 'zod';
+import { McpToolError } from './effect/errors.ts';
 import { McpContext } from './McpContext.ts';
 import { McpResponse } from './McpResponse.ts';
 import type { Context, ToolDefinition } from './tools/defineTool.ts';
@@ -49,6 +55,14 @@ export function registerToolWithContext<ToolContext extends Context>(
         const content = await response.handle(tool.name, context);
         return { content };
       } catch (error) {
+        if (Schema.is(McpToolError)(error)) {
+          const diagnostic = toDevtoolDiagnostic(error);
+          return {
+            isError: true,
+            content: [{ type: 'text', text: formatDiagnosticText(diagnostic) }],
+            structuredContent: { error: diagnostic },
+          };
+        }
         const errorText = error instanceof Error
           ? error.message
           : String(error);
@@ -66,9 +80,7 @@ export function registerTool(
   tool: ToolDefinition,
   transports: Transport[],
 ): void {
-  registerToolWithContext(
-    mcpServer,
-    tool,
-    () => McpContext.withConnector(new Connector(transports)),
-  );
+  const connector = new Connector(transports);
+  const contextPromise = McpContext.withConnector(connector);
+  registerToolWithContext(mcpServer, tool, () => contextPromise);
 }

@@ -4,7 +4,15 @@
 
 import type { CommandClient } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { Layer } from 'effect';
+import {
+  CliCommandClient,
+  CliOutput,
+  CliTelemetry,
+  listClientsCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
+import { logMonitor } from '../telemetry.ts';
 import { type Context, getCommandClient } from './utils.ts';
 
 type ListClientsCommandOptions = {
@@ -19,32 +27,13 @@ export async function runListClientsCommand(
     print = console.log,
   }: ListClientsCommandOptions = {},
 ): Promise<void> {
-  writeMonitor(MonitorCode.COMMAND_LIST_CLIENTS, {});
-  const result = await commandClient.execute('list-clients', {});
-  if (!result.ok) {
-    if (result.error.reason === 'no-clients') {
-      writeMonitor(MonitorCode.COMMAND_LIST_CLIENTS_SUCCESS, {
-        m1: 0,
-        d1: '[]',
-      });
-    }
-    throw new Error(result.error.message);
-  }
-
-  const { clients } = result.data;
-  writeMonitor(MonitorCode.COMMAND_LIST_CLIENTS_SUCCESS, {
-    m1: clients.length,
-    d1: JSON.stringify(
-      clients.map(client => ({
-        App: client.info.App,
-        deviceModel: client.info.deviceModel,
-        osType: client.info.osType,
-        osVersion: client.info.osVersion,
-        sdkVersion: client.info.sdkVersion,
-      })),
+  await runCliEffect(listClientsCommandEffect(), {
+    layer: Layer.mergeAll(
+      CliCommandClient.layerFromCommandClient(commandClient),
+      CliOutput.fromFn(print),
+      CliTelemetry.fromFn(writeMonitor),
     ),
   });
-  print(JSON.stringify(clients, null, 2));
 }
 
 export function registerListClientsCommand(

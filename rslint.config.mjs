@@ -9,6 +9,7 @@ export default defineConfig([
   globalIgnores([
     '.pnpm-store/**',
     '**/.rslib/**',
+    '**/.rstack/**',
     '**/coverage/**',
     'output/**',
     'target/**',
