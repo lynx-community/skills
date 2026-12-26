@@ -37,11 +37,13 @@ import {
   registerGetSourceInfoCommand,
   registerGetSourcesCommand,
   registerGlobalSwitchCommand,
+  registerHsrCommand,
   registerInspectCommand,
   registerListClientsCommand,
   registerListSessionsCommand,
   registerOpenCommand,
   registerReactLynxCommand,
+  registerResourceCommand,
   registerScreenshotCommand,
   registerScrollCommand,
   registerSimulatorCommand,
@@ -55,6 +57,7 @@ import {
   registerTapCommand,
   registerTasmCommand,
   registerTraceCommand,
+  registerViewCommand,
   registerWaitCommand,
   registerWaitForClientCommand,
 } from './commands/index.ts';
@@ -221,6 +224,9 @@ Examples:
   registerGlobalSwitchCommand(program, context);
   registerReactLynxCommand(program, context);
   registerAppCommand(program, context);
+  registerViewCommand(program, context);
+  registerResourceCommand(program, context);
+  registerHsrCommand(program, context);
   registerCdpCommand(program, context);
   registerGetSourcesCommand(program, context);
   registerTakeScreenshotCommand(program, context);
