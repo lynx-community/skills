@@ -2,14 +2,16 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { clientId, sessionId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
+import { Effect } from 'effect';
 import {
-  createCdpCallSignal,
-  openCallCdpSession,
-} from '../openCallCdpSession.ts';
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
+import { clientId, sessionId } from '../../schema/index.ts';
 
-export const GetLynxUITree = /*#__PURE__*/ defineTool({
+export const GetLynxUITree = /*#__PURE__*/ defineEffectTool({
   name: 'UITree_getLynxUITree',
   description:
     'Get the rendered Lynx UI tree with native UI metadata. The metadata fields tagName, nodeIndex, props, and label require Lynx 4.0 or newer.',
@@ -20,24 +22,19 @@ export const GetLynxUITree = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params: { clientId, sessionId }, extra }, response, context) {
-    const connector = context.connector();
-    await using session = await openCallCdpSession(
-      connector,
-      clientId,
-      sessionId,
-      extra.signal,
-    );
-
-    await session.call(
-      'UITree.enable',
-      { useCompression: true },
-      { signal: createCdpCallSignal(extra.signal) },
-    );
-    const result = await session.call('UITree.getLynxUITree', undefined, {
-      signal: createCdpCallSignal(extra.signal),
-    });
-
-    response.appendLines(JSON.stringify(result));
-  },
+  execute: ({ clientId, sessionId }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.withCdpSession(
+        clientId,
+        sessionId,
+        (session) =>
+          Effect.gen(function*() {
+            yield* session.call('UITree.enable', { useCompression: true });
+            return yield* session.call('UITree.getLynxUITree', undefined);
+          }),
+      );
+      yield* response.appendLines(formatJson(result));
+    }),
 });
