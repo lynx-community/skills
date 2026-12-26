@@ -1,5 +1,14 @@
 # agent-lynx
 
+## 0.16.10
+
+### Patch Changes
+
+- Updated dependency `@lynx-js/skill-lynx-trace-analysis` to `0.0.14`.
+- Updated dependency `@rslib/core` to `^1.1.4`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.5
+
 ## 0.16.9
 
 ### Patch Changes

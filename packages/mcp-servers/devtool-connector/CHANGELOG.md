@@ -1,5 +1,11 @@
 # @lynx-js/devtool-connector
 
+## 0.21.5
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.4`.
+
 ## 0.21.4
 
 ### Patch Changes
