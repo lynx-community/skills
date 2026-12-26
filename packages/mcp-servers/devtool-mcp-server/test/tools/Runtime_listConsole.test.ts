@@ -321,7 +321,10 @@ test(
 test('ListConsole releases its session when the connection fails', async () => {
   const console = await startConsole();
   const failure = new Error('device disconnected');
-  const rejected = assert.rejects(console.result, failure);
+  const rejected = assert.rejects(console.result, {
+    message: failure.message,
+    cause: failure,
+  });
   console.error(failure);
   await rejected;
   assert.equal(console.status().disposed, 1);

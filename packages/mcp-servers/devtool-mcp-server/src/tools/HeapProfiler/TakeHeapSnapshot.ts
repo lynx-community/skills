@@ -2,11 +2,15 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { captureHeapSnapshotToFile } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const TakeHeapSnapshot = /*#__PURE__*/ defineTool({
+export const TakeHeapSnapshot = /*#__PURE__*/ defineEffectTool({
   name: 'HeapProfiler_takeHeapSnapshot',
   description: 'Take a heap snapshot and save it to a .heapsnapshot file.',
   schema: {
@@ -17,17 +21,18 @@ export const TakeHeapSnapshot = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params, extra }, response, context) {
-    const fileName = await captureHeapSnapshotToFile(
-      context.connector(),
-      params.clientId,
-      params.sessionId,
-      {
-        thread: params.thread === 'main' ? 'main' : 'background',
-        signal: extra.signal,
-      },
-    );
+  execute: ({ clientId, sessionId, thread }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const fileName = yield* connector.captureHeapSnapshotToFile(
+        clientId,
+        sessionId,
+        {
+          thread: thread === 'main' ? 'main' : 'background',
+        },
+      );
 
-    response.appendLines(`Heap snapshot saved to ${fileName}`);
-  },
+      yield* response.appendLines(`Heap snapshot saved to ${fileName}`);
+    }),
 });

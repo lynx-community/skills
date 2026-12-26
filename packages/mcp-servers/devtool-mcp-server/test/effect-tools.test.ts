@@ -41,6 +41,7 @@ import {
   type ToolRegistrar,
 } from '../src/registerTool.ts';
 import { GetGlobalSwitch } from '../src/tools/App/GetGlobalSwitch.ts';
+import { ListGlobalSwitch } from '../src/tools/App/ListGlobalSwitch.ts';
 import { SetGlobalSwitch } from '../src/tools/App/SetGlobalSwitch.ts';
 import { GetComputedStyleForNode } from '../src/tools/CSS/GetComputedStyleForNode.ts';
 import type { Request } from '../src/tools/defineTool.ts';
@@ -49,8 +50,11 @@ import { ListClients } from '../src/tools/Device/ListClients.ts';
 import { ListSessions } from '../src/tools/Device/ListSessions.ts';
 import { OpenPage } from '../src/tools/Device/OpenPage.ts';
 import { GetDocument } from '../src/tools/DOM/GetDocument.ts';
+import { TakeHeapSnapshot } from '../src/tools/HeapProfiler/TakeHeapSnapshot.ts';
 import { Reload } from '../src/tools/Page/Reload.ts';
+import { TakeScreenshot } from '../src/tools/Page/TakeScreenshot.ts';
 import { Evaluate } from '../src/tools/Runtime/Evaluate.ts';
+import { ListConsole } from '../src/tools/Runtime/ListConsole.ts';
 
 function makeTestExtra(signal: AbortSignal = new AbortController().signal) {
   return {
@@ -211,6 +215,22 @@ const defaultResponder: Responder = (msg) => {
       const parsed = (typeof rawMessage === 'string'
         ? JSON.parse(rawMessage)
         : rawMessage) as { id?: number; method?: string; } | undefined;
+      if (parsed?.method === 'HeapProfiler.enable') {
+        return {
+          event: 'Customized',
+          data: {
+            type: 'CDP',
+            data: {
+              client_id: inner?.['client_id'],
+              session_id: inner?.['session_id'],
+              message: JSON.stringify({
+                id: parsed.id,
+                result: {},
+              }),
+            },
+          },
+        };
+      }
       if (parsed?.method === 'Page.reload') {
         return {
           event: 'Customized',
@@ -1875,6 +1895,686 @@ describe('Effect MCP tools', () => {
     if (err?._tag === 'Fail') {
       assert.ok(err.error instanceof McpToolError);
       assert.equal(err.error.code, 'DEVTOOL_CONNECTION_LOST');
+    }
+  });
+
+  it('executes App_listGlobalSwitch on native EffectConnector', async () => {
+    const connectorLayer = makeProtocolConnectorLayer((msg) => {
+      if (msg['event'] === 'Customized') {
+        const data = msg['data'] as Record<string, unknown> | undefined;
+        if (data?.['type'] === 'GetGlobalSwitch') {
+          const inner = data['data'] as Record<string, unknown> | undefined;
+          const message = inner?.['message'] as
+            | Record<string, unknown>
+            | undefined;
+          const key = String(message?.['global_key'] ?? '');
+          return {
+            event: 'Customized',
+            data: {
+              type: 'GetGlobalSwitch',
+              ...(data['id'] === undefined ? {} : { id: data['id'] }),
+              data: {
+                client_id: 1,
+                session_id: -1,
+                message: { global_value: key === 'enable_devtool' },
+              },
+            },
+          };
+        }
+      }
+      return defaultResponder(msg);
+    });
+
+    const response = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        ListGlobalSwitch.execute(
+          { clientId },
+          { params: { clientId }, extra: makeTestExtra() },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(response),
+            ),
+          ),
+        ),
+      ),
+    );
+    const content = await response.handle(
+      ListGlobalSwitch.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    const parsed = JSON.parse(
+      content[0]?.type === 'text' ? content[0].text : '{}',
+    ) as { switches: Array<{ key: string; value?: boolean; }>; };
+    assert.ok(parsed.switches.length > 0);
+    const devtool = parsed.switches.find((s) => s.key === 'enable_devtool');
+    assert.deepEqual(devtool, { key: 'enable_devtool', value: true });
+    const other = parsed.switches.find((s) => s.key !== 'enable_devtool');
+    assert.equal(other?.value, false);
+  });
+
+  it('executes Page_takeScreenshot on native EffectConnector', async () => {
+    const sampleBase64 = Buffer.from('jpeg-bytes').toString('base64');
+    const connectorLayer = makeProtocolConnectorLayer((msg) => {
+      if (msg['event'] === 'Customized') {
+        const data = msg['data'] as Record<string, unknown> | undefined;
+        if (data?.['type'] === 'CDP') {
+          const inner = data['data'] as Record<string, unknown> | undefined;
+          const rawMessage = inner?.['message'];
+          const parsed = (typeof rawMessage === 'string'
+            ? JSON.parse(rawMessage)
+            : rawMessage) as { id?: number; method?: string; } | undefined;
+          if (parsed?.method === 'Page.startScreencast') {
+            return {
+              event: 'Customized',
+              data: {
+                type: 'CDP',
+                data: {
+                  session_id: inner?.['session_id'],
+                  message: JSON.stringify({
+                    method: 'Page.screencastFrame',
+                    params: { data: sampleBase64 },
+                  }),
+                },
+              },
+            };
+          }
+          if (parsed?.id !== undefined) {
+            return {
+              event: 'Customized',
+              data: {
+                type: 'CDP',
+                data: {
+                  session_id: inner?.['session_id'],
+                  message: JSON.stringify({ id: parsed.id, result: {} }),
+                },
+              },
+            };
+          }
+        }
+      }
+      return defaultResponder(msg);
+    });
+
+    const response = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        TakeScreenshot.execute(
+          { clientId, sessionId: 42 },
+          { params: { clientId, sessionId: 42 }, extra: makeTestExtra() },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(response),
+            ),
+          ),
+        ),
+      ),
+    );
+    const content = await response.handle(
+      TakeScreenshot.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    const imageItem = content.find((c) => c.type === 'image');
+    assert.ok(imageItem && imageItem.type === 'image');
+    assert.equal(imageItem.data, sampleBase64);
+  });
+
+  it('executes Runtime_listConsole on native EffectConnector', async () => {
+    const transport = makeFakeTransport();
+    const effectConnectorLayer = Layer.effect(
+      EffectConnector,
+      makeEffectConnector([transport], {
+        connectTarget: () =>
+          Effect.gen(function*() {
+            const frame = yield* makeFrameConnection<never>();
+            const conn = yield* connect(Effect.succeed(frame));
+            yield* Effect.forkScoped(
+              Effect.forever(
+                Effect.gen(function*() {
+                  const raw = yield* frame.takeMessage;
+                  if (typeof raw !== 'object' || raw === null) return;
+                  const msg = raw as Record<string, unknown>;
+                  if (msg['event'] === 'Customized') {
+                    const data = msg['data'] as
+                      | Record<string, unknown>
+                      | undefined;
+                    if (data?.['type'] === 'CDP') {
+                      const inner = data['data'] as
+                        | Record<string, unknown>
+                        | undefined;
+                      const rawMessage = inner?.['message'];
+                      const parsed = (typeof rawMessage === 'string'
+                        ? JSON.parse(rawMessage)
+                        : rawMessage) as
+                          | { id?: number; method?: string; }
+                          | undefined;
+                      if (parsed?.method === 'Runtime.enable') {
+                        yield* frame.send({
+                          event: 'Customized',
+                          data: {
+                            type: 'CDP',
+                            data: {
+                              session_id: inner?.['session_id'],
+                              message: JSON.stringify({
+                                method: 'Runtime.consoleAPICalled',
+                                params: {
+                                  type: 'log',
+                                  args: [
+                                    {
+                                      type: 'string',
+                                      value: 'hello-effect-console',
+                                    },
+                                  ],
+                                  timestamp: 1700000000000,
+                                },
+                              }),
+                            },
+                          },
+                        });
+                        yield* frame.send({
+                          event: 'Customized',
+                          data: {
+                            type: 'CDP',
+                            data: {
+                              session_id: inner?.['session_id'],
+                              message: JSON.stringify({
+                                id: parsed.id,
+                                result: {},
+                              }),
+                            },
+                          },
+                        });
+                        return;
+                      }
+                    }
+                  }
+                  const reply = defaultResponder(msg);
+                  if (reply !== undefined) {
+                    yield* frame.send(reply);
+                  }
+                }),
+              ),
+            );
+            return conn;
+          }),
+      }),
+    );
+    const connectorLayer = McpConnectorService.layerFromEffectConnector.pipe(
+      Layer.provide(effectConnectorLayer),
+    );
+
+    const response = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        ListConsole.execute(
+          { clientId, sessionId: 42, thread: ['background'] },
+          {
+            params: { clientId, sessionId: 42, thread: ['background'] },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(response),
+            ),
+          ),
+        ),
+      ),
+    );
+    const content = await response.handle(
+      ListConsole.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    assert.match(
+      content[0]?.type === 'text' ? content[0].text : '',
+      /hello-effect-console/,
+    );
+  });
+
+  it('executes HeapProfiler_takeHeapSnapshot on native EffectConnector', async () => {
+    const transport = makeFakeTransport();
+    const effectConnectorLayer = Layer.effect(
+      EffectConnector,
+      makeEffectConnector([transport], {
+        connectTarget: () =>
+          Effect.gen(function*() {
+            const frame = yield* makeFrameConnection<never>();
+            const conn = yield* connect(Effect.succeed(frame));
+
+            yield* Effect.forkScoped(
+              Effect.forever(
+                Effect.gen(function*() {
+                  const raw = yield* frame.takeMessage;
+                  if (typeof raw !== 'object' || raw === null) return;
+                  const msg = raw as Record<string, unknown>;
+                  if (msg['event'] === 'Customized') {
+                    const data = msg['data'] as
+                      | Record<string, unknown>
+                      | undefined;
+                    if (data?.['type'] === 'CDP') {
+                      const inner = data['data'] as
+                        | Record<string, unknown>
+                        | undefined;
+                      const rawMessage = inner?.['message'];
+                      const parsed = (typeof rawMessage === 'string'
+                        ? JSON.parse(rawMessage)
+                        : rawMessage) as
+                          | { id?: number; method?: string; }
+                          | undefined;
+                      if (parsed?.method === 'HeapProfiler.takeHeapSnapshot') {
+                        yield* frame.send({
+                          event: 'Customized',
+                          data: {
+                            type: 'CDP',
+                            data: {
+                              session_id: inner?.['session_id'],
+                              message: JSON.stringify({
+                                method: 'HeapProfiler.addHeapSnapshotChunk',
+                                params: { chunk: '{"snapshot":true}' },
+                              }),
+                            },
+                          },
+                        });
+                        yield* frame.send({
+                          event: 'Customized',
+                          data: {
+                            type: 'CDP',
+                            data: {
+                              session_id: inner?.['session_id'],
+                              message: JSON.stringify({
+                                id: parsed.id,
+                                result: {},
+                              }),
+                            },
+                          },
+                        });
+                        return;
+                      }
+                    }
+                  }
+                  const reply = defaultResponder(msg);
+                  if (reply !== undefined) {
+                    yield* frame.send(reply);
+                  }
+                }),
+              ),
+            );
+
+            return conn;
+          }),
+      }),
+    );
+
+    const connectorLayer = McpConnectorService.layerFromEffectConnector.pipe(
+      Layer.provide(effectConnectorLayer),
+    );
+
+    const response = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        TakeHeapSnapshot.execute(
+          { clientId, sessionId: 42, thread: 'background' },
+          {
+            params: { clientId, sessionId: 42, thread: 'background' },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(response),
+            ),
+          ),
+        ),
+      ),
+    );
+    const content = await response.handle(
+      TakeHeapSnapshot.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    const textOut = content[0]?.type === 'text' ? content[0].text : '';
+    const match = /Heap snapshot saved to (.*\.heapsnapshot)/u.exec(textOut);
+    assert.ok(match?.[1], `Expected saved path in: ${textOut}`);
+    const fsPromises = await import('node:fs/promises');
+    const savedContent = await fsPromises.readFile(match[1], 'utf8');
+    assert.equal(savedContent, '{"snapshot":true}');
+    await fsPromises.unlink(match[1]).catch(() => {});
+  });
+
+  it('captureHeapSnapshotToFile flushes all 64 chunks without truncation and leaves no temp files', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const os = await import('node:os');
+    const nodePath = await import('node:path');
+    const dir = await fsPromises.mkdtemp(
+      nodePath.join(os.tmpdir(), 'heap-64-chunks-'),
+    );
+    const output = nodePath.join(dir, 'snapshot.heapsnapshot');
+
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'HeapProfiler.takeHeapSnapshot') {
+                const chunks = [
+                  '[',
+                  ...Array.from({ length: 62 }, () => '0,'),
+                  '0]',
+                ];
+                for (const chunk of chunks) {
+                  yield* frame.send({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: inner?.['session_id'],
+                        message: JSON.stringify({
+                          method: 'HeapProfiler.addHeapSnapshotChunk',
+                          params: { chunk },
+                        }),
+                      },
+                    },
+                  });
+                }
+                yield* frame.send({
+                  event: 'Customized',
+                  data: {
+                    type: 'CDP',
+                    data: {
+                      session_id: inner?.['session_id'],
+                      message: JSON.stringify({
+                        id: parsed.id,
+                        result: {},
+                      }),
+                    },
+                  },
+                });
+                return true;
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    try {
+      const savedPath = await Effect.runPromise(
+        Effect.gen(function*() {
+          const svc = yield* McpConnectorService;
+          return yield* svc.captureHeapSnapshotToFile(clientId, 42, {
+            thread: 'background',
+            output,
+          });
+        }).pipe(Effect.provide(connectorLayer)),
+      );
+      assert.equal(savedPath, output);
+      const parsed = JSON.parse(await fsPromises.readFile(output, 'utf8'));
+      assert.ok(Array.isArray(parsed));
+      assert.equal(parsed.length, 63);
+      const entries = await fsPromises.readdir(dir);
+      assert.deepEqual(entries, ['snapshot.heapsnapshot']);
+    } finally {
+      await fsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('captureHeapSnapshotToFile cleans up temp file and leaves target untouched on connection failure', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const os = await import('node:os');
+    const nodePath = await import('node:path');
+    const dir = await fsPromises.mkdtemp(
+      nodePath.join(os.tmpdir(), 'heap-fail-'),
+    );
+    const output = nodePath.join(dir, 'snapshot.heapsnapshot');
+
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'HeapProfiler.takeHeapSnapshot') {
+                yield* frame.send({
+                  event: 'Customized',
+                  data: {
+                    type: 'CDP',
+                    data: {
+                      session_id: inner?.['session_id'],
+                      message: JSON.stringify({
+                        method: 'HeapProfiler.addHeapSnapshotChunk',
+                        params: { chunk: '[0,' },
+                      }),
+                    },
+                  },
+                });
+                yield* frame.fail(new Error('device disconnected'));
+                return true;
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    try {
+      const exit = await Effect.runPromiseExit(
+        Effect.gen(function*() {
+          const svc = yield* McpConnectorService;
+          return yield* svc.captureHeapSnapshotToFile(clientId, 42, {
+            thread: 'background',
+            output,
+          });
+        }).pipe(Effect.provide(connectorLayer)),
+      );
+      assert.equal(exit._tag, 'Failure');
+      const err = exit.cause.reasons[0];
+      assert.equal(err?._tag, 'Fail');
+      if (err?._tag === 'Fail') {
+        assert.ok(err.error instanceof McpToolError);
+        assert.equal(err.error.code, 'DEVTOOL_CONNECTION_LOST');
+      }
+      const entries = await fsPromises.readdir(dir);
+      assert.deepEqual(entries, []);
+    } finally {
+      await fsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('captureHeapSnapshotToFile cleans up temp file on fiber cancellation mid-snapshot', async () => {
+    const fsPromises = await import('node:fs/promises');
+    const os = await import('node:os');
+    const nodePath = await import('node:path');
+    const dir = await fsPromises.mkdtemp(
+      nodePath.join(os.tmpdir(), 'heap-cancel-'),
+    );
+    const output = nodePath.join(dir, 'snapshot.heapsnapshot');
+
+    let resolveStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      resolveStarted = r;
+    });
+
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'HeapProfiler.takeHeapSnapshot') {
+                yield* frame.send({
+                  event: 'Customized',
+                  data: {
+                    type: 'CDP',
+                    data: {
+                      session_id: inner?.['session_id'],
+                      message: JSON.stringify({
+                        method: 'HeapProfiler.addHeapSnapshotChunk',
+                        params: { chunk: '[0,' },
+                      }),
+                    },
+                  },
+                });
+                resolveStarted();
+                return true;
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function*() {
+          const svc = yield* McpConnectorService;
+          const fiber = yield* Effect.forkChild(
+            svc.captureHeapSnapshotToFile(clientId, 42, {
+              thread: 'background',
+              output,
+            }),
+          );
+          yield* Effect.promise(() => started);
+          yield* Fiber.interrupt(fiber);
+        }).pipe(Effect.provide(connectorLayer)),
+      );
+      const entries = await fsPromises.readdir(dir);
+      assert.deepEqual(entries, []);
+    } finally {
+      await fsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('captureHeapSnapshotToFile writes all 1200 chunks without truncation when chunk #1 write lags by 25ms', async () => {
+    const fsModule = await import('node:fs/promises');
+    const fsPromises = fsModule.default;
+    const os = await import('node:os');
+    const nodePath = await import('node:path');
+    const dir = await fsPromises.mkdtemp(
+      nodePath.join(os.tmpdir(), 'heap-1200-chunks-'),
+    );
+    const output = nodePath.join(dir, 'snapshot.heapsnapshot');
+
+    const totalChunks = 1200;
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'HeapProfiler.takeHeapSnapshot') {
+                // Send 1,200 chunks (> 1,024 PubSub capacity) + response immediately on the wire.
+                for (let i = 0; i < totalChunks; i += 1) {
+                  const chunk = i === 0
+                    ? '[0'
+                    : i === totalChunks - 1
+                    ? `,${i}]`
+                    : `,${i}`;
+                  yield* frame.send({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: inner?.['session_id'],
+                        message: JSON.stringify({
+                          method: 'HeapProfiler.addHeapSnapshotChunk',
+                          params: { chunk },
+                        }),
+                      },
+                    },
+                  });
+                }
+                yield* frame.send({
+                  event: 'Customized',
+                  data: {
+                    type: 'CDP',
+                    data: {
+                      session_id: inner?.['session_id'],
+                      message: JSON.stringify({
+                        id: parsed.id,
+                        result: {},
+                      }),
+                    },
+                  },
+                });
+                return true;
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    const origOpen = fsPromises.open;
+    let delayedFirstWrite = false;
+    fsPromises.open = (async (...args: Parameters<typeof origOpen>) => {
+      const handle = await origOpen(...args);
+      const origWrite = handle.write.bind(handle);
+      handle.write = (async (...writeArgs: Parameters<typeof origWrite>) => {
+        if (!delayedFirstWrite) {
+          delayedFirstWrite = true;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        return origWrite(...writeArgs);
+      }) as typeof handle.write;
+      return handle;
+    }) as typeof origOpen;
+
+    try {
+      const savedPath = await Effect.runPromise(
+        Effect.gen(function*() {
+          const svc = yield* McpConnectorService;
+          return yield* svc.captureHeapSnapshotToFile(clientId, 42, {
+            thread: 'background',
+            output,
+          });
+        }).pipe(Effect.provide(connectorLayer)),
+      );
+      assert.equal(savedPath, output);
+      assert.equal(delayedFirstWrite, true);
+      const rawContent = await fsPromises.readFile(output, 'utf8');
+      const parsed = JSON.parse(rawContent) as number[];
+      assert.equal(parsed.length, totalChunks);
+      assert.equal(parsed[0], 0);
+      assert.equal(parsed[totalChunks - 1], totalChunks - 1);
+      const entries = await fsPromises.readdir(dir);
+      assert.deepEqual(entries, ['snapshot.heapsnapshot']);
+    } finally {
+      fsPromises.open = origOpen;
+      await fsPromises.rm(dir, { recursive: true, force: true });
     }
   });
 });

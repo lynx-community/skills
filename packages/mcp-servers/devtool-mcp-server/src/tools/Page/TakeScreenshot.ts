@@ -2,14 +2,19 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { captureScreenshotFrame } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+  toConnectorError,
+} from '../../effect/index.ts';
 import { clientId, screenshotMode, sessionId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const TakeScreenshot = /*#__PURE__*/ defineTool({
+export const TakeScreenshot = /*#__PURE__*/ defineEffectTool({
   name: 'Page_takeScreenshot',
   description: 'Take a screenshot of the current page.',
   schema: {
@@ -20,29 +25,37 @@ export const TakeScreenshot = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params, extra }, response, context) {
-    const connector = context.connector();
-    const { data } = await captureScreenshotFrame(
-      connector,
-      params.clientId,
-      params.sessionId,
-      {
-        fullscreen: params.screenshotMode === 'fullscreen',
-        ...(extra.signal ? { signal: extra.signal } : {}),
-      },
-    );
+  execute: ({ clientId, sessionId, screenshotMode }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const { data } = yield* connector.captureScreenshot(
+        clientId,
+        sessionId,
+        {
+          fullscreen: screenshotMode === 'fullscreen',
+        },
+      );
 
-    response.attachImage({
-      data,
-      mimeType: 'image/jpeg',
-    });
+      yield* response.attachImage({
+        data,
+        mimeType: 'image/jpeg',
+      });
 
-    const tmp = await fs.mkdtemp(path.join(tmpdir(), 'lynx-devtool-mcp-'));
-    const fileName = `screenshot-Lynx_getScreenshot.jpeg`;
-    await fs.writeFile(
-      path.join(tmp, fileName),
-      Buffer.from(data, 'base64'),
-    );
-    response.appendLines(`Screenshot saved to ${tmp}/${fileName}`);
-  },
+      const filePath = yield* Effect.tryPromise({
+        try: async () => {
+          const tmp = await fs.mkdtemp(
+            path.join(tmpdir(), 'lynx-devtool-mcp-'),
+          );
+          const fileName = 'screenshot-Lynx_getScreenshot.jpeg';
+          await fs.writeFile(
+            path.join(tmp, fileName),
+            Buffer.from(data, 'base64'),
+          );
+          return `${tmp}/${fileName}`;
+        },
+        catch: toConnectorError('Page_takeScreenshot'),
+      });
+      yield* response.appendLines(`Screenshot saved to ${filePath}`);
+    }),
 });

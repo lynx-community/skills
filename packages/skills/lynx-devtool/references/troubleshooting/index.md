@@ -4,6 +4,7 @@ Use these debug namespaces when `devtool` cannot discover clients or sessions, o
 
 ## Quick Triage
 
+- Error includes a `[DEVTOOL_*]` code or `structuredContent.error.code`: see the [Error Code Reference](./error-codes.md) for `retryable`, `outcome`, and `nextActions`.
 - `list-clients` returns `[]`: check whether any port in `8901-8910` ever returns `Register` after `Initialize`.
 - Client found but later commands fail: discovery worked, so focus on `list-sessions`, `clientId`, `sessionId`, and the specific request payload.
 
