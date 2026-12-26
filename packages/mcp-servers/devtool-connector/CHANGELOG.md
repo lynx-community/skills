@@ -1,5 +1,9 @@
 # @lynx-js/devtool-connector
 
+## 0.21.6
+
+No changes in this release.
+
 ## 0.21.5
 
 ### Patch Changes

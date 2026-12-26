@@ -1,5 +1,12 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.6
+
+### Patch Changes
+
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.6
+
 ## 0.19.5
 
 ### Patch Changes
