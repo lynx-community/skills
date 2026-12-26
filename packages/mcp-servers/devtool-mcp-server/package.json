@@ -10,6 +10,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./effect": "./src/effect/index.ts",
     "./_internal/mcp": "./src/index.ts",
     "./_internal/schema": "./src/schema/index.ts",
     "./_internal/tools": "./src/tools/index.ts",
@@ -24,10 +25,12 @@
   "scripts": {
     "build": "rslib build",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
-    "test:e2e": "node --test --test-concurrency=1 'e2e/**/*.test.ts'"
+    "test:e2e": "node --test --test-concurrency=1 'e2e/**/*.test.ts'",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@lynx-js/devtool-connector": "workspace:*"
+    "@lynx-js/devtool-connector": "workspace:*",
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "catalog:mcp_sdk",
@@ -54,6 +57,7 @@
     "access": "public",
     "bin": "./dist/main.js",
     "exports": {
+      "./effect": "./dist/effect/index.js",
       "./_internal/mcp": "./dist/index.js",
       "./_internal/schema": "./dist/schema/index.js",
       "./_internal/tools": "./dist/tools/index.js",
