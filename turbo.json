@@ -5,6 +5,9 @@
     "build": {
       "dependsOn": ["^build"]
     },
+    "typecheck": {
+      "dependsOn": ["^build"]
+    },
     "@lynx-js/marketplace-lynx-agent-skills#build": {
       "dependsOn": ["^build"],
       "outputs": [

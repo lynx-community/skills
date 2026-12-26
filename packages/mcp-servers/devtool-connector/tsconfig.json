@@ -1,9 +1,14 @@
 {
-  "extends": "../../../tsconfig.json",
+  "extends": "../../../tsconfig.effect.json",
   "compilerOptions": {
+    "isolatedDeclarations": false,
     "rootDir": "./src",
     "noEmit": true,
-    "types": ["ws"],
+    "types": [
+      "ws"
+    ]
   },
-  "include": ["src"],
+  "include": [
+    "src"
+  ]
 }

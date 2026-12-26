@@ -14,6 +14,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./daemon": "./src/daemon/index.ts",
+    "./effect": "./src/effect/index.ts",
     "./streams": "./src/streams/index.ts",
     "./transport": "./src/transport/index.ts",
     "./_internal/command": "./src/command/index.ts",
@@ -30,6 +31,7 @@
   "scripts": {
     "build": "pnpm run build:simulator && rslib build",
     "build:simulator": "node scripts/simulator/build.mjs",
+    "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
     "test:e2e": "node --test --test-concurrency=1 'e2e/**/*.test.ts'",
     "test:e2e:public": "node --test --test-concurrency=1 'e2e/public/**/*.test.ts'",
@@ -38,7 +40,8 @@
   },
   "dependencies": {
     "@lynx-js/debug-metadata": "0.1.0",
-    "@yume-chan/adb": "catalog:adb"
+    "@yume-chan/adb": "catalog:adb",
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@jsquash/jpeg": "^1.6.0",
@@ -72,6 +75,7 @@
     "exports": {
       ".": "./dist/index.js",
       "./daemon": "./dist/daemon/index.js",
+      "./effect": "./dist/effect/index.js",
       "./streams": "./dist/streams/index.js",
       "./transport": "./dist/transport/index.js",
       "./_internal/command": "./dist/command/index.js",
