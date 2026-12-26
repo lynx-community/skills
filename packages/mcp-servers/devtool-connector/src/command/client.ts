@@ -81,17 +81,119 @@ function invalidResponse(action: string, message: string, cause?: unknown): Comm
   });
 }
 
+const READ_ONLY_COMMAND_ACTIONS: ReadonlySet<CommandAction | StreamCommandAction> = new Set<
+  CommandAction | StreamCommandAction
+>([
+  "list-clients",
+  "list-sessions",
+  "snapshot",
+  "get-text",
+  "get-style",
+  "get-source-info",
+  "reactlynx-tree",
+  "reactlynx-find",
+  "reactlynx-component",
+  "reactlynx-link",
+  "wait",
+  "wait-for-client",
+]);
+
+function isReadOnlyCommandAction(action: string): boolean {
+  return (READ_ONLY_COMMAND_ACTIONS as ReadonlySet<string>).has(action);
+}
+
+const PRE_CONNECT_ERROR_CODES = new Set(["ECONNREFUSED", "ENOENT", "EADDRNOTAVAIL"]);
+const MID_FLIGHT_RESET_CODES = new Set(["ECONNRESET", "UND_ERR_SOCKET"]);
+const MID_FLIGHT_RESET_PATTERNS = [
+  "socket hang up",
+  "other side closed",
+  "terminated",
+  "econnreset",
+  "und_err_socket",
+];
+
+function collectErrorChain(error: unknown): unknown[] {
+  const chain: unknown[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth += 1) {
+    chain.push(current);
+    if (typeof current === "object" && "cause" in current) {
+      current = (current as { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return chain;
+}
+
+function isPreConnectError(error: unknown): boolean {
+  for (const item of collectErrorChain(error)) {
+    if (typeof item === "object" && item !== null && "code" in item) {
+      const code = (item as { code?: unknown }).code;
+      if (typeof code === "string" && PRE_CONNECT_ERROR_CODES.has(code)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isMidFlightSocketReset(error: unknown): boolean {
+  for (const item of collectErrorChain(error)) {
+    if (typeof item === "object" && item !== null && "code" in item) {
+      const code = (item as { code?: unknown }).code;
+      if (typeof code === "string" && MID_FLIGHT_RESET_CODES.has(code)) {
+        return true;
+      }
+    }
+    const message = item instanceof Error ? item.message : typeof item === "string" ? item : "";
+    const lower = message.toLowerCase();
+    if (lower !== "" && MID_FLIGHT_RESET_PATTERNS.some(pattern => lower.includes(pattern))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function requestFailure(action: string, error: unknown, signal?: AbortSignal): CommandResult<never> {
   const aborted = signal?.aborted === true
     || (error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError"));
+  if (aborted) {
+    return fail(action, `Daemon command ${action} was aborted or timed out.`, {
+      cause: error,
+      reason: "aborted",
+      recoverable: true,
+      nextActions: [
+        "Ensure the connector daemon is running and up to date.",
+        "Retry after restarting the connector daemon.",
+      ],
+    });
+  }
+
+  if (!isPreConnectError(error) && isMidFlightSocketReset(error) && !isReadOnlyCommandAction(action)) {
+    return fail(action, `Connection to the connector daemon was lost after dispatching mutating command ${action}.`, {
+      cause: error,
+      reason: "daemon-unavailable",
+      code: "DEVTOOL_CONNECTION_LOST",
+      outcome: "sent_unknown",
+      retryable: false,
+      recoverable: true,
+      nextActions: [
+        "Inspect the current page state before deciding whether to retry.",
+        "Ensure the connector daemon is running and up to date.",
+      ],
+    });
+  }
+
   return fail(
     action,
-    aborted
-      ? `Daemon command ${action} was aborted or timed out.`
-      : `Unable to reach the connector daemon for command ${action}.`,
+    `Unable to reach the connector daemon for command ${action}.`,
     {
       cause: error,
-      reason: aborted ? "aborted" : "daemon-unavailable",
+      reason: "daemon-unavailable",
+      code: "DEVTOOL_DAEMON_UNAVAILABLE",
+      outcome: "not_sent",
+      retryable: true,
       recoverable: true,
       nextActions: [
         "Ensure the connector daemon is running and up to date.",

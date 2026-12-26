@@ -41,6 +41,18 @@ export {
   type CdpThread,
 } from "./cdp.ts";
 export {
+  ConnectionPool,
+  type ConnectionPoolEntrySnapshot,
+  ConnectionPoolError,
+  type ConnectionPoolErrorReason,
+  type ConnectionPoolOptions,
+  type ConnectionPoolService,
+  type ConnectionPoolTarget,
+  makeConnectionPool,
+  type PooledConnection,
+  type PooledConnectionSubscriber,
+} from "./connection-pool.ts";
+export {
   connect,
   type Connection,
   ConnectionClosed,
@@ -64,6 +76,29 @@ export {
   shareConnectionLockKey,
   useSharedRequestIdSequence,
 } from "./connection.ts";
+export {
+  type BoundApp,
+  type BoundAppRequest,
+  type BoundCdp,
+  type BoundCdpRequest,
+  type BoundCdpSubscribe,
+  type BoundCdpSubscribeForSession,
+  type BoundDebugRouter,
+  type BoundScreenshot,
+  type DiscoveredEffectClient,
+  type DiscoveredEffectClientList,
+  type EffectClient,
+  type EffectClientRunError,
+  type EffectClientTarget,
+  EffectConnector,
+  EffectConnectorError,
+  type EffectConnectorOptions,
+  type EffectConnectorService,
+  layerFromTransports,
+  type LayerFromTransportsOptions,
+  layerScopedTransports,
+  makeEffectConnector,
+} from "./connector.ts";
 export * as DebugRouter from "./debug-router.ts";
 export { AppInfo, DebugRouterError, type DebugRouterOperation, GlobalSwitchKey, Session } from "./debug-router.ts";
 export {
