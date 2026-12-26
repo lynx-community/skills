@@ -3,7 +3,13 @@
 // LICENSE file in the root directory of this source tree.
 
 import { Command } from 'commander';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { Layer } from 'effect';
+import {
+  CliOutput,
+  CliTelemetry,
+  inspectCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
 import {
   CLIENT_OPTION,
   type Context,
@@ -25,14 +31,13 @@ export function registerInspectCommand(program: Command, context: Context) {
         context,
         options,
       );
-      logMonitor(MonitorCode.COMMAND_OPEN, {});
-
       const port = parseInt(options.port, 10) || DEFAULT_DAEMON_PORT;
-      const inspectorUrl =
-        `http://127.0.0.1:${port}/devtool/connector/inspector?clientId=${
-          encodeURIComponent(clientId)
-        }&sessionId=${encodeURIComponent(sessionId)}`;
 
-      console.log(inspectorUrl);
+      await runCliEffect(
+        inspectCommandEffect({ clientId, sessionId, port }),
+        {
+          layer: Layer.mergeAll(CliOutput.live, CliTelemetry.live),
+        },
+      );
     });
 }

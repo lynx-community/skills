@@ -2,13 +2,17 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import type { GlobalKeys } from '@lynx-js/devtool-connector';
-import type {
-  CommandData,
-  CommandMap,
-  CommandParams,
-  CommandResult,
-  StreamCommandParams,
+import {
+  GLOBAL_SWITCH_KEYS,
+  type GlobalKeys,
+} from '@lynx-js/devtool-connector';
+import {
+  type CommandData,
+  type CommandMap,
+  type CommandParams,
+  type CommandResult,
+  fail,
+  type StreamCommandParams,
 } from '@lynx-js/devtool-connector/effect';
 import {
   App,
@@ -16,10 +20,11 @@ import {
   type CdpThread,
   DebugRouter,
   EffectConnector,
+  ProtocolConnection,
   ProtocolTimeoutError,
 } from '@lynx-js/devtool-connector/effect';
 import type { Client } from '@lynx-js/devtool-connector/transport';
-import { Duration, Effect, Stream } from 'effect';
+import { Duration, Effect, Exit, Scope, Stream } from 'effect';
 import { wrapExpression } from '../evaluate-expression.ts';
 import { MonitorCode } from '../telemetry.ts';
 import {
@@ -335,6 +340,118 @@ export const appCommandEffect = Effect.fn('appCommandEffect')(function*(
   return result;
 });
 
+export interface GlobalSwitchListItem {
+  readonly key: GlobalKeys;
+  readonly value?: boolean;
+  readonly error?: string;
+}
+
+export interface GlobalSwitchListEffectOptions {
+  readonly clientId: string;
+  readonly failFast?: boolean;
+  readonly timeout?: Duration.Input;
+}
+
+export const globalSwitchListEffect = Effect.fn('globalSwitchListEffect')(
+  function*(options: GlobalSwitchListEffectOptions) {
+    const connector = yield* EffectConnector;
+    const output = yield* CliOutput;
+    const telemetry = yield* CliTelemetry;
+    const timeout = options.timeout ?? DEFAULT_PROTOCOL_TIMEOUT;
+    const timeoutMs = Math.round(
+      Duration.toMillis(Duration.fromInputUnsafe(timeout)),
+    );
+    const failFast = options.failFast ?? false;
+
+    yield* telemetry.record(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST, {});
+
+    const switches: GlobalSwitchListItem[] = [];
+    let sessionScope: Scope.Closeable | undefined;
+    let sessionConn: ProtocolConnection['Service'] | undefined;
+    const resetSession = Effect.suspend(() => {
+      const currentScope = sessionScope;
+      sessionScope = undefined;
+      sessionConn = undefined;
+      return currentScope === undefined
+        ? Effect.void
+        : Scope.close(currentScope, Exit.void);
+    });
+
+    yield* Effect.addFinalizer(() => resetSession);
+
+    for (const key of GLOBAL_SWITCH_KEYS) {
+      const queryKey = Effect.gen(function*() {
+        if (
+          sessionConn === undefined
+          || (yield* sessionConn.isClosed)
+        ) {
+          yield* resetSession;
+          const nextScope = yield* Scope.make();
+          sessionScope = nextScope;
+          const client = yield* connector.client(options.clientId);
+          sessionConn = yield* client.connect.pipe(
+            Effect.provideService(Scope.Scope, nextScope),
+          );
+        }
+        return yield* DebugRouter.getGlobalSwitchOrFalse(key).pipe(
+          Effect.provideService(ProtocolConnection, sessionConn),
+        );
+      }).pipe(
+        Effect.mapBoth({
+          onSuccess: (value): GlobalSwitchListItem => ({ key, value }),
+          onFailure: (cause) =>
+            makeCliCommandError({
+              command: 'global-switch list',
+              reason: 'ConnectorFailure',
+              cause,
+            }),
+        }),
+        Effect.timeoutOrElse({
+          duration: timeout,
+          orElse: () =>
+            Effect.fail(
+              makeCliCommandError({
+                command: 'global-switch list',
+                reason: 'ConnectorFailure',
+                message:
+                  `Global switch get (${key}) timed out after ${timeoutMs}ms`,
+                cause: ProtocolTimeoutError.make({
+                  operation: `global-switch get (${key})`,
+                  timeoutMs,
+                  outcome: 'sent_unknown',
+                  message:
+                    `Global switch get (${key}) timed out after ${timeoutMs}ms`,
+                }),
+              }),
+            ),
+        }),
+      );
+
+      const item = yield* queryKey.pipe(
+        Effect.tapError(() => resetSession),
+        Effect.catch((error) =>
+          failFast
+            ? Effect.fail(error)
+            : Effect.succeed<GlobalSwitchListItem>({
+              key,
+              error: error.message,
+            })
+        ),
+      );
+      switches.push(item);
+    }
+
+    yield* resetSession;
+
+    yield* telemetry.record(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS, {
+      m1: switches.length,
+    });
+    const payload = { switches };
+    yield* output.print(toJsonString(payload, true));
+    return payload;
+  },
+);
+
 export interface GlobalSwitchGetEffectOptions {
   readonly clientId: string;
   readonly key: GlobalKeys;
@@ -629,3 +746,130 @@ export function executeActionCommandEffect<Name extends ActionCommandName>(
     return result.data;
   });
 }
+
+export const snapshotCommandEffect = Effect.fn('snapshotCommandEffect')(
+  function*(params: CommandParams<'snapshot'>) {
+    return yield* executeActionCommandEffect('snapshot', params);
+  },
+);
+
+export const tapCommandEffect = Effect.fn('tapCommandEffect')(function*(
+  params: CommandParams<'tap'>,
+) {
+  return yield* executeActionCommandEffect('tap', params);
+});
+
+export const longPressCommandEffect = Effect.fn('longPressCommandEffect')(
+  function*(params: CommandParams<'long-press'>) {
+    return yield* executeActionCommandEffect('long-press', params);
+  },
+);
+
+export const fillCommandEffect = Effect.fn('fillCommandEffect')(function*(
+  params: CommandParams<'fill'>,
+) {
+  return yield* executeActionCommandEffect('fill', params);
+});
+
+export const clearCommandEffect = Effect.fn('clearCommandEffect')(function*(
+  params: CommandParams<'clear'>,
+) {
+  return yield* executeActionCommandEffect('clear', params);
+});
+
+export const scrollCommandEffect = Effect.fn('scrollCommandEffect')(function*(
+  params: CommandParams<'scroll'>,
+) {
+  return yield* executeActionCommandEffect('scroll', params);
+});
+
+export const waitCommandEffect = Effect.fn('waitCommandEffect')(function*(
+  params: CommandParams<'wait'>,
+) {
+  const commandClient = yield* CliCommandClient;
+  const timeout = params.timeout ?? 10_000;
+  let finalResult: CommandResult<CommandData<'wait'>> | undefined;
+
+  yield* Effect.scoped(
+    Effect.gen(function*() {
+      const fiberSignal = yield* Effect.abortSignal;
+      const signal = AbortSignal.any([
+        makeTimeoutSignal(timeout),
+        fiberSignal,
+      ]);
+      yield* commandClient
+        .stream('wait', params, { signal, method: 'POST' })
+        .pipe(
+          Stream.map((rawEvent) => {
+            const event = rawEvent as CommandResult<CommandData<'wait'>>;
+            if (!event.ok || event.action === 'wait') {
+              finalResult = event;
+              return true;
+            }
+            return false;
+          }),
+          Stream.takeUntil((done) => done),
+          Stream.runDrain,
+        );
+    }),
+  );
+
+  const terminal = finalResult
+    ?? fail('wait', 'Wait stream ended before producing a final result.', {
+      reason: 'empty-stream',
+      recoverable: true,
+    });
+  if (!terminal.ok) {
+    return yield* fromCommandFailure('wait', terminal);
+  }
+  return terminal.data;
+});
+
+export type GetCommandEffectOptions =
+  | {
+    readonly kind: 'text';
+    readonly params: CommandParams<'get-text'>;
+  }
+  | {
+    readonly kind: 'style';
+    readonly params: CommandParams<'get-style'>;
+  };
+
+export const getCommandEffect = Effect.fn('getCommandEffect')(function*(
+  options: GetCommandEffectOptions,
+) {
+  if (options.kind === 'text') {
+    return yield* executeActionCommandEffect('get-text', options.params);
+  }
+  return yield* executeActionCommandEffect('get-style', options.params);
+});
+
+export interface InspectCommandEffectOptions {
+  readonly clientId: string;
+  readonly sessionId: string | number;
+  readonly port?: number;
+}
+
+const DEFAULT_INSPECT_PORT = 21783;
+
+export const inspectCommandEffect = Effect.fn('inspectCommandEffect')(
+  function*(options: InspectCommandEffectOptions) {
+    const output = yield* CliOutput;
+    const telemetry = yield* CliTelemetry;
+
+    yield* telemetry.record(MonitorCode.COMMAND_OPEN, {});
+    const port = options.port ?? DEFAULT_INSPECT_PORT;
+    const inspectorUrl =
+      `http://127.0.0.1:${port}/devtool/connector/inspector?clientId=${
+        encodeURIComponent(options.clientId)
+      }&sessionId=${encodeURIComponent(String(options.sessionId))}`;
+    yield* output.print(inspectorUrl);
+    return inspectorUrl;
+  },
+);
+
+export const getSourceInfoCommandEffect = Effect.fn(
+  'getSourceInfoCommandEffect',
+)(function*(params: CommandParams<'get-source-info'>) {
+  return yield* executeActionCommandEffect('get-source-info', params);
+});

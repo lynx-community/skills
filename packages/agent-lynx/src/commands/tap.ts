@@ -5,7 +5,13 @@
 import type { CommandData } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
 import { cliPlaceholder } from '../cli-invocation.ts';
-import { runSnapshotCommand } from './result.ts';
+import {
+  CliCommandClient,
+  longPressCommandEffect,
+  runCliEffect,
+  tapCommandEffect,
+} from '../effect/index.ts';
+import { ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   COMPACT_JSON_OPTION,
@@ -48,13 +54,25 @@ export function registerTapCommand(program: Command, context: Context): void {
         'tap',
         tap,
         options,
-        () =>
-          getCommandClient(context).execute('tap', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            snapshotAfter: options.snapshot ?? false,
-          }),
+        async () =>
+          ok(
+            'tap',
+            await runCliEffect(
+              tapCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                ref,
+                snapshotAfter: options.snapshot ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) =>
           `Tapped ${data.ref} at (${data.point.x},${data.point.y}). ${
             formatSnapshotRefresh(data, cliPlaceholder(context))
@@ -97,14 +115,26 @@ export function registerTapCommand(program: Command, context: Context): void {
         'long-press',
         longPress,
         options,
-        () =>
-          getCommandClient(context).execute('long-press', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            duration: options.duration,
-            snapshotAfter: options.snapshot ?? false,
-          }),
+        async () =>
+          ok(
+            'long-press',
+            await runCliEffect(
+              longPressCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                ref,
+                duration: options.duration,
+                snapshotAfter: options.snapshot ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) =>
           `Long-pressed ${data.ref} at (${data.point.x},${data.point.y}). ${
             formatSnapshotRefresh(data, cliPlaceholder(context))
