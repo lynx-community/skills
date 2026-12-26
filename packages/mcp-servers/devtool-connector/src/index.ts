@@ -13,6 +13,18 @@ import { CustomizedClientIdTransformStream } from "./streams/customized.ts";
 import { InspectStream, SessionGuardTransformStream } from "./streams/utils.ts";
 
 export { CDPOutputTransformStream, CDPRequestTransformStream, CDPResponseTransformStream, decompressCDPResult };
+export {
+  type DevtoolDiagnostic,
+  DevtoolErrorCategory,
+  DevtoolErrorCode,
+  type DevtoolErrorSpec,
+  type DiagnosticContext,
+  ERROR_CATALOG,
+  ErrorOutcome,
+  formatDiagnosticText,
+  ProtocolTimeoutError,
+  toDevtoolDiagnostic,
+} from "./effect/diagnostics.ts";
 
 import { throwClientDiscoveryFailures } from "./client-discovery-errors.ts";
 import { ClientId, type ClientTarget } from "./client-id.ts";
@@ -729,16 +741,19 @@ export class Connector {
     clientId: string,
     method: string,
     params?: Params,
+    signal?: AbortSignal,
   ): Promise<Output> {
     const id = nextRequestId();
-    const signal = AbortSignal.timeout(10_000);
-    await using session = await this.#openClientSession(clientId, { signal });
+    const effectiveSignal = combineSignals(signal, 10_000)!;
+    effectiveSignal.throwIfAborted();
+    await using session = await this.#openClientSession(clientId, { signal: effectiveSignal });
     const responsePromise = session.waitForCustomized<AppResponseMessage>("App", {
       id,
       description: `Customized App`,
-      signal,
+      signal: effectiveSignal,
     });
     const message = await awaitSessionExchange(session, responsePromise, () => {
+      effectiveSignal.throwIfAborted();
       session.sendCustomized(
         "App",
         {
@@ -855,18 +870,21 @@ export class Connector {
   async getGlobalSwitch(
     clientId: string,
     key: GlobalKeys,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const id = nextRequestId();
-    const signal = AbortSignal.timeout(10_000);
-    await using session = await this.#openClientSession(clientId, { signal });
+    const effectiveSignal = combineSignals(signal, 10_000)!;
+    effectiveSignal.throwIfAborted();
+    await using session = await this.#openClientSession(clientId, { signal: effectiveSignal });
     const responsePromise = session.waitForMessage(
       createCorrelatedFilter(isGetGlobalSwitchResponse, id),
       {
         description: "Customized GetGlobalSwitch",
-        signal,
+        signal: effectiveSignal,
       },
     );
     const { data: { data: { message } } } = await awaitSessionExchange(session, responsePromise, () => {
+      effectiveSignal.throwIfAborted();
       session.sendCustomized("GetGlobalSwitch", { global_key: key }, -1, id);
     });
 
@@ -881,18 +899,21 @@ export class Connector {
     clientId: string,
     key: GlobalKeys,
     value: boolean,
+    signal?: AbortSignal,
   ): Promise<void> {
     const id = nextRequestId();
-    const signal = AbortSignal.timeout(10_000);
-    await using session = await this.#openClientSession(clientId, { signal });
+    const effectiveSignal = combineSignals(signal, 10_000)!;
+    effectiveSignal.throwIfAborted();
+    await using session = await this.#openClientSession(clientId, { signal: effectiveSignal });
     const responsePromise = session.waitForMessage(
       createCorrelatedFilter(isSetGlobalSwitchResponse, id),
       {
         description: "Customized SetGlobalSwitch",
-        signal,
+        signal: effectiveSignal,
       },
     );
     await awaitSessionExchange(session, responsePromise, () => {
+      effectiveSignal.throwIfAborted();
       session.sendCustomized("SetGlobalSwitch", { global_key: key, global_value: value }, -1, id);
     });
   }
