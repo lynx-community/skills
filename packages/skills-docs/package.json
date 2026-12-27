@@ -36,7 +36,7 @@
     "lucide-react": "catalog:ui",
     "react": "catalog:ui",
     "react-dom": "catalog:ui",
-    "remark-cjk-friendly": "2.3.5",
+    "remark-cjk-friendly": "2.3.6",
     "remark-gfm": "4.0.1",
     "typescript": "^7.1.2"
   },
