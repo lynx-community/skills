@@ -1,5 +1,12 @@
 # @lynx-js/skills-docs
 
+## 0.6.9
+
+### Patch Changes
+
+- Updated dependency `remark-cjk-friendly` to `2.3.6`.
+- Updated dependency `@rspress/core` to `2.2.1`.
+
 ## 0.6.8
 
 ### Patch Changes
