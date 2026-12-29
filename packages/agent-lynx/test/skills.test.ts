@@ -12,9 +12,11 @@ import { fileURLToPath } from 'node:url';
 import {
   readSkillDocument,
   readSkillDocuments,
+  readSkillResource,
   registerSkillsCommand,
   renderAvailableSkills,
   renderSkillContent,
+  renderSkillResource,
   resolveSkillRootsFromPackageRoot,
   scanSkillResources,
 } from '../src/commands/skills.ts';
@@ -32,7 +34,7 @@ async function createFixture(t: TestContext): Promise<string> {
 async function writeFile(
   skillRoot: string,
   relativePath: string,
-  content = 'fixture',
+  content: string | Uint8Array = 'fixture',
 ): Promise<void> {
   const file = path.join(skillRoot, relativePath);
   await fs.mkdir(path.dirname(file), { recursive: true });
@@ -50,6 +52,40 @@ async function writeSkill(
       options.description ?? 'Fixture description'
     }\n---\n\n${options.body ?? '# Fixture Skill\n\nFixture body.'}\n`,
   );
+}
+
+async function runSkillsCli(
+  t: TestContext,
+  skillRoots: readonly string[],
+  args: readonly string[],
+  cliName = 'agent-lynx',
+): Promise<
+  { output: string[]; errors: string[]; exitCode: number | string | undefined; }
+> {
+  const output: string[] = [];
+  const errors: string[] = [];
+  const logMock = t.mock.method(
+    console,
+    'log',
+    (value: unknown) => output.push(String(value)),
+  );
+  const errorMock = t.mock.method(
+    console,
+    'error',
+    (value: unknown) => errors.push(String(value)),
+  );
+  const originalExitCode = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    const program = new Command().name(cliName).exitOverride();
+    registerSkillsCommand(program, { skillRoots });
+    await program.parseAsync(['node', cliName, ...args]);
+    return { output, errors, exitCode: process.exitCode };
+  } finally {
+    logMock.mock.restore();
+    errorMock.mock.restore();
+    process.exitCode = originalExitCode;
+  }
 }
 
 test('list is generated from SKILL.md metadata without XML escaping', async t => {
@@ -114,6 +150,7 @@ Keep <raw> & Markdown.
 
 Skill directory: ${skillRoot}
 Relative paths in this skill are relative to the skill directory.
+Read bundled resources with: agent-lynx skills get fixture-skill <path>
 
 <skill_resources>
   <file>assets/icon.svg</file>
@@ -123,15 +160,161 @@ Relative paths in this skill are relative to the skill directory.
 </skill_resources>
 </skill_content>`,
   );
+
+  assert.equal(
+    renderSkillContent(skill, []),
+    `<skill_content name="fixture-skill">
+# Fixture
+
+Keep <raw> & Markdown.
+
+Skill directory: ${skillRoot}
+Relative paths in this skill are relative to the skill directory.
+
+<skill_resources>
+
+</skill_resources>
+</skill_content>`,
+  );
 });
 
-test('resource scanning ignores absent roots and does not follow symlinks', async t => {
+test('get reads bundled resource files via <name> <path>', async t => {
+  const skillRoot = await createFixture(t);
+  await writeSkill(skillRoot, {
+    name: 'fixture-skill',
+    description: 'Fixture description',
+    body: '# Skill Body',
+  });
+  await Promise.all([
+    writeFile(
+      skillRoot,
+      'references/nested/guide.md',
+      '\uFEFF  # Guide\n\nKeep <raw> & Markdown.\n\n',
+    ),
+    writeFile(skillRoot, 'references/empty.md', ''),
+    writeFile(skillRoot, 'examples/a&b.md', '# Example A&B\n'),
+    writeFile(skillRoot, 'examples/c#.md', '# C Sharp Example\n'),
+    writeFile(skillRoot, 'scripts/run.mjs', 'console.log("hi");\n'),
+    writeFile(skillRoot, 'assets/icon.svg', '<svg></svg>\n'),
+  ]);
+
+  const skill = await readSkillDocument(skillRoot);
+
+  const guide = await readSkillResource(skill, 'references/nested/guide.md');
+  assert.equal(guide.path, 'references/nested/guide.md');
+  assert.equal(
+    guide.location,
+    path.join(skillRoot, 'references/nested/guide.md'),
+  );
+  assert.equal(
+    renderSkillResource(guide),
+    `<skill_resource name="fixture-skill" path="references/nested/guide.md">
+  # Guide
+
+Keep <raw> & Markdown.
+
+Skill directory: ${skillRoot}
+Location: ${path.join(skillRoot, 'references/nested/guide.md')}
+</skill_resource>`,
+  );
+
+  // Empty file renders cleanly without an extra leading blank line.
+  const emptyFile = await readSkillResource(skill, 'references/empty.md');
+  assert.equal(
+    renderSkillResource(emptyFile),
+    `<skill_resource name="fixture-skill" path="references/empty.md">
+Skill directory: ${skillRoot}
+Location: ${path.join(skillRoot, 'references/empty.md')}
+</skill_resource>`,
+  );
+
+  // Leading ./, repeated slashes, backslashes, and Markdown #anchor fragments work.
+  for (
+    const variant of [
+      './references/nested/guide.md',
+      'references//nested/guide.md',
+      'references\\nested\\guide.md',
+      'references/nested/guide.md#section-1',
+      'references/nested/guide.md#foo/../bar',
+    ]
+  ) {
+    const resolved = await readSkillResource(skill, variant);
+    assert.equal(resolved.path, 'references/nested/guide.md');
+    assert.equal(resolved.content, guide.content);
+  }
+
+  // A literal filename containing '#' still resolves verbatim.
+  const hashFile = await readSkillResource(skill, 'examples/c#.md');
+  assert.equal(hashFile.path, 'examples/c#.md');
+  assert.equal(hashFile.content, '# C Sharp Example');
+
+  // CLI accepts two-argument resource paths and SKILL.md alias.
+  const twoArg = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'fixture-skill', 'references/nested/guide.md'],
+  );
+  assert.equal(twoArg.exitCode, undefined);
+  assert.deepEqual(twoArg.errors, []);
+  assert.equal(twoArg.output.at(-1), renderSkillResource(guide));
+
+  const skillMdCli = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'fixture-skill', 'SKILL.md#overview'],
+  );
+  assert.equal(skillMdCli.exitCode, undefined);
+  assert.match(
+    skillMdCli.output.at(-1) ?? '',
+    /^<skill_content name="fixture-skill">/u,
+  );
+  assert.match(skillMdCli.output.at(-1) ?? '', /# Skill Body/u);
+
+  const scriptCli = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'fixture-skill', 'scripts/run.mjs'],
+  );
+  assert.equal(scriptCli.exitCode, undefined);
+  assert.match(
+    scriptCli.output.at(-1) ?? '',
+    /^<skill_resource name="fixture-skill" path="scripts\/run\.mjs">/u,
+  );
+  assert.match(scriptCli.output.at(-1) ?? '', /console\.log\("hi"\);/u);
+
+  // Inline <name>/<path> syntax is not accepted.
+  const inlineRejected = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'fixture-skill/references/nested/guide.md'],
+  );
+  assert.equal(inlineRejected.exitCode, 1);
+  assert.deepEqual(inlineRejected.errors, [
+    'Unknown skill "fixture-skill/references/nested/guide.md". Available skills: fixture-skill.',
+  ]);
+});
+
+test('resource scanning and reading ignore symlinks and reject traversal, non-resource files, and binary files', async t => {
   const skillRoot = await createFixture(t);
   await writeSkill(skillRoot);
-  await writeFile(skillRoot, 'references/real.md');
+  await Promise.all([
+    writeFile(skillRoot, 'references/real.md', '# Real\n'),
+    writeFile(skillRoot, 'README.md', '# Readme\n'),
+    writeFile(skillRoot, 'dist/index.mjs', 'export {};\n'),
+    writeFile(
+      skillRoot,
+      'assets/logo.bin',
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a]),
+    ),
+    writeFile(
+      skillRoot,
+      'assets/invalid-utf8.dat',
+      new Uint8Array([0xff, 0xfe, 0xfd]),
+    ),
+  ]);
 
   const outsideDirectory = path.join(path.dirname(skillRoot), 'outside');
-  await writeFile(outsideDirectory, 'secret.md');
+  await writeFile(outsideDirectory, 'secret.md', '# Top Secret\n');
   await fs.symlink(
     path.join(outsideDirectory, 'secret.md'),
     path.join(skillRoot, 'references', 'file-link.md'),
@@ -142,7 +325,135 @@ test('resource scanning ignores absent roots and does not follow symlinks', asyn
   );
   await fs.symlink(outsideDirectory, path.join(skillRoot, 'examples'));
 
-  assert.deepEqual(await scanSkillResources(skillRoot), ['references/real.md']);
+  assert.deepEqual(await scanSkillResources(skillRoot), [
+    'assets/invalid-utf8.dat',
+    'assets/logo.bin',
+    'references/real.md',
+  ]);
+
+  const skill = await readSkillDocument(skillRoot);
+  for (
+    const rejected of [
+      ['../outside/secret.md', /path traversal/u],
+      ['references/../../outside/secret.md', /path traversal/u],
+      ['references/../../outside/secret.md#anchor', /path traversal/u],
+      ['references/..', /path traversal/u],
+      ['/etc/passwd', /must be relative/u],
+      ['C:\\Windows\\win.ini', /must be relative/u],
+      ['', /must not be empty/u],
+      ['   ', /must not be empty/u],
+      ['.', /Specify a file under/u],
+      ['#anchor', /Invalid skill resource path/u],
+      ['references/real.md\0', /Invalid skill resource path/u],
+      ['README.md', /resource paths must be under/u],
+      ['dist/index.mjs', /resource paths must be under/u],
+      ['references', /is a directory, not a file/u],
+      ['references/', /is a directory, not a file/u],
+      ['references#section', /is a directory, not a file/u],
+      ['references/real.md/', /is a file, not a directory/u],
+      ['references/real.md/#section', /is a file, not a directory/u],
+      ['references/file-link.md', /not found/u],
+      ['references/file-link.md#section', /not found/u],
+      ['references/directory-link/secret.md', /not found/u],
+      ['references/directory-link', /not found/u],
+      ['examples', /not found/u],
+      ['examples/secret.md', /not found/u],
+      ['references/real.md/child.md', /not found/u],
+      ['references/missing.md', /not found/u],
+      ['assets/logo.bin', /binary file \(6 bytes\)/u],
+      ['assets/invalid-utf8.dat', /not valid UTF-8 text \(3 bytes\)/u],
+    ] as const
+  ) {
+    await assert.rejects(
+      readSkillResource(skill, rejected[0]),
+      rejected[1],
+      `Expected "${rejected[0]}" to be rejected`,
+    );
+  }
+
+  for (
+    const cliArgs of [
+      ['skills', 'get', 'fixture-skill', 'references'],
+      ['skills', 'get', 'fixture-skill', 'references/'],
+      ['skills', 'get', 'fixture-skill', 'SKILL.md/'],
+      ['skills', 'get', 'fixture-skill', 'SKILL.md#a\0b'],
+      ['skills', 'get', 'fixture-skill/references/real.md'],
+      ['skills', 'get', 'fixture-skill/references/file-link.md'],
+      ['skills', 'get', 'fixture-skill', '../outside/secret.md'],
+      ['skills', 'get', '../outside/secret.md'],
+      ['skills', 'get', '/etc/passwd'],
+    ]
+  ) {
+    const result = await runSkillsCli(t, [skillRoot], cliArgs);
+    assert.equal(
+      result.exitCode,
+      1,
+      `Expected failure for ${cliArgs.join(' ')}`,
+    );
+    assert.equal(result.output.length, 0);
+    assert.equal(result.errors.length, 1);
+    assert.doesNotMatch(result.errors[0] ?? '', /Top Secret/u);
+  }
+});
+
+test('host CLI placeholder is reflected in skills get help, hints, and error messages', async t => {
+  const skillRoot = await createFixture(t);
+  await writeSkill(skillRoot, { name: 'lynx-devtool', description: 'Debug' });
+  await writeFile(skillRoot, 'references/snapshot.md', '# Snapshot\n');
+
+  const program = new Command().name('bytedcli lynx').exitOverride();
+  registerSkillsCommand(program, { skillRoots: [skillRoot] });
+  const skillsCommand = program.commands.find(c => c.name() === 'skills');
+  const getCommand = skillsCommand?.commands.find(c => c.name() === 'get');
+  assert.ok(getCommand);
+  let help = '';
+  getCommand.configureOutput({ writeOut: value => help += value });
+  getCommand.outputHelp();
+  assert.match(
+    help,
+    /Usage: bytedcli lynx skills get \[options\] <name> \[path\]/u,
+  );
+  assert.match(
+    help,
+    /\$ bytedcli lynx skills get lynx-devtool references\/snapshot\.md/u,
+  );
+  assert.doesNotMatch(help, /lynx-devtool\/references/u);
+
+  const loaded = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'lynx-devtool'],
+    'bytedcli lynx',
+  );
+  assert.equal(loaded.exitCode, undefined);
+  assert.match(
+    loaded.output[0] ?? '',
+    /Read bundled resources with: bytedcli lynx skills get lynx-devtool <path>/u,
+  );
+
+  const missing = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'lynx-devtool', 'references/missing.md'],
+    'bytedcli lynx',
+  );
+  assert.equal(missing.exitCode, 1);
+  assert.equal(
+    missing.errors[0],
+    'Skill resource "references/missing.md" not found in "lynx-devtool". Run "bytedcli lynx skills get lynx-devtool" to list available resources.',
+  );
+
+  const directory = await runSkillsCli(
+    t,
+    [skillRoot],
+    ['skills', 'get', 'lynx-devtool', 'references'],
+    'bytedcli lynx',
+  );
+  assert.equal(directory.exitCode, 1);
+  assert.equal(
+    directory.errors[0],
+    'Skill resource "references" in "lynx-devtool" is a directory, not a file. Run "bytedcli lynx skills get lynx-devtool" to list available resources.',
+  );
 });
 
 test('list and get support multiple canonical package skills', async t => {
@@ -157,7 +468,11 @@ test('list and get support multiple canonical package skills', async t => {
     description: 'Lease a device',
     body: '# Sandbox',
   });
-  await writeFile(sandboxSkillRoot, 'references/workflow.md');
+  await writeFile(
+    sandboxSkillRoot,
+    'references/workflow.md',
+    '# Sandbox Workflow\n',
+  );
 
   const skillRoots = [devtoolSkillRoot, sandboxSkillRoot];
   const skills = await readSkillDocuments(skillRoots);
@@ -171,53 +486,63 @@ test('list and get support multiple canonical package skills', async t => {
       < renderedList.indexOf('<name>lynx-sandbox</name>'),
   );
 
-  const output: string[] = [];
-  const errors: string[] = [];
-  t.mock.method(console, 'log', (value: unknown) => output.push(String(value)));
-  t.mock.method(
-    console,
-    'error',
-    (value: unknown) => errors.push(String(value)),
-  );
-  const originalExitCode = process.exitCode;
-  t.after(() => {
-    process.exitCode = originalExitCode;
-  });
-
-  const canonicalProgram = new Command().exitOverride();
-  registerSkillsCommand(canonicalProgram, { skillRoots });
-  await canonicalProgram.parseAsync([
-    'node',
-    'agent-lynx',
+  const devtoolResult = await runSkillsCli(t, skillRoots, [
     'skills',
     'get',
     'lynx-devtool',
   ]);
-  assert.match(output.at(-1) ?? '', /^<skill_content name="lynx-devtool">/);
+  assert.equal(devtoolResult.exitCode, undefined);
+  assert.match(
+    devtoolResult.output.at(-1) ?? '',
+    /^<skill_content name="lynx-devtool">/,
+  );
 
-  const sandboxProgram = new Command().exitOverride();
-  registerSkillsCommand(sandboxProgram, { skillRoots });
-  await sandboxProgram.parseAsync([
-    'node',
-    'agent-lynx',
+  const sandboxResult = await runSkillsCli(t, skillRoots, [
     'skills',
     'get',
     'lynx-sandbox',
   ]);
-  assert.match(output.at(-1) ?? '', /^<skill_content name="lynx-sandbox">/);
-  assert.match(output.at(-1) ?? '', /<file>references\/workflow\.md<\/file>/);
+  assert.equal(sandboxResult.exitCode, undefined);
+  assert.match(
+    sandboxResult.output.at(-1) ?? '',
+    /^<skill_content name="lynx-sandbox">/,
+  );
+  assert.match(
+    sandboxResult.output.at(-1) ?? '',
+    /<file>references\/workflow\.md<\/file>/,
+  );
 
-  const program = new Command().exitOverride();
-  registerSkillsCommand(program, { skillRoots });
-  await program.parseAsync([
-    'node',
-    'agent-lynx',
+  const sandboxRef = await runSkillsCli(t, skillRoots, [
+    'skills',
+    'get',
+    'lynx-sandbox',
+    'references/workflow.md',
+  ]);
+  assert.equal(sandboxRef.exitCode, undefined);
+  assert.match(
+    sandboxRef.output.at(-1) ?? '',
+    /^<skill_resource name="lynx-sandbox" path="references\/workflow\.md">/u,
+  );
+  assert.match(sandboxRef.output.at(-1) ?? '', /# Sandbox Workflow/u);
+
+  const unknownResult = await runSkillsCli(t, skillRoots, [
     'skills',
     'get',
     'other-skill',
   ]);
-  assert.equal(process.exitCode, 1);
-  assert.deepEqual(errors, [
+  assert.equal(unknownResult.exitCode, 1);
+  assert.deepEqual(unknownResult.errors, [
+    'Unknown skill "other-skill". Available skills: lynx-devtool, lynx-sandbox.',
+  ]);
+
+  const unknownWithSubpath = await runSkillsCli(t, skillRoots, [
+    'skills',
+    'get',
+    'other-skill',
+    'references/workflow.md',
+  ]);
+  assert.equal(unknownWithSubpath.exitCode, 1);
+  assert.deepEqual(unknownWithSubpath.errors, [
     'Unknown skill "other-skill". Available skills: lynx-devtool, lynx-sandbox.',
   ]);
 });
@@ -320,9 +645,15 @@ test('default public Agent skill discovery resolves the shipped public skills', 
       skill.body.length > 0,
       `${skill.name} must have readable content`,
     );
+    const resources = await scanSkillResources(skill.directory);
     assert.match(
-      renderSkillContent(skill, await scanSkillResources(skill.directory)),
+      renderSkillContent(skill, resources),
       /<skill_content name="/u,
     );
+    if (resources.length > 0) {
+      const sample = await readSkillResource(skill, resources[0]!);
+      assert.equal(sample.path, resources[0]);
+      assert.match(renderSkillResource(sample), /<skill_resource name="/u);
+    }
   }
 });
