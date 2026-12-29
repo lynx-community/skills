@@ -544,7 +544,7 @@ function classifyUiNodeInfoSupport(clientId: string): UiNodeInfoSupport {
   ) {
     return "unsupported";
   }
-  if (baseId === Platform.Android || baseId === "sandbox" || baseId === "hdc") {
+  if (baseId === Platform.Android || baseId === "hdc") {
     return "supported";
   }
   return "unknown";
