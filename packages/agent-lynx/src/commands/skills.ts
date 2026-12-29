@@ -3,13 +3,33 @@
 // LICENSE file in the root directory of this source tree.
 
 import { Command } from 'commander';
-import { existsSync, readdirSync } from 'node:fs';
+import {
+  constants as fsConstants,
+  existsSync,
+  readdirSync,
+  type Stats,
+} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import {
+  DEFAULT_CLI_PLACEHOLDER,
+  replaceCliPlaceholder,
+} from '../cli-invocation.ts';
 
 const RESOURCE_ROOTS = ['scripts', 'references', 'assets', 'examples'] as const;
+type ResourceRoot = (typeof RESOURCE_ROOTS)[number];
+
+const SKILLS_GET_AFTER_HELP = [
+  '',
+  'Examples:',
+  '  $ agent-lynx skills get lynx-devtool',
+  '  $ agent-lynx skills get lynx-devtool references/snapshot.md',
+  '',
+].join('\n');
+
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export interface SkillDocument {
   name: string;
@@ -19,9 +39,22 @@ export interface SkillDocument {
   location: string;
 }
 
+export interface SkillResource {
+  skill: SkillDocument;
+  path: string;
+  location: string;
+  content: string;
+}
+
 interface SkillFrontmatter {
   name?: unknown;
   description?: unknown;
+}
+
+interface NormalizedSubpath {
+  segments: string[];
+  normalized: string;
+  trailingSlash: boolean;
 }
 
 export interface RegisterSkillsCommandOptions {
@@ -33,9 +66,27 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function isMissingPath(error: unknown): boolean {
+function errorCode(error: unknown): string | undefined {
   return error instanceof Error
-    && (error as NodeJS.ErrnoException).code === 'ENOENT';
+    ? (error as NodeJS.ErrnoException).code
+    : undefined;
+}
+
+function isMissingPath(error: unknown): boolean {
+  return errorCode(error) === 'ENOENT';
+}
+
+function isUnresolvableResourceError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
+}
+
+function isResourceRoot(segment: string): segment is ResourceRoot {
+  return (RESOURCE_ROOTS as readonly string[]).includes(segment);
+}
+
+function formatResourceRoots(): string {
+  return RESOURCE_ROOTS.map(root => `${root}/`).join(', ');
 }
 
 function parseFrontmatter(
@@ -188,6 +239,245 @@ export async function scanSkillResources(skillRoot: string): Promise<string[]> {
   return [...resources].sort();
 }
 
+function normalizeSubpath(
+  rawPath: string,
+  displayPath: string,
+): NormalizedSubpath {
+  if (rawPath.trim().length === 0) {
+    throw new Error(
+      `Skill resource path must not be empty. Omit the path to read SKILL.md, or specify a file under ${formatResourceRoots()}.`,
+    );
+  }
+  if (rawPath.includes('\0')) {
+    throw new Error(`Invalid skill resource path "${displayPath}".`);
+  }
+
+  const slashNormalized = rawPath.replaceAll('\\', '/');
+  if (
+    slashNormalized.startsWith('/')
+    || /^[A-Za-z]:/u.test(slashNormalized)
+  ) {
+    throw new Error(
+      `Invalid skill resource path "${displayPath}": path must be relative to the skill directory.`,
+    );
+  }
+
+  const trailingSlash = slashNormalized.endsWith('/');
+  const segments: string[] = [];
+  for (const segment of slashNormalized.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      throw new Error(
+        `Invalid skill resource path "${displayPath}": path traversal ("..") is not allowed.`,
+      );
+    }
+    segments.push(segment);
+  }
+
+  if (segments.length === 0) {
+    throw new Error(
+      `Invalid skill resource path "${displayPath}". Specify a file under ${formatResourceRoots()}.`,
+    );
+  }
+
+  return {
+    segments,
+    normalized: segments.join('/'),
+    trailingSlash,
+  };
+}
+
+function matchSkillEntrypoint(rawPath: string, skillName: string): boolean {
+  if (rawPath.includes('\0')) return false;
+  const hashIndex = rawPath.indexOf('#');
+  const candidate = hashIndex > 0 ? rawPath.slice(0, hashIndex) : rawPath;
+  if (candidate.trim().length === 0) {
+    return false;
+  }
+  const slashNormalized = candidate.replaceAll('\\', '/');
+  if (
+    slashNormalized.startsWith('/')
+    || /^[A-Za-z]:/u.test(slashNormalized)
+  ) {
+    return false;
+  }
+  const segments: string[] = [];
+  for (const segment of slashNormalized.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') return false;
+    segments.push(segment);
+  }
+  if (segments.length === 1 && segments[0] === 'SKILL.md') {
+    if (slashNormalized.endsWith('/')) {
+      throw new Error(
+        `Skill resource "SKILL.md" in "${skillName}" is a file, not a directory.`,
+      );
+    }
+    return true;
+  }
+  return false;
+}
+
+function missingResourceError(
+  skillName: string,
+  resourcePath: string,
+): Error {
+  return new Error(
+    `Skill resource "${resourcePath}" not found in "${skillName}". Run "${DEFAULT_CLI_PLACEHOLDER} skills get ${skillName}" to list available resources.`,
+  );
+}
+
+async function readTextResourceFile(
+  location: string,
+  skillName: string,
+  resourcePath: string,
+): Promise<string> {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await fs.open(location, flags);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new Error(
+        `Skill resource "${resourcePath}" in "${skillName}" is not a regular file.`,
+      );
+    }
+    const buffer = await handle.readFile();
+    if (buffer.includes(0)) {
+      throw new Error(
+        `Skill resource "${resourcePath}" in "${skillName}" is a binary file (${buffer.byteLength} bytes) and cannot be rendered as text. Read it directly from ${location}.`,
+      );
+    }
+    let decoded: string;
+    try {
+      decoded = utf8Decoder.decode(buffer);
+    } catch {
+      throw new Error(
+        `Skill resource "${resourcePath}" in "${skillName}" is not valid UTF-8 text (${buffer.byteLength} bytes). Read it directly from ${location}.`,
+      );
+    }
+    const withoutBom = decoded.startsWith('\uFEFF')
+      ? decoded.slice(1)
+      : decoded;
+    return withoutBom.replace(/(?:\r?\n)+$/u, '');
+  } finally {
+    await handle.close();
+  }
+}
+
+async function tryReadNormalizedResource(
+  skill: SkillDocument,
+  subpath: NormalizedSubpath,
+): Promise<SkillResource | undefined> {
+  const skillDirectory = path.resolve(skill.directory);
+  let currentPath = skillDirectory;
+  let finalStat: Stats | undefined;
+
+  for (let index = 0; index < subpath.segments.length; index += 1) {
+    currentPath = path.join(currentPath, subpath.segments[index]!);
+    let stat: Stats;
+    try {
+      stat = await fs.lstat(currentPath);
+    } catch (error) {
+      if (isUnresolvableResourceError(error)) return undefined;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) return undefined;
+    const isLast = index === subpath.segments.length - 1;
+    if (!isLast && !stat.isDirectory()) return undefined;
+    finalStat = stat;
+  }
+
+  if (!finalStat) return undefined;
+
+  if (finalStat.isDirectory()) {
+    throw new Error(
+      `Skill resource "${subpath.normalized}" in "${skill.name}" is a directory, not a file. Run "${DEFAULT_CLI_PLACEHOLDER} skills get ${skill.name}" to list available resources.`,
+    );
+  }
+
+  if (!finalStat.isFile()) return undefined;
+
+  if (subpath.trailingSlash) {
+    throw new Error(
+      `Skill resource "${subpath.normalized}" in "${skill.name}" is a file, not a directory.`,
+    );
+  }
+
+  try {
+    const content = await readTextResourceFile(
+      currentPath,
+      skill.name,
+      subpath.normalized,
+    );
+    return {
+      skill,
+      path: subpath.normalized,
+      location: currentPath,
+      content,
+    };
+  } catch (error) {
+    if (isUnresolvableResourceError(error)) return undefined;
+    throw error;
+  }
+}
+
+export async function readSkillResource(
+  skill: SkillDocument,
+  resourcePath: string,
+): Promise<SkillResource> {
+  if (resourcePath.includes('\0')) {
+    throw new Error(`Invalid skill resource path "${resourcePath}".`);
+  }
+  const hashIndex = resourcePath.indexOf('#');
+  if (hashIndex === 0) {
+    throw new Error(
+      `Invalid skill resource path "${resourcePath}". Specify a file under ${formatResourceRoots()}.`,
+    );
+  }
+
+  if (hashIndex > 0) {
+    let literalSubpath: NormalizedSubpath | undefined;
+    try {
+      literalSubpath = normalizeSubpath(resourcePath, resourcePath);
+    } catch {
+      literalSubpath = undefined;
+    }
+    if (
+      literalSubpath !== undefined
+      && isResourceRoot(literalSubpath.segments[0]!)
+    ) {
+      const literalResource = await tryReadNormalizedResource(
+        skill,
+        literalSubpath,
+      );
+      if (literalResource !== undefined) return literalResource;
+    }
+
+    const baseSubpath = normalizeSubpath(
+      resourcePath.slice(0, hashIndex),
+      resourcePath,
+    );
+    if (!isResourceRoot(baseSubpath.segments[0]!)) {
+      throw new Error(
+        `Invalid skill resource path "${resourcePath}": resource paths must be under ${formatResourceRoots()}.`,
+      );
+    }
+    const baseResource = await tryReadNormalizedResource(skill, baseSubpath);
+    if (baseResource !== undefined) return baseResource;
+    throw missingResourceError(skill.name, baseSubpath.normalized);
+  }
+
+  const subpath = normalizeSubpath(resourcePath, resourcePath);
+  if (!isResourceRoot(subpath.segments[0]!)) {
+    throw new Error(
+      `Invalid skill resource path "${resourcePath}": resource paths must be under ${formatResourceRoots()}.`,
+    );
+  }
+  const resource = await tryReadNormalizedResource(skill, subpath);
+  if (resource !== undefined) return resource;
+  throw missingResourceError(skill.name, subpath.normalized);
+}
+
 export function renderAvailableSkills(
   skills: readonly SkillDocument[],
 ): string {
@@ -204,19 +494,33 @@ ${skillEntries}
 export function renderSkillContent(
   skill: SkillDocument,
   resources: readonly string[],
+  cliPlaceholder: string = DEFAULT_CLI_PLACEHOLDER,
 ): string {
   const resourceLines = resources.map(resource => `  <file>${resource}</file>`)
     .join('\n');
+  const resourceHint = resources.length > 0
+    ? `\nRead bundled resources with: ${cliPlaceholder} skills get ${skill.name} <path>`
+    : '';
   return `<skill_content name="${skill.name}">
 ${skill.body}
 
 Skill directory: ${skill.directory}
-Relative paths in this skill are relative to the skill directory.
+Relative paths in this skill are relative to the skill directory.${resourceHint}
 
 <skill_resources>
 ${resourceLines}
 </skill_resources>
 </skill_content>`;
+}
+
+export function renderSkillResource(resource: SkillResource): string {
+  const bodySection = resource.content.length > 0
+    ? `${resource.content}\n\n`
+    : '';
+  return `<skill_resource name="${resource.skill.name}" path="${resource.path}">
+${bodySection}Skill directory: ${resource.skill.directory}
+Location: ${resource.location}
+</skill_resource>`;
 }
 
 function selectSkill(
@@ -233,11 +537,14 @@ function selectSkill(
   );
 }
 
-async function printSkillOutput(render: () => Promise<string>): Promise<void> {
+async function printSkillOutput(
+  cliName: string,
+  render: () => Promise<string>,
+): Promise<void> {
   try {
     console.log(await render());
   } catch (error) {
-    console.error(errorMessage(error));
+    console.error(replaceCliPlaceholder(errorMessage(error), cliName));
     process.exitCode = 1;
   }
 }
@@ -248,6 +555,8 @@ export function registerSkillsCommand(
 ): void {
   const skillRoots = options.skillRoots
     ?? (options.skillRoot ? [options.skillRoot] : resolveBuiltInSkillRoots());
+  const cliName = (): string => program.name() || DEFAULT_CLI_PLACEHOLDER;
+
   const skills = program.command('skills')
     .description(
       'Discover and read the Agent Skills shipped with the agent-lynx CLI',
@@ -256,23 +565,48 @@ export function registerSkillsCommand(
   skills.command('list')
     .description('List available skills as agent-readable XML')
     .action(async () => {
-      await printSkillOutput(async () =>
-        renderAvailableSkills(await readSkillDocuments(skillRoots))
+      await printSkillOutput(
+        cliName(),
+        async () => renderAvailableSkills(await readSkillDocuments(skillRoots)),
       );
     });
 
   skills.command('get')
-    .description('Read a skill and its resources as agent-readable XML')
-    .argument('<name>', 'Canonical skill name returned by skills list')
-    .action(async (selector: string) => {
-      await printSkillOutput(async () => {
+    .description(
+      'Read a skill or one of its bundled resource files as agent-readable XML',
+    )
+    .argument(
+      '<name>',
+      'Canonical skill name returned by skills list',
+    )
+    .argument(
+      '[path]',
+      'Relative resource file path under scripts/, references/, assets/, or examples/',
+    )
+    .addHelpText(
+      'after',
+      () => replaceCliPlaceholder(SKILLS_GET_AFTER_HELP, cliName()),
+    )
+    .action(async (selector: string, resourcePath?: string) => {
+      const resolvedCliName = cliName();
+      await printSkillOutput(resolvedCliName, async () => {
         const skill = selectSkill(
           selector,
           await readSkillDocuments(skillRoots),
         );
-        return renderSkillContent(
-          skill,
-          await scanSkillResources(skill.directory),
+        if (
+          resourcePath === undefined
+          || matchSkillEntrypoint(resourcePath, skill.name)
+        ) {
+          return renderSkillContent(
+            skill,
+            await scanSkillResources(skill.directory),
+            resolvedCliName,
+          );
+        }
+
+        return renderSkillResource(
+          await readSkillResource(skill, resourcePath),
         );
       });
     });

@@ -265,6 +265,24 @@ test('the built package starts its bin and exposes the typed connector API', asy
   assert.match(get.stdout, /<file>references\//);
   assert.doesNotMatch(get.stdout, /<file>dist\//);
 
+  const getReference = await execFileAsync(
+    process.execPath,
+    [
+      fileURLToPath(builtBin),
+      'skills',
+      'get',
+      'lynx-devtool',
+      'references/snapshot.md',
+    ],
+    { env: localOnlyEnvironment },
+  );
+  assert.match(
+    getReference.stdout,
+    /^<skill_resource name="lynx-devtool" path="references\/snapshot\.md">/u,
+  );
+  assert.match(getReference.stdout, /# Snapshot and Ref Actions/u);
+  assert.match(getReference.stdout, /<\/skill_resource>\s*$/u);
+
   const packDirectory = await fs.mkdtemp(
     path.join(os.tmpdir(), 'agent-lynx-public-pack-'),
   );
