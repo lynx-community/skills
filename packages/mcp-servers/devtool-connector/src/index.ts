@@ -52,6 +52,7 @@ import {
   type Response,
   type Session,
 } from "./types.ts";
+import { withAbortSignal } from "./with-abort-signal.ts";
 
 const debug = createDebug("devtool-mcp-server:connector");
 const MAIN_THREAD_SUPPORTED_DOMAINS = ["Debugger", "Runtime", "HeapProfiler", "Profiler"] as const;
@@ -1896,13 +1897,22 @@ export class Connector {
         signal.throwIfAborted();
         const writer = connection.writable.getWriter();
         debug("connect input stream send %o", JSON.stringify(message));
-        await writer.write(message).finally(() => writer.releaseLock());
+        // Transports can detach the dial signal once connected. Bound both handshake
+        // operations here and release the locks before disposing the discovery probe.
+        await withAbortSignal(writer.write(message), lifetime.signal).finally(() => writer.releaseLock());
 
         signal.throwIfAborted();
-        for await (const value of connection.readable.values({ preventCancel: true })) {
-          signal.throwIfAborted();
-          debug("connect output stream receive %O", value);
-          if (predicate(value)) return value;
+        const reader = connection.readable.getReader();
+        try {
+          while (true) {
+            const { done, value } = await withAbortSignal(reader.read(), lifetime.signal);
+            signal.throwIfAborted();
+            if (done) break;
+            debug("connect output stream receive %O", value);
+            if (predicate(value)) return value;
+          }
+        } finally {
+          reader.releaseLock();
         }
         signal.throwIfAborted();
         throw new Error("Connection closed before receiving the expected response");
