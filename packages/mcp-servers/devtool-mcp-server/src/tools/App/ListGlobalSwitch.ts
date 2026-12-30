@@ -2,11 +2,16 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import { listGlobalSwitches } from '@lynx-js/devtool-connector/_internal/command';
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const ListGlobalSwitch = /*#__PURE__*/ defineTool({
+export const ListGlobalSwitch = /*#__PURE__*/ defineEffectTool({
   name: 'App_listGlobalSwitch',
   description: 'List all global switch states by querying each supported key.',
   schema: {
@@ -15,12 +20,11 @@ export const ListGlobalSwitch = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params, extra }, response, context) {
-    const switches = await listGlobalSwitches(
-      context.connector(),
-      params.clientId,
-      { signal: extra.signal },
-    );
-    response.appendLines(JSON.stringify({ switches }, null, 2));
-  },
+  execute: ({ clientId }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const switches = yield* connector.listGlobalSwitches(clientId);
+      yield* response.appendLines(formatJson({ switches }, 2));
+    }),
 });

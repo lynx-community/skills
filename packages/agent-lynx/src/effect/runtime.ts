@@ -76,5 +76,13 @@ export async function runCliEffect<A, E, R = never, LE = never>(
   if (Exit.isSuccess(exit)) {
     return exit.value;
   }
+  if (signal?.aborted) {
+    const reason = signal.reason;
+    throw reason instanceof Error
+      ? reason
+      : new Error(
+        reason === undefined ? 'The operation was aborted' : String(reason),
+      );
+  }
   throw unwrapFailure(exit.cause);
 }

@@ -16,6 +16,7 @@ import {
   Stream,
 } from "effect";
 import net from "node:net";
+import { type RawData, WebSocket } from "ws";
 import type { ClientTarget } from "../client-id.ts";
 import { takeoverDebugRouterLock } from "../takeover.ts";
 import {
@@ -30,7 +31,7 @@ import {
 } from "../transport/transport.ts";
 import { toLegacyConnection } from "./bridge.ts";
 import { makeConnectionPool } from "./connection-pool.ts";
-import { connect, type ProtocolConnection, type RawConnection } from "./connection.ts";
+import { connect, type MessageConnection, type ProtocolConnection, type RawConnection } from "./connection.ts";
 import {
   EffectConnector,
   EffectConnectorError,
@@ -80,6 +81,13 @@ export interface ConnectTcpRawOptions {
   readonly host: string;
   readonly port: number;
   readonly deviceId: string;
+  readonly setupTimeout?: Duration.Input;
+}
+
+export interface ConnectWebSocketMessagesOptions {
+  readonly transportId?: string;
+  readonly deviceId?: string;
+  readonly port?: ClientTarget;
   readonly setupTimeout?: Duration.Input;
 }
 
@@ -492,6 +500,401 @@ export const connectTcpRaw: (
   return { readable, write, close };
 });
 
+const NORMAL_WS_CLOSE_CODES = new Set([1000, 1001, 1005]);
+
+function stringifyWebSocketData(data: RawData | string): string {
+  if (typeof data === "string") {
+    return data;
+  }
+  if (Buffer.isBuffer(data)) {
+    return data.toString("utf8");
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data).toString("utf8");
+  }
+  return Buffer.from(data).toString("utf8");
+}
+
+function createWebSocketCloseError(
+  code: number,
+  reason: Buffer,
+): (Error & { readonly code: number; readonly reason: string }) | undefined {
+  if (NORMAL_WS_CLOSE_CODES.has(code)) {
+    return undefined;
+  }
+  const text = reason.toString("utf8");
+  return Object.assign(
+    new Error(`WebSocket closed abnormally (${code})${text ? `: ${text}` : ""}`),
+    { code, reason: text },
+  );
+}
+
+/**
+ * Opens an Effect-native WebSocket `MessageConnection` backed directly by `ws`.
+ *
+ * Registers its `Scope` finalizer before awaiting `'open'` so fiber interruption
+ * during the handshake immediately terminates/closes the WebSocket. Retains any
+ * `'error'` or abnormal `'close'` emitted before stream subscription so consumers
+ * observe a typed `EffectTransportError(ReadFailed)` instead of silent EOF.
+ */
+export const connectWebSocketMessages: (
+  url: string,
+  options?: ConnectWebSocketMessagesOptions,
+) => Effect.Effect<MessageConnection<EffectTransportError>, EffectTransportError, Scope.Scope> = Effect.fn(
+  "EffectTransport.connectWebSocketMessages",
+)(function*(
+  url: string,
+  options?: ConnectWebSocketMessagesOptions,
+): Effect.fn.Return<
+  MessageConnection<EffectTransportError>,
+  EffectTransportError,
+  Scope.Scope
+> {
+  const transportId = options?.transportId ?? "websocket";
+  const deviceId = options?.deviceId ?? "localhost";
+  const port = options?.port ?? url;
+
+  const makeClose = (ws: WebSocket): Effect.Effect<void> => {
+    let closed = false;
+    return Effect.suspend(() => {
+      if (closed || ws.readyState === WebSocket.CLOSED) {
+        closed = true;
+        return Effect.void;
+      }
+      closed = true;
+      if (ws.readyState === WebSocket.CONNECTING) {
+        return Effect.sync(() => {
+          ws.terminate();
+        });
+      }
+      return Effect.callback<void>(resume => {
+        if (ws.readyState === WebSocket.CLOSED) {
+          resume(Effect.void);
+          return;
+        }
+        const onClose = () => {
+          resume(Effect.void);
+        };
+        ws.once("close", onClose);
+        try {
+          ws.resume();
+        } catch {
+          // ignore
+        }
+        ws.close();
+        return Effect.sync(() => {
+          ws.off("close", onClose);
+        });
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: "200 millis",
+          orElse: () =>
+            Effect.sync(() => {
+              try {
+                ws.terminate();
+              } catch {
+                // ignore
+              }
+            }),
+        }),
+      );
+    }).pipe(Effect.uninterruptible);
+  };
+
+  const scope = yield* Scope.Scope;
+  const WS_HIGH_WATER_MARK = 256;
+  const WS_LOW_WATER_MARK = 64;
+  const inboundQueue = yield* Queue.unbounded<unknown, EffectTransportError | Cause.Done>();
+  let retainedError: Error | undefined;
+  let queueTerminated = false;
+  let bufferedCount = 0;
+  let wsPaused = false;
+
+  const failInboundOnce = (err: EffectTransportError) => {
+    if (queueTerminated) return;
+    queueTerminated = true;
+    Queue.failCauseUnsafe(inboundQueue, Cause.fail(err));
+  };
+  const endInboundOnce = () => {
+    if (queueTerminated) return;
+    queueTerminated = true;
+    Queue.endUnsafe(inboundQueue);
+  };
+
+  const { ws, close } = yield* Effect.uninterruptibleMask(restore =>
+    Effect.gen(function*() {
+      const candidate = yield* Effect.try({
+        try: () => new WebSocket(url),
+        catch: cause =>
+          EffectTransportError.make({
+            reason: "ConnectFailed",
+            transportId,
+            deviceId,
+            port,
+            message: `Failed to connect WebSocket to ${url}: ${formatErrorMessage(cause)}`,
+            cause,
+          }),
+      });
+
+      // Lifetime listeners prevent uncaught Node EventEmitter 'error' crashes,
+      // buffer early frames arriving between HTTP 101 upgrade and stream subscription,
+      // and retain errors/abnormal closes.
+      candidate.on("message", (data: RawData) => {
+        if (queueTerminated) return;
+        let parsed: unknown;
+        try {
+          parsed = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown))(
+            stringifyWebSocketData(data),
+          );
+        } catch (cause) {
+          failInboundOnce(
+            EffectTransportError.make({
+              reason: "ReadFailed",
+              transportId,
+              deviceId,
+              port,
+              message: `Failed to parse WebSocket JSON message from ${url}: ${formatErrorMessage(cause)}`,
+              cause,
+            }),
+          );
+          return;
+        }
+        Queue.offerUnsafe(inboundQueue, parsed);
+        bufferedCount += 1;
+        if (bufferedCount >= WS_HIGH_WATER_MARK && !wsPaused && candidate.readyState === WebSocket.OPEN) {
+          wsPaused = true;
+          candidate.pause();
+        }
+      });
+
+      candidate.on("error", err => {
+        retainedError ??= err;
+        failInboundOnce(
+          EffectTransportError.make({
+            reason: "ReadFailed",
+            transportId,
+            deviceId,
+            port,
+            message: `WebSocket read failed on ${url}: ${formatErrorMessage(err)}`,
+            cause: err,
+          }),
+        );
+      });
+
+      candidate.on("close", (code, reason) => {
+        const closeErr = createWebSocketCloseError(code, reason);
+        if (closeErr !== undefined) {
+          retainedError ??= closeErr;
+          failInboundOnce(
+            EffectTransportError.make({
+              reason: "ReadFailed",
+              transportId,
+              deviceId,
+              port,
+              message: `WebSocket read failed on ${url}: ${closeErr.message}`,
+              cause: closeErr,
+            }),
+          );
+        } else {
+          endInboundOnce();
+        }
+      });
+
+      const closeSocket = makeClose(candidate);
+      yield* Scope.addFinalizer(scope, closeSocket);
+
+      const waitOpen = Effect.callback<void, EffectTransportError>(resume => {
+        let settled = false;
+        const cleanup = () => {
+          candidate.off("open", onOpen);
+          candidate.off("error", onDialError);
+          candidate.off("close", onDialClose);
+        };
+        const onOpen = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resume(Effect.void);
+        };
+        const onDialError = (cause: Error) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resume(
+            Effect.fail(
+              EffectTransportError.make({
+                reason: "ConnectFailed",
+                transportId,
+                deviceId,
+                port,
+                message: `Failed to connect WebSocket to ${url}: ${formatErrorMessage(cause)}`,
+                cause,
+              }),
+            ),
+          );
+        };
+        const onDialClose = (code: number, reason: Buffer) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const closeErr = createWebSocketCloseError(code, reason);
+          resume(
+            Effect.fail(
+              EffectTransportError.make({
+                reason: "ConnectFailed",
+                transportId,
+                deviceId,
+                port,
+                message: `WebSocket to ${url} closed before open completed${
+                  closeErr !== undefined ? `: ${closeErr.message}` : ""
+                }`,
+                ...(closeErr === undefined ? {} : { cause: closeErr }),
+              }),
+            ),
+          );
+        };
+
+        if (retainedError !== undefined) {
+          onDialError(retainedError);
+          return;
+        }
+        if (candidate.readyState === WebSocket.OPEN) {
+          onOpen();
+          return;
+        }
+        if (candidate.readyState === WebSocket.CLOSING || candidate.readyState === WebSocket.CLOSED) {
+          onDialClose(1006, Buffer.alloc(0));
+          return;
+        }
+
+        candidate.once("open", onOpen);
+        candidate.once("error", onDialError);
+        candidate.once("close", onDialClose);
+
+        return Effect.sync(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+          }
+        });
+      });
+
+      const boundedWait = options?.setupTimeout === undefined
+        ? waitOpen
+        : waitOpen.pipe(
+          Effect.timeoutOrElse({
+            duration: options.setupTimeout,
+            orElse: () =>
+              Effect.fail(
+                EffectTransportError.make({
+                  reason: "ConnectTimeout",
+                  transportId,
+                  deviceId,
+                  port,
+                  message: `Timed out connecting WebSocket to ${url}`,
+                }),
+              ),
+          }),
+        );
+
+      yield* restore(boundedWait).pipe(
+        Effect.onError(() => closeSocket),
+      );
+
+      return { ws: candidate, close: closeSocket };
+    })
+  );
+
+  const readable: Stream.Stream<unknown, EffectTransportError> = Stream.fromQueue(inboundQueue).pipe(
+    Stream.tap(() =>
+      Effect.sync(() => {
+        if (bufferedCount > 0) {
+          bufferedCount -= 1;
+        }
+        if (wsPaused && bufferedCount <= WS_LOW_WATER_MARK && ws.readyState === WebSocket.OPEN) {
+          wsPaused = false;
+          ws.resume();
+        }
+      })
+    ),
+  );
+
+  const write = (message: unknown): Effect.Effect<void, EffectTransportError> =>
+    Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))(message).pipe(
+      Effect.mapError(cause =>
+        EffectTransportError.make({
+          reason: "WriteFailed",
+          transportId,
+          deviceId,
+          port,
+          message: `Failed to serialize WebSocket message for ${url}: ${formatErrorMessage(cause)}`,
+          cause,
+        })
+      ),
+      Effect.flatMap(serialized =>
+        Effect.callback<void, EffectTransportError>(resume => {
+          if (retainedError !== undefined) {
+            resume(
+              Effect.fail(
+                EffectTransportError.make({
+                  reason: "WriteFailed",
+                  transportId,
+                  deviceId,
+                  port,
+                  message: `WebSocket write failed on ${url}: ${formatErrorMessage(retainedError)}`,
+                  cause: retainedError,
+                }),
+              ),
+            );
+            return;
+          }
+          if (ws.readyState !== WebSocket.OPEN) {
+            resume(
+              Effect.fail(
+                EffectTransportError.make({
+                  reason: "WriteFailed",
+                  transportId,
+                  deviceId,
+                  port,
+                  message: `WebSocket to ${url} is not open`,
+                }),
+              ),
+            );
+            return;
+          }
+
+          let settled = false;
+          ws.send(serialized, err => {
+            if (settled) return;
+            settled = true;
+            if (err) {
+              resume(
+                Effect.fail(
+                  EffectTransportError.make({
+                    reason: "WriteFailed",
+                    transportId,
+                    deviceId,
+                    port,
+                    message: `WebSocket write failed on ${url}: ${formatErrorMessage(err)}`,
+                    cause: err,
+                  }),
+                ),
+              );
+              return;
+            }
+            resume(Effect.void);
+          });
+
+          return Effect.sync(() => {
+            settled = true;
+          });
+        })
+      ),
+    );
+
+  return { readable, write, close };
+});
+
 /**
  * Pure Effect-native Desktop (`127.0.0.1`) Peertalk transport.
  */
@@ -557,7 +960,7 @@ export function makeDesktopEffectTransport(
       if (takeoverHDT) {
         yield* Effect.promise(() => takeoverDebugRouterLock());
       }
-      const connection = yield* connect(Effect.succeed(raw));
+      const connection = yield* connect(Effect.succeed(raw), { maxPayloadSize: 512 * 1024 * 1024 });
       return {
         ...connection,
         protocolClientId: numericPort,
@@ -587,10 +990,15 @@ export function toLegacyTargetTransport(
     ...(effectTransport.persistent === undefined ? {} : { persistent: effectTransport.persistent }),
     async listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]> {
       options?.signal?.throwIfAborted();
-      return runPromise(
-        Effect.scoped(effectTransport.listAvailableTargets),
-        options?.signal ? { signal: options.signal } : undefined,
-      );
+      try {
+        return await runPromise(
+          Effect.scoped(effectTransport.listAvailableTargets),
+          options?.signal ? { signal: options.signal } : undefined,
+        );
+      } catch (err) {
+        options?.signal?.throwIfAborted();
+        throw err;
+      }
     },
     async connect<TInput = unknown, TOutput = unknown>(
       options: TransportConnectOptions,
@@ -614,6 +1022,7 @@ export function toLegacyTargetTransport(
         return legacyConn;
       } catch (err) {
         await runPromise(Scope.close(scope, Exit.void)).catch(() => {});
+        options.signal?.throwIfAborted();
         throw err;
       }
     },

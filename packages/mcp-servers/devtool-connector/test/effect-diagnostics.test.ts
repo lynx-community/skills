@@ -2,7 +2,10 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { fail } from "../src/command/result.ts";
 import { AppError } from "../src/effect/app.ts";
 import { LegacyTransportConnectError } from "../src/effect/bridge.ts";
@@ -461,4 +464,19 @@ test("public command contract types are re-exported from src/effect/index.ts", (
   ];
   const sample: CommandFailure = fail("tap", "Failed");
   assert.equal(sample.ok, false);
+});
+
+test("every DevtoolErrorCode, docAnchor, retryable, and defaultOutcome in ERROR_CATALOG matches error-codes.md", async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const docPath = path.resolve(here, "../../../skills/lynx-devtool/references/troubleshooting/error-codes.md");
+  const content = await fs.readFile(docPath, "utf8");
+  for (const code of DevtoolErrorCode.literals) {
+    const spec = ERROR_CATALOG[code];
+    assert.equal(spec.docAnchor, `#${code.toLowerCase()}`);
+    const rowPattern = new RegExp(
+      `\\|\\s*\`${code}\`\\s*\\|\\s*\`${spec.category}\`\\s*\\|\\s*\`${spec.retryable}\`\\s*\\|\\s*\`${spec.defaultOutcome}\`\\s*\\|`,
+      "u",
+    );
+    assert.match(content, rowPattern, `${docPath} row mismatch for ${code}`);
+  }
 });

@@ -10,15 +10,17 @@ import { listGlobalSwitches } from '@lynx-js/devtool-connector/_internal/command
 import { Command } from 'commander';
 import { Effect, Layer } from 'effect';
 import {
+  CliCommandError,
   CliOutput,
   CliTelemetry,
   globalSwitchGetEffect,
+  globalSwitchListEffect,
   globalSwitchSetEffect,
   layerFromTransports,
   makeCliCommandError,
   runCliEffect,
 } from '../effect/index.ts';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
   type Context,
@@ -57,15 +59,48 @@ export function registerGlobalSwitchCommand(
     .option('--fail-fast', 'Abort on first key-read failure')
     .action(async (options) => {
       const { connector, clientId } = await resolveClient(context, options);
+      const failFast = Boolean(options.failFast);
 
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST, {});
-      const switches = await listGlobalSwitches(connector, clientId, {
-        failFast: Boolean(options.failFast),
+      if (context.transports.length === 0) {
+        await runCliEffect(
+          Effect.gen(function*() {
+            const output = yield* CliOutput;
+            const telemetry = yield* CliTelemetry;
+            yield* telemetry.record(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST, {});
+            const switches = yield* Effect.tryPromise({
+              try: () => listGlobalSwitches(connector, clientId, { failFast }),
+              catch: (cause) =>
+                CliCommandError.make({
+                  command: 'global-switch list',
+                  reason: 'ConnectorFailure',
+                  message: cause instanceof Error
+                    ? cause.message
+                    : String(cause),
+                  cause,
+                }),
+            });
+            yield* telemetry.record(
+              MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS,
+              {
+                m1: switches.length,
+              },
+            );
+            yield* output.print(formatJson({ switches }));
+          }),
+          {
+            layer: Layer.mergeAll(CliOutput.live, CliTelemetry.live),
+          },
+        );
+        return;
+      }
+
+      await runCliEffect(globalSwitchListEffect({ clientId, failFast }), {
+        layer: Layer.mergeAll(
+          layerFromTransports(context.transports),
+          CliOutput.live,
+          CliTelemetry.live,
+        ),
       });
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_LIST_SUCCESS, {
-        m1: switches.length,
-      });
-      console.log(JSON.stringify({ switches }, null, 2));
     });
 
   globalSwitch
