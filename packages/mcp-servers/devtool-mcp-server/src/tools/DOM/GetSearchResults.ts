@@ -2,6 +2,13 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import {
   clientId,
   fromIndex,
@@ -9,9 +16,8 @@ import {
   sessionId,
   toIndex,
 } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const GetSearchResults = /*#__PURE__*/ defineTool({
+export const GetSearchResults = /*#__PURE__*/ defineEffectTool({
   name: 'DOM_getSearchResults',
   description: 'Get search results for the specified range.',
   schema: {
@@ -24,24 +30,16 @@ export const GetSearchResults = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler(
-    { params: { clientId, sessionId, searchId, fromIndex, toIndex } },
-    response,
-    context,
-  ) {
-    const connector = context.connector();
-
-    const result = await connector.sendCDPMessage(
-      clientId,
-      sessionId,
-      'DOM.getSearchResults',
-      {
-        searchId,
-        fromIndex,
-        toIndex,
-      },
-    );
-
-    response.appendLines(JSON.stringify(result));
-  },
+  execute: ({ clientId, sessionId, searchId, fromIndex, toIndex }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.cdpRequest(
+        clientId,
+        sessionId,
+        'DOM.getSearchResults',
+        { searchId, fromIndex, toIndex },
+      );
+      yield* response.appendLines(formatJson(result));
+    }),
 });

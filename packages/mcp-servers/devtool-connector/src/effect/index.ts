@@ -1,6 +1,7 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+export { collectParsedScripts } from "../command/index.ts";
 export type {
   CommandAction,
   CommandClient,
@@ -40,6 +41,15 @@ export {
   type CdpSubscribeOptions,
   type CdpThread,
 } from "./cdp.ts";
+export {
+  type CommandTimeoutOptions,
+  type CommandWorkflowError,
+  listClientsCommand,
+  listSessionsCommand,
+  openCommand,
+  waitForClientCommandStream,
+  waitForClientStreamFromDiscovery,
+} from "./command.ts";
 export {
   ConnectionPool,
   type ConnectionPoolEntrySnapshot,

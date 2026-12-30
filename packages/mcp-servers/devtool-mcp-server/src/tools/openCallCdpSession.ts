@@ -6,8 +6,11 @@ import type { CDPSession, Connector } from '@lynx-js/devtool-connector';
 
 export const DEFAULT_CDP_CALL_TIMEOUT_MS = 10_000;
 
-export function createCdpCallSignal(requestSignal?: AbortSignal): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(DEFAULT_CDP_CALL_TIMEOUT_MS);
+export function createCdpCallSignal(
+  requestSignal?: AbortSignal,
+  timeoutMs = DEFAULT_CDP_CALL_TIMEOUT_MS,
+): AbortSignal {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
   return requestSignal
     ? AbortSignal.any([requestSignal, timeoutSignal])
     : timeoutSignal;

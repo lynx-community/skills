@@ -4,7 +4,15 @@
 
 import type { CommandClient } from '@lynx-js/devtool-connector/_internal/command';
 import { Command, InvalidArgumentError } from 'commander';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { Layer } from 'effect';
+import {
+  CliCommandClient,
+  CliOutput,
+  CliTelemetry,
+  openCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
+import { logMonitor } from '../telemetry.ts';
 import { CLIENT_OPTION, type Context, getCommandClient } from './utils.ts';
 
 type OpenCommandOptions = {
@@ -21,15 +29,19 @@ export async function runOpenCommand(
     print = console.log,
   }: OpenCommandOptions = {},
 ): Promise<void> {
-  writeMonitor(MonitorCode.COMMAND_OPEN, {});
-  const result = await commandClient.execute('open', {
-    url,
-    ...(clientId === undefined ? {} : { clientId }),
-  });
-  if (!result.ok) throw new Error(result.error.message);
-
-  writeMonitor(MonitorCode.COMMAND_OPEN_SUCCESS, { d1: url });
-  print(JSON.stringify(result.data.response, null, 2));
+  await runCliEffect(
+    openCommandEffect({
+      url,
+      ...(clientId === undefined ? {} : { clientId }),
+    }),
+    {
+      layer: Layer.mergeAll(
+        CliCommandClient.layerFromCommandClient(commandClient),
+        CliTelemetry.fromFn(writeMonitor),
+        CliOutput.fromFn(print),
+      ),
+    },
+  );
 }
 
 export function registerOpenCommand(program: Command, context: Context): void {
