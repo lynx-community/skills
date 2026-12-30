@@ -41,6 +41,7 @@ jobs:
       - name: Code Style Check
         run: |
           pnpm lint
+          pnpm turbo run typecheck
           pnpm exec dprint check
 
   validate-skills:

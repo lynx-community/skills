@@ -5,7 +5,12 @@
 import type { CommandData } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
 import { cliPlaceholder } from '../cli-invocation.ts';
-import { runSnapshotCommand } from './result.ts';
+import {
+  CliCommandClient,
+  runCliEffect,
+  scrollCommandEffect,
+} from '../effect/index.ts';
+import { ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   COMPACT_JSON_OPTION,
@@ -56,14 +61,30 @@ export function registerScrollCommand(
         'scroll',
         command,
         options,
-        () =>
-          getCommandClient(context).execute('scroll', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            direction: options.direction as 'up' | 'down' | 'left' | 'right',
-            snapshotAfter: options.snapshot ?? false,
-          }),
+        async () =>
+          ok(
+            'scroll',
+            await runCliEffect(
+              scrollCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                ref,
+                direction: options.direction as
+                  | 'up'
+                  | 'down'
+                  | 'left'
+                  | 'right',
+                snapshotAfter: options.snapshot ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) =>
           `Scrolled ${data.ref} ${data.direction}. ${
             formatSnapshotRefresh(data, cliPlaceholder(context))

@@ -5,7 +5,12 @@
 import type { CommandData } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
 import { cliPlaceholder } from '../cli-invocation.ts';
-import { runSnapshotCommand } from './result.ts';
+import {
+  CliCommandClient,
+  getCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
+import { ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   type Context,
@@ -41,12 +46,27 @@ export function registerGetCommand(program: Command, context: Context): void {
         'get-text',
         text,
         options,
-        () =>
-          getCommandClient(context).execute('get-text', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-          }),
+        async () =>
+          ok(
+            'get-text',
+            (await runCliEffect(
+              getCommandEffect({
+                kind: 'text',
+                params: {
+                  ...(options.client ? { clientId: options.client } : {}),
+                  ...(options.session
+                    ? { sessionId: Number(options.session) }
+                    : {}),
+                  ref,
+                },
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            )) as GetTextResult,
+          ),
         data => data.text,
       );
     },
@@ -82,13 +102,28 @@ export function registerGetCommand(program: Command, context: Context): void {
         'get-style',
         style,
         options,
-        () =>
-          getCommandClient(context).execute('get-style', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            ...(options.property ? { property: options.property } : {}),
-          }),
+        async () =>
+          ok(
+            'get-style',
+            (await runCliEffect(
+              getCommandEffect({
+                kind: 'style',
+                params: {
+                  ...(options.client ? { clientId: options.client } : {}),
+                  ...(options.session
+                    ? { sessionId: Number(options.session) }
+                    : {}),
+                  ref,
+                  ...(options.property ? { property: options.property } : {}),
+                },
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            )) as GetStyleResult,
+          ),
         (data) =>
           Object.entries(data.style).map(([name, value]) => `${name}: ${value}`)
             .join('\n')

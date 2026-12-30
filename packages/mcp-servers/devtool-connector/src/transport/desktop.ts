@@ -1,17 +1,14 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { once } from "node:events";
-import net from "node:net";
-import { Duplex } from "node:stream";
+import { Schema } from "effect";
 import { createDebug } from "obug";
-import { connectWithPeertalk } from "./base.ts";
+import { EffectTransportError, makeDesktopEffectTransport, toLegacyTargetTransport } from "../effect/transport.ts";
 import {
   type Connection,
   DEFAULT_AVAILABLE_PORTS,
   type ListAvailableTargetsOptions,
   Platform,
-  requireNumericPort,
   type TargetTransport,
   type TransportConnectOptions,
   type TransportTarget,
@@ -30,85 +27,49 @@ function resolveDesktopPorts(): readonly number[] {
   return DEFAULT_AVAILABLE_PORTS;
 }
 
-export function connectLocalhostPeertalk<TInput = unknown, TOutput = unknown>(
+async function connectViaDesktopDelegate<TInput = unknown, TOutput = unknown>(
+  delegate: TargetTransport,
   options: TransportConnectOptions,
-  takeoverHDT: boolean,
 ): Promise<Connection<TOutput, TInput>> {
-  return connectWithPeertalk<TInput, TOutput>(connectLocalhostRaw, options, takeoverHDT);
-}
-
-async function connectLocalhostRaw({
-  deviceId,
-  port,
-  signal,
-}: TransportConnectOptions): Promise<Connection> {
-  const numericPort = requireNumericPort(port);
-  if (deviceId !== "localhost") {
-    throw new Error(
-      `DesktopTransport only supports 'localhost' deviceId, got: ${deviceId}`,
-    );
-  }
-
-  debug(`connect: connecting to 127.0.0.1:${numericPort}`);
-  signal?.throwIfAborted();
-
-  const socket = net.createConnection({ host: "127.0.0.1", port: numericPort });
-  socket.setNoDelay?.(true);
-  const socketClosed = socket.closed
-    ? Promise.resolve()
-    : new Promise<void>(resolve => socket.once("close", resolve));
-  let disposePromise: Promise<void> | undefined;
-  const dispose = (): Promise<void> => {
-    disposePromise ??= (async () => {
-      socket.destroy();
-      await socketClosed;
-    })();
-    return disposePromise;
-  };
-
   try {
-    if (socket.connecting) {
-      await once(socket, "connect", signal ? { signal } : undefined);
-    }
-
-    debug(`connect: connected to 127.0.0.1:${numericPort}`);
-
-    const { readable, writable } = Duplex.toWeb(socket);
-    return {
-      readable,
-      writable,
-      async [Symbol.asyncDispose]() {
-        debug(`connect: closing connection to 127.0.0.1:${numericPort}`);
-        await dispose();
-      },
-    };
+    return await delegate.connect<TInput, TOutput>(options);
   } catch (err) {
-    debug(`connect: error connecting to 127.0.0.1:${numericPort} %O`, err);
-    await dispose();
-    signal?.throwIfAborted();
+    if (Schema.is(EffectTransportError)(err) && err.reason === "ConnectFailed" && err.cause instanceof Error) {
+      throw err.cause;
+    }
     throw err;
   }
 }
 
+export function connectLocalhostPeertalk<TInput = unknown, TOutput = unknown>(
+  options: TransportConnectOptions,
+  takeoverHDT: boolean,
+): Promise<Connection<TOutput, TInput>> {
+  const delegate = toLegacyTargetTransport(makeDesktopEffectTransport({ takeoverHDT }));
+  return connectViaDesktopDelegate<TInput, TOutput>(delegate, options);
+}
+
 export class DesktopTransport implements TargetTransport {
   readonly id: string = Platform.Desktop;
-  #takeoverHDT: boolean;
+  #delegate: TargetTransport;
   constructor(takeoverHDT = true) {
-    this.#takeoverHDT = takeoverHDT;
+    this.#delegate = toLegacyTargetTransport(
+      makeDesktopEffectTransport({ takeoverHDT, resolvePorts: resolveDesktopPorts }),
+    );
   }
 
   async connect<TInput = unknown, TOutput = unknown>(
     options: TransportConnectOptions,
   ): Promise<Connection<TOutput, TInput>> {
-    return connectLocalhostPeertalk<TInput, TOutput>(options, this.#takeoverHDT);
+    return connectViaDesktopDelegate<TInput, TOutput>(this.#delegate, options);
   }
 
   async close(): Promise<void> {
+    await this.#delegate.close();
     debug("Desktop transport closed");
   }
 
   async listAvailableTargets(options?: ListAvailableTargetsOptions): Promise<readonly TransportTarget[]> {
-    options?.signal?.throwIfAborted();
-    return resolveDesktopPorts().map(port => ({ deviceId: "localhost", port }));
+    return this.#delegate.listAvailableTargets(options);
   }
 }

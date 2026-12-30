@@ -8,7 +8,12 @@ import type {
   CommandResult,
 } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
-import { fail, runSnapshotCommand } from './result.ts';
+import {
+  CliCommandClient,
+  runCliEffect,
+  waitCommandEffect,
+} from '../effect/index.ts';
+import { fail, ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   type Context,
@@ -22,31 +27,22 @@ type WaitResult = CommandData<'wait'>;
 async function consumeWaitStream(
   context: Context,
   params: CommandParams<'wait'>,
-  timeout: number,
+  _timeout: number,
 ): Promise<CommandResult<WaitResult>> {
   const interrupt = new AbortController();
   const onSigint = () => interrupt.abort(new Error('Interrupted by SIGINT.'));
   process.once('SIGINT', onSigint);
-  const signal = AbortSignal.any([
-    interrupt.signal,
-    AbortSignal.timeout(timeout + 15_000),
-  ]);
 
   try {
-    for await (
-      const event of getCommandClient(context).stream('wait', params, {
-        signal,
-        method: 'POST',
-      })
-    ) {
-      if (!event.ok || event.action === 'wait') {
-        return event as CommandResult<WaitResult>;
-      }
-    }
-    return fail('wait', 'Wait stream ended before producing a final result.', {
-      reason: 'empty-stream',
-      recoverable: true,
-    });
+    return ok(
+      'wait',
+      await runCliEffect(waitCommandEffect(params), {
+        signal: interrupt.signal,
+        layer: CliCommandClient.layerFromCommandClient(
+          getCommandClient(context),
+        ),
+      }),
+    );
   } finally {
     process.off('SIGINT', onSigint);
   }

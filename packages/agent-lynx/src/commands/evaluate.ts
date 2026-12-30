@@ -3,12 +3,21 @@
 // LICENSE file in the root directory of this source tree.
 
 import { Command } from 'commander';
+import { Effect, Layer } from 'effect';
+import {
+  CliCommandError,
+  CliOutput,
+  CliTelemetry,
+  evaluateCommandEffect,
+  layerFromTransports,
+  runCliEffect,
+} from '../effect/index.ts';
 import {
   evaluateExpression,
   type EvaluateOptions,
   wrapExpression,
 } from '../evaluate-expression.ts';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
   type Context,
@@ -17,6 +26,10 @@ import {
 } from './utils.ts';
 
 export { evaluateExpression, type EvaluateOptions, wrapExpression };
+
+function formatJson(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
 
 interface EvaluateCommandOptions {
   client?: string;
@@ -89,27 +102,89 @@ export function registerEvaluateCommand(program: Command, context: Context) {
         context,
         options,
       );
-      logMonitor(MonitorCode.COMMAND_CDP, { d1: 'Runtime.evaluate' });
+      const evaluateOptions: EvaluateOptions = {
+        thread: options.thread,
+        silent: options.silent,
+        contextId,
+        throwOnSideEffect: options.throwOnSideEffect,
+        generatePreview: options.generatePreview,
+        objectGroup: options.objectGroup,
+        returnByValue: options.returnByValue,
+        awaitPromise: options.awaitPromise,
+        includeCommandLineAPI: options.includeCommandLineApi,
+      };
 
-      const result = await evaluateExpression(
-        connector,
-        clientId,
-        Number(sessionId),
-        expression,
-        {
+      if (context.transports.length === 0) {
+        await runCliEffect(
+          Effect.gen(function*() {
+            const output = yield* CliOutput;
+            const telemetry = yield* CliTelemetry;
+            yield* telemetry.record(MonitorCode.COMMAND_CDP, {
+              d1: 'Runtime.evaluate',
+            });
+            const result = yield* Effect.tryPromise({
+              try: () =>
+                evaluateExpression(
+                  connector,
+                  clientId,
+                  Number(sessionId),
+                  expression,
+                  evaluateOptions,
+                ),
+              catch: (cause) =>
+                CliCommandError.make({
+                  command: 'evaluate',
+                  reason: 'ConnectorFailure',
+                  message: cause instanceof Error
+                    ? cause.message
+                    : String(cause),
+                  cause,
+                }),
+            });
+            yield* telemetry.record(MonitorCode.COMMAND_CDP_SUCCESS, {});
+            yield* output.print(formatJson(result));
+          }),
+          {
+            layer: Layer.mergeAll(CliOutput.live, CliTelemetry.live),
+          },
+        );
+        return;
+      }
+
+      await runCliEffect(
+        evaluateCommandEffect({
+          clientId,
+          sessionId: Number(sessionId),
+          expression,
           thread: options.thread,
-          silent: options.silent,
-          contextId,
-          throwOnSideEffect: options.throwOnSideEffect,
-          generatePreview: options.generatePreview,
-          objectGroup: options.objectGroup,
-          returnByValue: options.returnByValue,
-          awaitPromise: options.awaitPromise,
-          includeCommandLineAPI: options.includeCommandLineApi,
+          ...(options.silent === undefined ? {} : { silent: options.silent }),
+          ...(contextId === undefined ? {} : { contextId }),
+          ...(options.throwOnSideEffect === undefined
+            ? {}
+            : { throwOnSideEffect: options.throwOnSideEffect }),
+          ...(options.generatePreview === undefined
+            ? {}
+            : { generatePreview: options.generatePreview }),
+          ...(options.objectGroup === undefined
+            ? {}
+            : { objectGroup: options.objectGroup }),
+          ...(options.returnByValue === undefined
+            ? {}
+            : { returnByValue: options.returnByValue }),
+          ...(options.awaitPromise === undefined
+            ? {}
+            : { awaitPromise: options.awaitPromise }),
+          ...(options.includeCommandLineApi === undefined
+            ? {}
+            : { includeCommandLineAPI: options.includeCommandLineApi }),
+        }),
+        {
+          layer: Layer.mergeAll(
+            layerFromTransports(context.transports),
+            CliOutput.live,
+            CliTelemetry.live,
+          ),
         },
       );
-
-      logMonitor(MonitorCode.COMMAND_CDP_SUCCESS, {});
-      console.log(JSON.stringify(result, null, 2));
     });
 }

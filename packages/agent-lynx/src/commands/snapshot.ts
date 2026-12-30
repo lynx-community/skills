@@ -7,7 +7,12 @@ import type {
   SnapshotRef,
 } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
-import { runSnapshotCommand } from './result.ts';
+import {
+  CliCommandClient,
+  runCliEffect,
+  snapshotCommandEffect,
+} from '../effect/index.ts';
+import { ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   COMPACT_JSON_OPTION,
@@ -119,12 +124,24 @@ export function registerSnapshotCommand(
         'snapshot',
         command,
         options,
-        () =>
-          getCommandClient(context).execute('snapshot', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            visibleOnly: options.visibleOnly ?? false,
-          }),
+        async () =>
+          ok(
+            'snapshot',
+            await runCliEffect(
+              snapshotCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                visibleOnly: options.visibleOnly ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) => renderSnapshotTree(data.refs),
       );
     },

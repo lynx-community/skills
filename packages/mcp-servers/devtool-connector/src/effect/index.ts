@@ -1,8 +1,9 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-export { collectParsedScripts } from "../command/index.ts";
+export { collectParsedScripts, fail, ok } from "../command/index.ts";
 export type {
+  Box,
   CommandAction,
   CommandClient,
   CommandData,
@@ -12,7 +13,17 @@ export type {
   CommandParams,
   CommandResult,
   CommandSuccess,
+  OriginalNodeSourceInfo,
   ParsedScriptInfo,
+  Point,
+  RefFlags,
+  RemapStatus,
+  SessionTarget,
+  SnapshotAfterResult,
+  SnapshotData,
+  SnapshotRef,
+  SnapshotRefreshError,
+  SnapshotResult,
   StreamCommandAction,
   StreamCommandEvent,
   StreamCommandMap,
@@ -148,6 +159,8 @@ export { decodeFrame, type FrameConnection, makeFrameConnection } from "./testin
 export {
   connectTcpRaw,
   type ConnectTcpRawOptions,
+  connectWebSocketMessages,
+  type ConnectWebSocketMessagesOptions,
   type DesktopEffectTransportOptions,
   type EffectTargetConnectOptions,
   type EffectTargetTransport,

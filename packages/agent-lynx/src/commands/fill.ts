@@ -5,7 +5,13 @@
 import type { CommandData } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
 import { cliPlaceholder } from '../cli-invocation.ts';
-import { runSnapshotCommand } from './result.ts';
+import {
+  clearCommandEffect,
+  CliCommandClient,
+  fillCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
+import { ok, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   COMPACT_JSON_OPTION,
@@ -50,14 +56,26 @@ export function registerFillCommand(program: Command, context: Context): void {
         'fill',
         fill,
         options,
-        () =>
-          getCommandClient(context).execute('fill', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            text,
-            snapshotAfter: options.snapshot ?? false,
-          }),
+        async () =>
+          ok(
+            'fill',
+            await runCliEffect(
+              fillCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                ref,
+                text,
+                snapshotAfter: options.snapshot ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) =>
           `Filled ${data.ref} with "${data.value}". ${
             formatSnapshotRefresh(data, cliPlaceholder(context))
@@ -93,13 +111,25 @@ export function registerFillCommand(program: Command, context: Context): void {
         'clear',
         clear,
         options,
-        () =>
-          getCommandClient(context).execute('clear', {
-            ...(options.client ? { clientId: options.client } : {}),
-            ...(options.session ? { sessionId: Number(options.session) } : {}),
-            ref,
-            snapshotAfter: options.snapshot ?? false,
-          }),
+        async () =>
+          ok(
+            'clear',
+            await runCliEffect(
+              clearCommandEffect({
+                ...(options.client ? { clientId: options.client } : {}),
+                ...(options.session
+                  ? { sessionId: Number(options.session) }
+                  : {}),
+                ref,
+                snapshotAfter: options.snapshot ?? false,
+              }),
+              {
+                layer: CliCommandClient.layerFromCommandClient(
+                  getCommandClient(context),
+                ),
+              },
+            ),
+          ),
         (data) =>
           `Cleared ${data.ref}. ${
             formatSnapshotRefresh(data, cliPlaceholder(context))
