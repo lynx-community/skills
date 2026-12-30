@@ -1,26 +1,14 @@
 {
+  "extends": "../../../tsconfig.effect.json",
   "compilerOptions": {
-    "module": "nodenext",
-    "moduleResolution": "node16",
-    "target": "esnext",
-    "types": ["node"],
-    "strict": true,
-    "noUncheckedIndexedAccess": true,
-    "exactOptionalPropertyTypes": true,
-    "noImplicitReturns": true,
-    "noImplicitOverride": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
-    "noPropertyAccessFromIndexSignature": true,
-    "verbatimModuleSyntax": true,
-    "isolatedModules": true,
-    "noUncheckedSideEffectImports": true,
-    "moduleDetection": "force",
-    "skipLibCheck": true,
-    "allowImportingTsExtensions": true,
+    "isolatedDeclarations": false,
+    "rootDir": "./src",
     "noEmit": true,
-    "rootDir": "./src"
+    "types": [
+      "node"
+    ]
   },
-  "include": ["src"]
+  "include": [
+    "src"
+  ]
 }

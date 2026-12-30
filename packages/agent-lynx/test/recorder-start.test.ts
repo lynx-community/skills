@@ -128,15 +128,15 @@ describe('runRecordingStart', () => {
       async listAvailableTargets() {
         return [{ deviceId: 'dev', port: 8901 }];
       },
-      async connect() {
+      async connect<TInput = unknown, TOutput = unknown>() {
         connectCount += 1;
         let enqueue!: (value: unknown) => void;
-        const readable = new ReadableStream<unknown>({
+        const readable = new ReadableStream<TOutput>({
           start(controller) {
-            enqueue = value => controller.enqueue(value);
+            enqueue = value => controller.enqueue(value as TOutput);
           },
         });
-        const writable = new WritableStream<unknown>({
+        const writable = new WritableStream<TInput>({
           write(chunk) {
             const msg = chunk as {
               data?: {

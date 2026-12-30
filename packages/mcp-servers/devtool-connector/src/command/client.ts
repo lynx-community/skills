@@ -22,6 +22,7 @@ const MAX_SSE_BUFFER_LENGTH = 1024 * 1024;
 export interface CommandCallOptions {
   port?: number;
   timeoutMs?: number;
+  signal?: AbortSignal;
   ensureDaemon?: boolean;
 }
 
@@ -308,10 +309,13 @@ export class HttpCommandClient implements CommandClient {
     options: Omit<CommandCallOptions, "port" | "ensureDaemon"> = {},
   ): Promise<CommandResult<T>> {
     const port = this.#port;
-    const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
     let response: Response;
     try {
+      signal.throwIfAborted();
       if (this.#ensureDaemon) await this.ensureDaemonRunning(port);
+      signal.throwIfAborted();
       response = await fetch(this.#withTransports(`http://127.0.0.1:${port}/command/${encodeURIComponent(action)}`), {
         method: "POST",
         headers: { "content-type": "application/json" },

@@ -4,7 +4,15 @@
 
 import type { CommandClient } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
-import { logMonitor, MonitorCode } from '../telemetry.ts';
+import { Layer } from 'effect';
+import {
+  CliCommandClient,
+  CliOutput,
+  CliTelemetry,
+  listSessionsCommandEffect,
+  runCliEffect,
+} from '../effect/index.ts';
+import { logMonitor } from '../telemetry.ts';
 import { CLIENT_OPTION, type Context, getCommandClient } from './utils.ts';
 
 type ListSessionsCommandOptions = {
@@ -20,22 +28,13 @@ export async function runListSessionsCommand(
     print = console.log,
   }: ListSessionsCommandOptions = {},
 ): Promise<void> {
-  writeMonitor(MonitorCode.COMMAND_LIST_SESSIONS, {});
-  const result = await commandClient.execute(
-    'list-sessions',
-    clientId === undefined ? {} : { clientId },
-  );
-  if (!result.ok) throw new Error(result.error.message);
-
-  const { sessions } = result.data;
-  writeMonitor(MonitorCode.COMMAND_LIST_SESSIONS_SUCCESS, {
-    m1: sessions.length,
-    d1: JSON.stringify(sessions.map((session) => ({
-      type: session.type,
-    }))),
+  await runCliEffect(listSessionsCommandEffect(clientId), {
+    layer: Layer.mergeAll(
+      CliCommandClient.layerFromCommandClient(commandClient),
+      CliOutput.fromFn(print),
+      CliTelemetry.fromFn(writeMonitor),
+    ),
   });
-
-  print(JSON.stringify(sessions, null, 2));
 }
 
 export function registerListSessionsCommand(

@@ -8,6 +8,16 @@ import {
 } from '@lynx-js/devtool-connector';
 import { listGlobalSwitches } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
+import { Effect, Layer } from 'effect';
+import {
+  CliOutput,
+  CliTelemetry,
+  globalSwitchGetEffect,
+  globalSwitchSetEffect,
+  layerFromTransports,
+  makeCliCommandError,
+  runCliEffect,
+} from '../effect/index.ts';
 import { logMonitor, MonitorCode } from '../telemetry.ts';
 import {
   CLIENT_OPTION,
@@ -17,6 +27,10 @@ import {
 } from './utils.ts';
 
 const GLOBAL_SWITCH_KEYS_HELP = GLOBAL_SWITCH_KEYS.join(' | ');
+
+function formatJson(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
 
 function parseKey(input: string): GlobalKeys {
   if ((GLOBAL_SWITCH_KEYS as readonly string[]).includes(input)) {
@@ -64,17 +78,50 @@ export function registerGlobalSwitchCommand(
     .option(...CLIENT_OPTION)
     .action(async (options) => {
       const { connector, clientId } = await resolveClient(context, options);
-
       const key = parseKey(options.key);
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_GET, { d1: key });
 
-      const value = await connector.getGlobalSwitch(clientId, key);
+      if (context.transports.length === 0) {
+        await runCliEffect(
+          Effect.gen(function*() {
+            const output = yield* CliOutput;
+            const telemetry = yield* CliTelemetry;
+            yield* telemetry.record(MonitorCode.COMMAND_GLOBAL_SWITCH_GET, {
+              d1: key,
+            });
+            const value = yield* Effect.tryPromise({
+              try: (signal) =>
+                connector.getGlobalSwitch(
+                  clientId,
+                  key,
+                  AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+                ),
+              catch: (cause) =>
+                makeCliCommandError({
+                  command: 'global-switch get',
+                  reason: 'ConnectorFailure',
+                  cause,
+                }),
+            });
+            yield* telemetry.record(
+              MonitorCode.COMMAND_GLOBAL_SWITCH_GET_SUCCESS,
+              { d1: key, d2: value },
+            );
+            yield* output.print(formatJson({ key, value }));
+          }),
+          {
+            layer: Layer.mergeAll(CliOutput.live, CliTelemetry.live),
+          },
+        );
+        return;
+      }
 
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_GET_SUCCESS, {
-        d1: key,
-        d2: value,
+      await runCliEffect(globalSwitchGetEffect({ clientId, key }), {
+        layer: Layer.mergeAll(
+          layerFromTransports(context.transports),
+          CliOutput.live,
+          CliTelemetry.live,
+        ),
       });
-      console.log(JSON.stringify({ key, value }, null, 2));
     });
 
   globalSwitch
@@ -88,17 +135,52 @@ export function registerGlobalSwitchCommand(
     .option(...CLIENT_OPTION)
     .action(async (options) => {
       const { connector, clientId } = await resolveClient(context, options);
-
       const key = parseKey(options.key);
       const value = parseOnOff(options.status);
 
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_SET, { d1: key, d2: value });
-      await connector.setGlobalSwitch(clientId, key, value);
-      logMonitor(MonitorCode.COMMAND_GLOBAL_SWITCH_SET_SUCCESS, {
-        d1: key,
-        d2: value,
-      });
+      if (context.transports.length === 0) {
+        await runCliEffect(
+          Effect.gen(function*() {
+            const output = yield* CliOutput;
+            const telemetry = yield* CliTelemetry;
+            yield* telemetry.record(MonitorCode.COMMAND_GLOBAL_SWITCH_SET, {
+              d1: key,
+              d2: value,
+            });
+            yield* Effect.tryPromise({
+              try: (signal) =>
+                connector.setGlobalSwitch(
+                  clientId,
+                  key,
+                  value,
+                  AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+                ),
+              catch: (cause) =>
+                makeCliCommandError({
+                  command: 'global-switch set',
+                  reason: 'ConnectorFailure',
+                  cause,
+                }),
+            });
+            yield* telemetry.record(
+              MonitorCode.COMMAND_GLOBAL_SWITCH_SET_SUCCESS,
+              { d1: key, d2: value },
+            );
+            yield* output.print(formatJson({ key, value }));
+          }),
+          {
+            layer: Layer.mergeAll(CliOutput.live, CliTelemetry.live),
+          },
+        );
+        return;
+      }
 
-      console.log(JSON.stringify({ key, value }, null, 2));
+      await runCliEffect(globalSwitchSetEffect({ clientId, key, value }), {
+        layer: Layer.mergeAll(
+          layerFromTransports(context.transports),
+          CliOutput.live,
+          CliTelemetry.live,
+        ),
+      });
     });
 }

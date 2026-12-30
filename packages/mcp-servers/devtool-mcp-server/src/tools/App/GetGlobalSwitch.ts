@@ -2,11 +2,20 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 import { globalSwitchKeySchema } from './globalSwitch.ts';
 
-export const GetGlobalSwitch = /*#__PURE__*/ defineTool({
+function formatJson(value: unknown): string {
+  return JSON.stringify(value);
+}
+
+export const GetGlobalSwitch = /*#__PURE__*/ defineEffectTool({
   name: 'App_getGlobalSwitch',
   description: 'Get global switch state for one key.',
   schema: {
@@ -16,10 +25,14 @@ export const GetGlobalSwitch = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params }, response, context) {
-    const connector = context.connector();
-    const value = await connector.getGlobalSwitch(params.clientId, params.key);
-
-    response.appendLines(JSON.stringify({ key: params.key, value }));
-  },
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const value = yield* connector.getGlobalSwitch(
+        params.clientId,
+        params.key,
+      );
+      yield* response.appendLines(formatJson({ key: params.key, value }));
+    }),
 });
