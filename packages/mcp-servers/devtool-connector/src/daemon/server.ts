@@ -1,11 +1,13 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import { Effect, Exit, Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { addAbortSignal } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { ReadableStream, WritableStream } from "node:stream/web";
 import { createDebug } from "obug";
 import { type WebSocket, WebSocketServer } from "ws";
 import { throwClientDiscoveryFailures } from "../client-discovery-errors.ts";
@@ -14,12 +16,21 @@ import type { CommandObject } from "../command/contract.ts";
 import { ActionCore } from "../command/core.ts";
 import { decodeCommandQuery } from "../command/query.ts";
 import { type CommandResult, fail, ok } from "../command/result.ts";
+import {
+  type ConnectionPoolService,
+  makeConnectionPool,
+  type PooledConnection,
+  type PooledConnectionSubscriber,
+  unwrapConnectError,
+} from "../effect/connection-pool.ts";
 import { Connector } from "../index.ts";
 import { AndroidTransport } from "../transport/android.ts";
-import { DaemonTransport } from "../transport/daemon.ts";
+import { type DaemonConnectOptions, DaemonTransport } from "../transport/daemon.ts";
 import { HDTTransport } from "../transport/hdt.ts";
 import { LynxSimulatorTransport } from "../transport/simulator.ts";
 import {
+  type ClientList,
+  type Connection as LegacyConnection,
   isClientTransport,
   isTargetTransport,
   type Transport,
@@ -28,7 +39,6 @@ import {
 } from "../transport/transport.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
 import { AnnotationWorker } from "./annotation-queue.ts";
-import { DeviceConnection, type DeviceConnectionSubscriber } from "./device-connection.ts";
 import {
   type ClientListEntry,
   type ControlRequest,
@@ -57,16 +67,55 @@ const IDLE_TIMEOUT_MS = 300_000;
 /** Grace period before disposing an unsubscribed device connection. */
 const DEVICE_CONN_GRACE_MS = 30_000;
 const DEVICE_DISCOVERY_TIMEOUT_MS = 2_500;
+const IN_PROCESS_CONTROL_TIMEOUT_MS = 10_000;
 const DEVICE_CONN_SETUP_TIMEOUT_MS = 5_000;
 
-interface WsClientSession extends DeviceConnectionSubscriber {
+interface WsClientSession extends PooledConnectionSubscriber {
   readonly id: number;
   readonly isClosing: boolean;
-  /** The active device connection this client is subscribed to. */
-  subscription: DeviceConnection | null;
+  /** The active pooled device connection this client is subscribed to. */
+  subscription: PooledConnection | null;
   onClose(listener: () => void): () => void;
   send(message: unknown): void;
   close(cause?: unknown): void;
+}
+
+class InProcessDaemonTransport extends DaemonTransport {
+  readonly #discover: () => Promise<ClientListEntry[] & { transports: string[] }>;
+  readonly #subscribeInProcess: <TInput, TOutput>(
+    options: DaemonConnectOptions,
+  ) => Promise<LegacyConnection<TOutput, TInput>>;
+
+  constructor(
+    discover: () => Promise<ClientListEntry[] & { transports: string[] }>,
+    subscribeInProcess: <TInput, TOutput>(
+      options: DaemonConnectOptions,
+    ) => Promise<LegacyConnection<TOutput, TInput>>,
+  ) {
+    super(0);
+    this.#discover = discover;
+    this.#subscribeInProcess = subscribeInProcess;
+  }
+
+  override async listClients(signal?: AbortSignal): Promise<ClientList> {
+    const deadlineSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(IN_PROCESS_CONTROL_TIMEOUT_MS)])
+      : AbortSignal.timeout(IN_PROCESS_CONTROL_TIMEOUT_MS);
+    const entries = await withAbortSignal(this.#discover(), deadlineSignal);
+    return withTransports(
+      entries.map(({ id, info }) => ({ id, info })),
+      [this.id, ...entries.transports],
+    );
+  }
+
+  override connect<TInput = unknown, TOutput = unknown>(
+    options: DaemonConnectOptions,
+  ): Promise<LegacyConnection<TOutput, TInput>> {
+    const deadlineSignal = options.signal
+      ? AbortSignal.any([options.signal, AbortSignal.timeout(IN_PROCESS_CONTROL_TIMEOUT_MS)])
+      : AbortSignal.timeout(IN_PROCESS_CONTROL_TIMEOUT_MS);
+    return this.#subscribeInProcess({ ...options, signal: deadlineSignal });
+  }
 }
 
 /**
@@ -82,17 +131,18 @@ export class DevtoolDaemon {
   #wss: WebSocketServer | null = null;
   #transports: Transport[];
   #hdtTransports: HDTTransport[];
-  #deviceConnections = new Map<string, DeviceConnection>();
-  #pendingDeviceConnections = new Map<string, Promise<DeviceConnection>>();
+  readonly #poolScope: Scope.Closeable;
+  readonly #pool: ConnectionPoolService;
   #pendingClientDiscovery: Promise<ClientListEntry[] & { transports: string[] }> | null = null;
-  #deviceConnectionCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
   #wsClients = new Map<number, WsClientSession>();
   readonly #annotations = new AnnotationWorker();
   #commandControllers = new Set<AbortController>();
   #nextClientId = 0;
+  #nextInProcessSubId = -1_000_000;
   #activeCommandRequests = 0;
   #idleTimer: ReturnType<typeof setTimeout> | null = null;
   #idleTimeoutMs: number;
+  #controlTimeoutMs: number;
   #closed = false;
   #closePromise: Promise<void> | null = null;
   #shutdownAccepted = false;
@@ -112,13 +162,22 @@ export class DevtoolDaemon {
 
   constructor(
     transports: Transport[],
-    options?: { onIdle?: () => void; onShutdown?: () => void; idleTimeoutMs?: number },
+    options?: { onIdle?: () => void; onShutdown?: () => void; idleTimeoutMs?: number; controlTimeoutMs?: number },
   ) {
     this.#transports = transports;
     this.#hdtTransports = transports.filter((t): t is HDTTransport => t instanceof HDTTransport);
     this.#onIdle = options?.onIdle;
     this.#onShutdown = options?.onShutdown;
     this.#idleTimeoutMs = options?.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
+    this.#controlTimeoutMs = options?.controlTimeoutMs ?? IN_PROCESS_CONTROL_TIMEOUT_MS;
+    this.#poolScope = Scope.makeUnsafe();
+    this.#pool = Effect.runSync(
+      makeConnectionPool({
+        setupTimeout: `${DEVICE_CONN_SETUP_TIMEOUT_MS} millis`,
+        registerTimeout: `${DEVICE_DISCOVERY_TIMEOUT_MS} millis`,
+        idleGrace: `${DEVICE_CONN_GRACE_MS} millis`,
+      }).pipe(Effect.provideService(Scope.Scope, this.#poolScope)),
+    );
     this.#httpServer = http.createServer((req, res) => {
       const isCommandRequest = this.#isCommandRequest(req.url);
       const isShutdownRequest = this.#isShutdownRequest(req.url);
@@ -220,12 +279,14 @@ export class DevtoolDaemon {
         this.#httpServer.removeListener("error", reject);
         this.#resetIdleTimer();
         const address = this.#httpServer.address() as AddressInfo;
-        // ActionCore must use the daemon transport too. Routing back through
-        // the loopback WebSocket adds a short-lived local subscriber while the
-        // server reuses its pooled DeviceConnection, instead of opening a
-        // second raw Android/iOS connection to the same debug-router target.
+        // ActionCore uses an in-process DaemonTransport backed directly by the
+        // daemon's Effect ConnectionPool, reusing pooled targets without opening
+        // a loopback TCP/WebSocket connection.
         this.#commandConnector = new Connector([
-          new DaemonTransport(`ws://127.0.0.1:${address.port}${DAEMON_WS_PATH}`),
+          new InProcessDaemonTransport(
+            () => this.#discoverClients(),
+            options => this.#connectInProcess(options),
+          ),
         ]);
         debug("daemon listening on ws://127.0.0.1:%d%s", address.port, DAEMON_WS_PATH);
         resolve(address.port);
@@ -255,15 +316,9 @@ export class DevtoolDaemon {
       ws.terminate();
     }
 
-    for (const [, timer] of this.#deviceConnectionCleanupTimers) {
-      clearTimeout(timer);
-    }
-    this.#deviceConnectionCleanupTimers.clear();
-
     const shutdownResults = await Promise.allSettled([
       this.#annotations.close(),
-      ...this.#deviceConnections.values().map(conn => conn.dispose()),
-      ...this.#pendingDeviceConnections.values(),
+      Effect.runPromise(Scope.close(this.#poolScope, Exit.void)),
       ...this.#transports.map(transport => Promise.resolve().then(() => transport.close())),
     ]);
     for (const result of shutdownResults) {
@@ -271,15 +326,6 @@ export class DevtoolDaemon {
         debug("device connection did not settle cleanly during daemon shutdown: %O", result.reason);
       }
     }
-    const lateDisposalResults = await Promise.allSettled(
-      this.#deviceConnections.values().map(conn => conn.dispose()),
-    );
-    for (const result of lateDisposalResults) {
-      if (result.status === "rejected") {
-        debug("failed to dispose late device connection during daemon shutdown: %O", result.reason);
-      }
-    }
-    this.#deviceConnections.clear();
 
     this.#wss?.close();
     return new Promise<void>((resolve) => {
@@ -421,7 +467,11 @@ export class DevtoolDaemon {
 
     const controller = new AbortController();
     this.#commandControllers.add(controller);
-    const onDisconnect = () => controller.abort(new Error("HTTP command client disconnected."));
+    const onDisconnect = () => {
+      if (!res.writableEnded) {
+        controller.abort(new Error("HTTP command client disconnected."));
+      }
+    };
     req.once("aborted", onDisconnect);
     res.once("close", onDisconnect);
 
@@ -476,8 +526,13 @@ export class DevtoolDaemon {
         });
         return;
       }
-      const result = await this.#executeCommand(action, params, controller.signal);
-      if (!controller.signal.aborted && !res.destroyed) this.#sendJson(res, 200, result);
+      const commandPromise = this.#executeCommand(action, params, controller.signal);
+      commandPromise.catch(() => {});
+      const result = await withAbortSignal(commandPromise, controller.signal).catch((err: unknown) => {
+        if (controller.signal.aborted) return undefined;
+        throw err;
+      });
+      if (result !== undefined && !controller.signal.aborted && !res.destroyed) this.#sendJson(res, 200, result);
     } finally {
       req.off("aborted", onDisconnect);
       res.off("close", onDisconnect);
@@ -566,7 +621,11 @@ export class DevtoolDaemon {
 
     const controller = new AbortController();
     this.#commandControllers.add(controller);
-    const onDisconnect = () => controller.abort(new Error("SSE command client disconnected."));
+    const onDisconnect = () => {
+      if (!res.writableEnded) {
+        controller.abort(new Error("SSE command client disconnected."));
+      }
+    };
     req.once("aborted", onDisconnect);
     res.once("close", onDisconnect);
 
@@ -782,9 +841,6 @@ export class DevtoolDaemon {
       session.subscription = null;
       if (deviceConn) {
         deviceConn.removeSubscriber(clientId);
-        if (!this.#closed && deviceConn.subscriberCount === 0) {
-          this.#scheduleDeviceConnectionCleanup(deviceConn);
-        }
       }
       this.#resetIdleTimer();
     });
@@ -856,16 +912,19 @@ export class DevtoolDaemon {
     try {
       // Multiple daemon WS clients share one app-side debug-router port.
       // Keep the app's client id stable even when the upstream WS sender differs.
-      await deviceConn.send({
-        ...msg,
-        data: {
-          ...msg.data,
-          sender: deviceConn.port,
-        },
-      });
+      await Effect.runPromise(
+        deviceConn.send({
+          ...msg,
+          data: {
+            ...msg.data,
+            sender: deviceConn.port,
+          },
+        }),
+      );
     } catch (err) {
-      debug("failed to forward message to %s: %O", deviceConn.key, err);
-      session.close(err);
+      const unwrapped = unwrapConnectError(err);
+      debug("failed to forward message to %s: %O", deviceConn.key, unwrapped);
+      session.close(unwrapped);
     }
   }
 
@@ -902,19 +961,13 @@ export class DevtoolDaemon {
           if (!conn) {
             const transport = this.#resolveTransport(parsed.transportId);
             conn = await this.#getOrCreateDeviceConnection(transport, parsed.deviceId, parsed.port);
-          } else {
-            this.#clearDeviceConnectionCleanup(conn.key);
           }
           if (session.isClosing || this.#wsClients.get(session.id) !== session) {
-            if (conn.subscriberCount === 0) this.#scheduleDeviceConnectionCleanup(conn);
             throw new Error(`Daemon client ${session.id} disconnected before subscription`);
           }
           const prevConn = session.subscription;
           if (prevConn && prevConn !== conn) {
             prevConn.removeSubscriber(session.id);
-            if (!this.#closed && prevConn.subscriberCount === 0) {
-              this.#scheduleDeviceConnectionCleanup(prevConn);
-            }
           }
           conn.addSubscriber(session);
           session.subscription = conn;
@@ -949,10 +1002,26 @@ export class DevtoolDaemon {
 
   async #discoverClients(): Promise<ClientListEntry[] & { transports: string[] }> {
     // Share one in-flight discovery so concurrent callers cannot each run a
-    // full device scan plus port probe.
-    this.#pendingClientDiscovery ??= this.#runClientDiscovery().finally(() => {
-      this.#pendingClientDiscovery = null;
-    });
+    // full device scan plus port probe. Bound the shared scan itself by the
+    // control timeout so a hung transport cannot wedge future callers.
+    if (!this.#pendingClientDiscovery) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const scanPromise = Promise.race([
+        this.#runClientDiscovery(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Client discovery timed out after ${this.#controlTimeoutMs}ms`));
+          }, this.#controlTimeoutMs);
+          timer.unref?.();
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (this.#pendingClientDiscovery === scanPromise) {
+          this.#pendingClientDiscovery = null;
+        }
+      });
+      this.#pendingClientDiscovery = scanPromise;
+    }
     return await this.#pendingClientDiscovery;
   }
 
@@ -971,6 +1040,8 @@ export class DevtoolDaemon {
     for (const { id, info } of hdtClients) {
       if (!entries.some(e => e.id === id)) entries.push({ id, info, type: "runtime" });
     }
+
+    const activePooled = this.#pool.activeConnections();
 
     // Collect clients from transports with listClients().
     // These are added to the entries list and do not contend with HDT.
@@ -995,7 +1066,7 @@ export class DevtoolDaemon {
     }
 
     // 1. Report already-connected device connections that completed handshake
-    for (const [, conn] of this.#deviceConnections) {
+    for (const conn of activePooled) {
       if (conn.transport instanceof HDTTransport) {
         continue;
       }
@@ -1006,7 +1077,7 @@ export class DevtoolDaemon {
       ) {
         continue;
       }
-      if (conn.appInfo && !conn.isDisposed) {
+      if (conn.appInfo) {
         const id = conn.key;
         if (entries.some((e) => e.id === id)) continue;
         if (!transports.includes(conn.transport.id)) {
@@ -1043,11 +1114,7 @@ export class DevtoolDaemon {
       }
     }
 
-    const existingKeys = new Set(
-      this.#deviceConnections.entries()
-        .filter(([, connection]) => !connection.isDisposed)
-        .map(([key]) => key),
-    );
+    const existingKeys = new Set(activePooled.map(conn => conn.key));
 
     const probeResults = await Promise.allSettled(
       allTargets.flatMap(({ transport, targets }) =>
@@ -1084,155 +1151,129 @@ export class DevtoolDaemon {
     return ClientId.serialize(transport.id, deviceId, port);
   }
 
-  #findActiveDeviceConnection(clientId: string): DeviceConnection | undefined {
-    const conn = this.#deviceConnections.get(clientId);
-    return conn && !conn.isDisposed ? conn : undefined;
+  #findActiveDeviceConnection(clientId: string): PooledConnection | undefined {
+    return this.#pool.findActive(clientId);
   }
 
   async #getOrCreateDeviceConnection(
     transport: Transport,
     deviceId: string,
     port: ClientTarget,
-  ): Promise<DeviceConnection> {
-    const key = this.#deviceConnectionKey(transport, deviceId, port);
-    if (this.#closed) {
-      throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
+  ): Promise<PooledConnection> {
+    try {
+      return await Effect.runPromise(
+        this.#pool.acquire({ transport, deviceId, port }),
+      );
+    } catch (err) {
+      throw unwrapConnectError(err);
     }
-    this.#clearDeviceConnectionCleanup(key);
-    const existing = this.#deviceConnections.get(key);
-    if (existing && !existing.isDisposed) {
-      return existing;
+  }
+
+  async #connectInProcess<TInput, TOutput>(
+    options: DaemonConnectOptions,
+  ): Promise<LegacyConnection<TOutput, TInput>> {
+    options.signal?.throwIfAborted();
+    const canonicalClientId = ClientId.serialize(options.transportId, options.deviceId, options.port);
+    let conn = this.#findActiveDeviceConnection(canonicalClientId);
+    if (!conn) {
+      const transport = this.#resolveTransport(options.transportId);
+      const acquirePromise = this.#getOrCreateDeviceConnection(transport, options.deviceId, options.port);
+      conn = options.signal ? await withAbortSignal(acquirePromise, options.signal) : await acquirePromise;
     }
+    options.signal?.throwIfAborted();
 
-    const pending = this.#pendingDeviceConnections.get(key);
-    if (pending) {
-      return await pending;
-    }
+    const subId = this.#nextInProcessSubId--;
+    let controller: ReadableStreamDefaultController<TOutput> | undefined;
+    let released = false;
 
-    const connectionPromise = (async () => {
-      if (existing) {
-        await existing.dispose();
-        if (this.#deviceConnections.get(key) === existing) {
-          this.#deviceConnections.delete(key);
-        }
-      }
-      if (this.#closed) {
-        throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
-      }
-
-      const setupSignal = AbortSignal.timeout(DEVICE_CONN_SETUP_TIMEOUT_MS);
-      const conn = new DeviceConnection(transport, {
-        deviceId,
-        port,
-        signal: setupSignal,
-      });
-      const connectPromise = conn.connect();
-
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      conn.removeSubscriber(subId);
       try {
-        try {
-          await withAbortSignal(connectPromise, setupSignal);
-          if (this.#closed) {
-            throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
-          }
-          // Trigger the Initialize handshake so the device sends back Register
-          await withAbortSignal(
-            conn.send({ event: "Initialize", data: port }),
-            setupSignal,
-          );
-        } catch (err) {
-          if (setupSignal.aborted) {
-            throw createDeviceConnectionSetupTimeoutError(key);
-          }
-          throw err;
-        }
-        if (!(transport instanceof HDTTransport)) {
-          const registerSignal = AbortSignal.timeout(DEVICE_DISCOVERY_TIMEOUT_MS);
-          try {
-            await withAbortSignal(conn.waitUntilRegistered(), registerSignal);
-          } catch (err) {
-            if (registerSignal.aborted) {
-              throw createDeviceRegisterTimeoutError(key);
-            }
-            throw err;
-          }
-          if (conn.isDisposed) {
-            throw new Error(`Device connection ${key} closed immediately after Register`);
-          }
-        }
-        if (this.#closed) {
-          throw new Error(`DevTool daemon closed while acquiring device connection ${key}`);
-        }
-        this.#deviceConnections.set(key, conn);
-        if (conn.subscriberCount === 0) {
-          this.#scheduleDeviceConnectionCleanup(conn);
-        }
-        return conn;
-      } catch (err) {
-        debug("failed to connect to %s: %O", key, err);
-        this.#deviceConnections.set(key, conn);
-        void conn.dispose().then(
-          () => {
-            if (this.#deviceConnections.get(key) === conn) {
-              this.#deviceConnections.delete(key);
-            }
-          },
-          (disposeError: unknown) => {
-            debug("failed to dispose device connection %s after setup failure: %O", key, disposeError);
-          },
-        );
-        throw err;
+        controller?.close();
+      } catch {
+        // Already closed or errored.
       }
-    })().finally(() => {
-      this.#pendingDeviceConnections.delete(key);
+    };
+
+    const readable = new ReadableStream<TOutput>({
+      start(c) {
+        controller = c;
+      },
+      cancel() {
+        release();
+      },
     });
 
-    this.#pendingDeviceConnections.set(key, connectionPromise);
-    return await connectionPromise;
-  }
+    conn.addSubscriber({
+      id: subId,
+      send(message: unknown) {
+        if (released) return;
+        try {
+          controller?.enqueue(message as TOutput);
+        } catch {
+          // Stream closed.
+        }
+      },
+      close(cause?: unknown) {
+        if (released) return;
+        released = true;
+        try {
+          if (cause !== undefined) {
+            controller?.error(cause);
+          } else {
+            controller?.close();
+          }
+        } catch {
+          // Already closed or errored.
+        }
+      },
+    });
 
-  #scheduleDeviceConnectionCleanup(conn: DeviceConnection): void {
-    const { key } = conn;
-    if (this.#deviceConnections.get(key) !== conn) {
-      debug("skipping cleanup for stale connection %s", key);
-      return;
-    }
-    if (conn.isPersistent) {
-      // Drop any cleanup timer left over from a previous (non-persistent)
-      // connection on this key, otherwise it could later dispose this
-      // persistent connection — contradicting "persistent is never cleaned up".
-      this.#clearDeviceConnectionCleanup(key);
-      debug("skipping cleanup for persistent connection %s", key);
-      return;
-    }
-    debug("scheduling cleanup for %s in %dms", key, DEVICE_CONN_GRACE_MS);
-    this.#clearDeviceConnectionCleanup(key);
-
-    const timer = setTimeout(() => {
-      this.#deviceConnectionCleanupTimers.delete(key);
-      if (this.#deviceConnections.get(key) === conn && conn.subscriberCount === 0) {
-        debug("disposing idle device connection %s", key);
-        void conn.dispose().then(
-          () => {
-            if (this.#deviceConnections.get(key) === conn) {
-              this.#deviceConnections.delete(key);
-            }
+    const writable = new WritableStream<TInput>({
+      async write(chunk) {
+        if (released) {
+          throw new Error(`In-process daemon session for ${canonicalClientId} is closed`);
+        }
+        if (!isCustomizedMessage(chunk)) {
+          return;
+        }
+        const targetPort = chunk.to ?? chunk.data?.data?.client_id;
+        if (targetPort !== undefined && targetPort !== -1 && targetPort !== conn.port) {
+          return;
+        }
+        const message: CustomizedMessage = {
+          ...chunk,
+          to: conn.port,
+          data: {
+            ...chunk.data,
+            sender: conn.port,
           },
-          (err: unknown) => {
-            debug("failed to retire idle device connection %s: %O", key, err);
-          },
-        );
-      }
-    }, DEVICE_CONN_GRACE_MS);
+        };
+        try {
+          await Effect.runPromise(conn.send(message));
+        } catch (err) {
+          const unwrapped = unwrapConnectError(err);
+          release();
+          throw unwrapped;
+        }
+      },
+      close() {
+        release();
+      },
+      abort() {
+        release();
+      },
+    });
 
-    this.#deviceConnectionCleanupTimers.set(key, timer);
-  }
-
-  #clearDeviceConnectionCleanup(key: string): void {
-    const timer = this.#deviceConnectionCleanupTimers.get(key);
-    if (!timer) return;
-
-    clearTimeout(timer);
-    this.#deviceConnectionCleanupTimers.delete(key);
+    return {
+      readable,
+      writable,
+      async [Symbol.asyncDispose]() {
+        release();
+      },
+    };
   }
 
   getTransport(transportId: string): Transport | undefined {
@@ -1338,16 +1379,4 @@ function websocketCloseReason(cause: unknown): string {
     byteLength += characterBytes;
   }
   return reason + suffix;
-}
-
-function createDeviceConnectionSetupTimeoutError(key: string): Error {
-  return new Error(
-    `Timed out setting up device connection ${key} after ${DEVICE_CONN_SETUP_TIMEOUT_MS}ms`,
-  );
-}
-
-function createDeviceRegisterTimeoutError(key: string): Error {
-  return new Error(
-    `Timed out waiting for Register from device connection ${key} after ${DEVICE_DISCOVERY_TIMEOUT_MS}ms`,
-  );
 }
