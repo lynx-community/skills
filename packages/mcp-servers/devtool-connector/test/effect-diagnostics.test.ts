@@ -29,6 +29,7 @@ import type {
   ParsedScriptInfo,
 } from "../src/effect/index.ts";
 import { PeertalkError } from "../src/effect/peertalk.ts";
+import { EffectTransportError } from "../src/effect/transport.ts";
 
 test("ERROR_CATALOG defines complete specs and non-empty nextActions for all error codes", () => {
   const codes = DevtoolErrorCode.literals;
@@ -223,6 +224,30 @@ test("toDevtoolDiagnostic maps Effect TaggedErrors to distinct error codes and n
       }),
     ).code,
     "DEVTOOL_HANDSHAKE_TIMEOUT",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      EffectTransportError.make({
+        reason: "InvalidTarget",
+        transportId: "desktop",
+        deviceId: "localhost",
+        port: "NaN",
+        message: "Bad port",
+      }),
+    ).code,
+    "DEVTOOL_INVALID_PARAMS",
+  );
+  assert.equal(
+    toDevtoolDiagnostic(
+      EffectTransportError.make({
+        reason: "ConnectTimeout",
+        transportId: "desktop",
+        deviceId: "localhost",
+        port: 8901,
+        message: "TCP timeout",
+      }),
+    ).code,
+    "DEVTOOL_CONNECT_TIMEOUT",
   );
 });
 
