@@ -93,11 +93,17 @@ test('open preserves raw SessionList output and optional telemetry', async () =>
     },
   );
 
-  assert.deepEqual(calls, [{
-    action: 'open',
-    params: { url },
-    options: undefined,
-  }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.action, 'open');
+  assert.deepEqual(calls[0]?.params, { url });
+  assert.equal(
+    (calls[0]?.options as { timeoutMs?: unknown; } | undefined)?.timeoutMs,
+    undefined,
+  );
+  assert.ok(
+    (calls[0]?.options as { signal?: unknown; } | undefined)?.signal
+      instanceof AbortSignal,
+  );
   assert.deepEqual(lines.map(line => JSON.parse(line) as unknown), [response]);
   assert.deepEqual(monitorEvents, [
     { code: MonitorCode.COMMAND_OPEN, data: {} },
@@ -157,11 +163,20 @@ test('open preserves explicit targets and raw output without selecting a transpo
     },
   );
 
-  assert.deepEqual(calls, [{
-    action: 'open',
-    params: { url: 'lynx://desktop/page', clientId: 'desktop:1' },
-    options: undefined,
-  }]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.action, 'open');
+  assert.deepEqual(calls[0]?.params, {
+    url: 'lynx://desktop/page',
+    clientId: 'desktop:1',
+  });
+  assert.equal(
+    (calls[0]?.options as { timeoutMs?: unknown; } | undefined)?.timeoutMs,
+    undefined,
+  );
+  assert.ok(
+    (calls[0]?.options as { signal?: unknown; } | undefined)?.signal
+      instanceof AbortSignal,
+  );
   assert.deepEqual(JSON.parse(lines[0] ?? '{}'), response);
 });
 
@@ -179,14 +194,10 @@ test('default open uses daemon HTTP and never invokes Connector directly', async
       ...[action, params, options]: Parameters<CommandClient['execute']>
     ) {
       httpCalls += 1;
-      assert.deepEqual(
-        { action, params, options },
-        {
-          action: 'open',
-          params: { url, clientId: 'device:8901' },
-          options: undefined,
-        },
-      );
+      assert.equal(action, 'open');
+      assert.deepEqual(params, { url, clientId: 'device:8901' });
+      assert.equal(options?.timeoutMs, undefined);
+      assert.ok(options?.signal instanceof AbortSignal);
       return ok('open', { clientId: 'device:8901', response }) as never;
     },
   );

@@ -2,11 +2,17 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
 import * as z from 'zod';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import { clientId, sessionId, thread } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const GetProperties = /*#__PURE__*/ defineTool({
+export const GetProperties = /*#__PURE__*/ defineEffectTool({
   name: 'Runtime_getProperties',
   description: 'Return properties for a Runtime remote object.',
   schema: {
@@ -32,28 +38,30 @@ export const GetProperties = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler({ params }, response, context) {
-    const connector = context.connector();
-    const isMainThread = params.thread === 'main';
+  execute: (params) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const isMainThread = params.thread === 'main';
 
-    const getPropertiesParams = Object.fromEntries(
-      [
-        ['objectId', params.objectId],
-        ['ownProperties', params.ownProperties],
-        ['accessorPropertiesOnly', params.accessorPropertiesOnly],
-        ['generatePreview', params.generatePreview],
-        ['nonIndexedPropertiesOnly', params.nonIndexedPropertiesOnly],
-      ].filter(([, value]) => value !== undefined),
-    );
+      const getPropertiesParams = Object.fromEntries(
+        [
+          ['objectId', params.objectId],
+          ['ownProperties', params.ownProperties],
+          ['accessorPropertiesOnly', params.accessorPropertiesOnly],
+          ['generatePreview', params.generatePreview],
+          ['nonIndexedPropertiesOnly', params.nonIndexedPropertiesOnly],
+        ].filter(([, value]) => value !== undefined),
+      );
 
-    const result = await connector.sendCDPMessage(
-      params.clientId,
-      params.sessionId,
-      'Runtime.getProperties',
-      getPropertiesParams,
-      isMainThread,
-    );
+      const result = yield* connector.cdpRequest(
+        params.clientId,
+        params.sessionId,
+        'Runtime.getProperties',
+        getPropertiesParams,
+        isMainThread,
+      );
 
-    response.appendLines(JSON.stringify(result, null, 2));
-  },
+      yield* response.appendLines(formatJson(result, 2));
+    }),
 });

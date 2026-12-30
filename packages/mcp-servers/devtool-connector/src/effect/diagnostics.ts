@@ -836,7 +836,7 @@ function toDevtoolDiagnosticInternal(
               method,
             });
           }
-          if (reason === "InvalidArguments") {
+          if (reason === "InvalidArguments" || reason === "InvalidParams" || reason === "InvalidArgument") {
             return buildDiagnostic("DEVTOOL_INVALID_PARAMS", message, {
               reason,
               clientId,

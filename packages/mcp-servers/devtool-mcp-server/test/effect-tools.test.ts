@@ -42,11 +42,15 @@ import {
 } from '../src/registerTool.ts';
 import { GetGlobalSwitch } from '../src/tools/App/GetGlobalSwitch.ts';
 import { SetGlobalSwitch } from '../src/tools/App/SetGlobalSwitch.ts';
+import { GetComputedStyleForNode } from '../src/tools/CSS/GetComputedStyleForNode.ts';
 import type { Request } from '../src/tools/defineTool.ts';
 import { ClosePage } from '../src/tools/Device/ClosePage.ts';
 import { ListClients } from '../src/tools/Device/ListClients.ts';
 import { ListSessions } from '../src/tools/Device/ListSessions.ts';
+import { OpenPage } from '../src/tools/Device/OpenPage.ts';
+import { GetDocument } from '../src/tools/DOM/GetDocument.ts';
 import { Reload } from '../src/tools/Page/Reload.ts';
+import { Evaluate } from '../src/tools/Runtime/Evaluate.ts';
 
 function makeTestExtra(signal: AbortSignal = new AbortController().signal) {
   return {
@@ -76,14 +80,25 @@ interface Responder {
   (message: Record<string, unknown>): Record<string, unknown> | undefined;
 }
 
-function makeProtocolConnectorLayer(responder: Responder) {
+function makeProtocolConnectorLayer(
+  responder: Responder,
+  onConnect?: () => void,
+  onFrame?: (
+    msg: Record<string, unknown>,
+    frame: {
+      send: (msg: Record<string, unknown>) => Effect.Effect<void>;
+      fail: (err: Error) => Effect.Effect<void>;
+    },
+  ) => Effect.Effect<boolean>,
+) {
   const transport = makeFakeTransport();
   const effectConnectorLayer = Layer.effect(
     EffectConnector,
     makeEffectConnector([transport], {
       connectTarget: () =>
         Effect.gen(function*() {
-          const frame = yield* makeFrameConnection();
+          onConnect?.();
+          const frame = yield* makeFrameConnection<Error>();
           const conn = yield* connect(Effect.succeed(frame));
 
           yield* Effect.forkScoped(
@@ -91,7 +106,17 @@ function makeProtocolConnectorLayer(responder: Responder) {
               Effect.gen(function*() {
                 const raw = yield* frame.takeMessage;
                 if (typeof raw === 'object' && raw !== null) {
-                  const reply = responder(raw as Record<string, unknown>);
+                  const msg = raw as Record<string, unknown>;
+                  if (onFrame !== undefined) {
+                    const handled = yield* onFrame(msg, {
+                      send: (m) => frame.send(m),
+                      fail: (e) => frame.fail(e),
+                    });
+                    if (handled) {
+                      return;
+                    }
+                  }
+                  const reply = responder(msg);
                   if (reply !== undefined) {
                     yield* frame.send(reply);
                   }
@@ -1327,6 +1352,530 @@ describe('Effect MCP tools', () => {
     assert.equal(result.structuredContent?.error.outcome, 'sent_unknown');
     assert.equal(result.structuredContent?.error.retryable, false);
     assert.equal('cause' in (result.structuredContent?.error ?? {}), false);
+  });
+
+  it('executes withCdpSession multi-step tools on a single FrameConnection', async () => {
+    let connectCount = 0;
+    const cdpCalls: Array<{
+      method: string;
+      params: Record<string, unknown> | undefined;
+      sessionId: unknown;
+      type: string;
+    }> = [];
+    const openPageUrls: string[] = [];
+
+    const responder: Responder = (msg) => {
+      const event = msg['event'];
+      if (event === 'Initialize' || event === 'Register') {
+        return defaultResponder(msg);
+      }
+      if (event === 'Customized') {
+        const data = msg['data'] as Record<string, unknown> | undefined;
+        const type = data?.['type'];
+        const inner = data?.['data'] as Record<string, unknown> | undefined;
+
+        if (type === 'OpenCard') {
+          const url = typeof inner?.['url'] === 'string' ? inner['url'] : '';
+          openPageUrls.push(url);
+          return {
+            event: 'Customized',
+            data: {
+              type: 'SessionList',
+              data: [
+                {
+                  session_id: 43,
+                  type: 'lynx',
+                  url,
+                },
+              ],
+            },
+          };
+        }
+
+        if (type === 'CDP' || type === 'MainThreadCDP') {
+          const rawMessage = inner?.['message'];
+          const parsed = (typeof rawMessage === 'string'
+            ? JSON.parse(rawMessage)
+            : rawMessage) as {
+              id?: number;
+              method?: string;
+              params?: Record<string, unknown>;
+            } | undefined;
+          if (parsed?.method) {
+            cdpCalls.push({
+              method: parsed.method,
+              params: parsed.params,
+              sessionId: inner?.['session_id'],
+              type: String(type),
+            });
+            let result: Record<string, unknown> = {};
+            if (parsed.method === 'DOM.getDocument') {
+              result = { root: { nodeId: 1, nodeName: '#document' } };
+            } else if (parsed.method === 'Runtime.evaluate') {
+              result = {
+                result: {
+                  type: 'string',
+                  value: String(parsed.params?.['expression'] ?? ''),
+                },
+              };
+            } else if (parsed.method === 'CSS.getComputedStyleForNode') {
+              result = {
+                computedStyle: [{ name: 'color', value: 'rgb(0, 0, 0)' }],
+              };
+            }
+            return {
+              event: 'Customized',
+              data: {
+                type,
+                data: {
+                  client_id: inner?.['client_id'],
+                  session_id: inner?.['session_id'],
+                  message: JSON.stringify({ id: parsed.id, result }),
+                },
+              },
+            };
+          }
+        }
+      }
+      return defaultResponder(msg);
+    };
+
+    const connectorLayer = makeProtocolConnectorLayer(responder, () => {
+      connectCount += 1;
+    });
+
+    // 1. DOM_getDocument: DOM.enable then DOM.getDocument on ONE connection
+    connectCount = 0;
+    cdpCalls.length = 0;
+    const docResponse = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        GetDocument.execute(
+          { clientId, sessionId: 42, depth: 2 },
+          {
+            params: { clientId, sessionId: 42, depth: 2 },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(docResponse),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.equal(connectCount, 1);
+    assert.deepEqual(
+      cdpCalls.map((c) => [c.method, c.params]),
+      [
+        ['DOM.enable', { useCompression: true }],
+        ['DOM.getDocument', { depth: 2 }],
+      ],
+    );
+    const docContent = await docResponse.handle(
+      GetDocument.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    assert.deepEqual(
+      JSON.parse(docContent[0]?.type === 'text' ? docContent[0].text : '{}'),
+      { root: { nodeId: 1, nodeName: '#document' } },
+    );
+
+    // 2. Runtime_evaluate (background): Debugger.enable then wrapped Runtime.evaluate on ONE connection
+    connectCount = 0;
+    cdpCalls.length = 0;
+    const bgEvalResponse = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        Evaluate.execute(
+          {
+            clientId,
+            sessionId: 42,
+            thread: 'background',
+            expression: '1 + 1',
+          },
+          {
+            params: {
+              clientId,
+              sessionId: 42,
+              thread: 'background',
+              expression: '1 + 1',
+            },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(bgEvalResponse),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.equal(connectCount, 1);
+    assert.deepEqual(
+      cdpCalls.map((c) => c.method),
+      ['Debugger.enable', 'Runtime.evaluate'],
+    );
+    assert.match(
+      String(cdpCalls[1]?.params?.['expression'] ?? ''),
+      /globalThis\.multiApps.*return\(1 \+ 1\)/,
+    );
+
+    // 3. Runtime_evaluate (main): unwrapped expression, no Debugger.enable
+    cdpCalls.length = 0;
+    const mainEvalResponse = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        Evaluate.execute(
+          { clientId, sessionId: 42, thread: 'main', expression: '1 + 1' },
+          {
+            params: {
+              clientId,
+              sessionId: 42,
+              thread: 'main',
+              expression: '1 + 1',
+            },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(mainEvalResponse),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(
+      cdpCalls.map((c) => c.method),
+      ['Runtime.evaluate'],
+    );
+    assert.equal(cdpCalls[0]?.params?.['expression'], '1 + 1');
+
+    // 4. CSS_getComputedStyleForNode
+    const cssResponse = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        GetComputedStyleForNode.execute(
+          { clientId, sessionId: 42, nodeId: 7 },
+          {
+            params: { clientId, sessionId: 42, nodeId: 7 },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(cssResponse),
+            ),
+          ),
+        ),
+      ),
+    );
+    const cssContent = await cssResponse.handle(
+      GetComputedStyleForNode.name,
+      McpContext.withEffectConnector(connectorLayer),
+    );
+    assert.deepEqual(
+      JSON.parse(cssContent[0]?.type === 'text' ? cssContent[0].text : '{}'),
+      { computedStyle: [{ name: 'color', value: 'rgb(0, 0, 0)' }] },
+    );
+
+    // 5. Device_openPage
+    const openPageResponse = new McpResponse();
+    await Effect.runPromise(
+      Effect.scoped(
+        OpenPage.execute(
+          { clientId, url: 'https://example.com/demo' },
+          {
+            params: { clientId, url: 'https://example.com/demo' },
+            extra: makeTestExtra(),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              connectorLayer,
+              McpResponseService.layerFromResponse(openPageResponse),
+            ),
+          ),
+        ),
+      ),
+    );
+    assert.deepEqual(openPageUrls, ['https://example.com/demo']);
+  });
+
+  it('withCdpSession preserves custom callback error types on native EffectConnector and ignores legacy dispose rejections', async () => {
+    const connectorLayer = makeProtocolConnectorLayer(defaultResponder);
+    const customFailure = { kind: 'custom-user-error' as const, code: 42 };
+    const failed = await Effect.runPromise(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.withCdpSession(
+          clientId,
+          42,
+          () => Effect.fail(customFailure),
+        );
+      }).pipe(Effect.provide(connectorLayer), Effect.flip),
+    );
+    assert.deepEqual(failed, customFailure);
+
+    const legacyConnector = {
+      openCDPSession: async () => ({
+        call: async () => ({ ok: true }),
+        send: () => {},
+        [Symbol.asyncDispose]: async () => {
+          throw new Error('dispose boom');
+        },
+      }),
+    };
+    const legacyRes = await Effect.runPromise(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.withCdpSession(
+          clientId,
+          42,
+          (session) => session.call('DOM.getDocument'),
+        );
+      }).pipe(
+        Effect.provide(
+          McpConnectorService.layerFromConnector(legacyConnector as never),
+        ),
+      ),
+    );
+    assert.deepEqual(legacyRes, { ok: true });
+  });
+
+  it('listParsedScripts collects Debugger.scriptParsed events over native EffectConnector', async () => {
+    let emittedScript = false;
+    const connectorLayer = makeProtocolConnectorLayer((msg) => {
+      if (msg['event'] === 'Customized') {
+        const data = msg['data'] as Record<string, unknown> | undefined;
+        if (data?.['type'] === 'CDP') {
+          const inner = data['data'] as Record<string, unknown> | undefined;
+          const raw = inner?.['message'];
+          const parsed = (typeof raw === 'string'
+            ? JSON.parse(raw)
+            : raw) as { id?: number; method?: string; } | undefined;
+          if (parsed?.method === 'Debugger.enable') {
+            if (!emittedScript) {
+              emittedScript = true;
+              return {
+                event: 'Customized',
+                data: {
+                  type: 'CDP',
+                  data: {
+                    session_id: inner?.['session_id'],
+                    message: JSON.stringify({
+                      method: 'Debugger.scriptParsed',
+                      params: {
+                        scriptId: 's-1',
+                        url: 'app-service.js',
+                      },
+                    }),
+                  },
+                },
+              };
+            }
+            return {
+              event: 'Customized',
+              data: {
+                type: 'CDP',
+                data: {
+                  session_id: inner?.['session_id'],
+                  message: JSON.stringify({
+                    id: parsed.id,
+                    result: {},
+                  }),
+                },
+              },
+            };
+          }
+        }
+      }
+      return defaultResponder(msg);
+    });
+
+    const scripts = await Effect.runPromise(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.listParsedScripts(clientId, 42, {
+          idleMs: 20,
+          maxMs: 80,
+        });
+      }).pipe(Effect.provide(connectorLayer)),
+    );
+    assert.deepEqual(scripts, [{ scriptId: 's-1', url: 'app-service.js' }]);
+  });
+
+  it('listParsedScripts returns [] when healthy connection emits 0 Debugger.scriptParsed events', async () => {
+    const connectorLayer = makeProtocolConnectorLayer((msg) => {
+      if (msg['event'] === 'Customized') {
+        const data = msg['data'] as Record<string, unknown> | undefined;
+        if (data?.['type'] === 'CDP') {
+          const inner = data['data'] as Record<string, unknown> | undefined;
+          const raw = inner?.['message'];
+          const parsed = (typeof raw === 'string'
+            ? JSON.parse(raw)
+            : raw) as { id?: number; method?: string; } | undefined;
+          if (parsed?.method === 'Debugger.enable' && parsed.id !== undefined) {
+            return {
+              event: 'Customized',
+              data: {
+                type: 'CDP',
+                data: {
+                  session_id: inner?.['session_id'],
+                  message: JSON.stringify({
+                    id: parsed.id,
+                    result: {},
+                  }),
+                },
+              },
+            };
+          }
+        }
+      }
+      return defaultResponder(msg);
+    });
+
+    const scripts = await Effect.runPromise(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.listParsedScripts(clientId, 42, {
+          idleMs: 20,
+          maxMs: 80,
+        });
+      }).pipe(Effect.provide(connectorLayer)),
+    );
+    assert.deepEqual(scripts, []);
+  });
+
+  it('listParsedScripts fails with DEVTOOL_CONNECTION_LOST when connection fails on 2nd Debugger.enable', async () => {
+    let enableCount = 0;
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'Debugger.enable') {
+                enableCount += 1;
+                if (enableCount === 2) {
+                  yield* frame.fail(new Error('device disconnected'));
+                  return true;
+                }
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.listParsedScripts(clientId, 42, {
+          idleMs: 20,
+          maxMs: 80,
+        });
+      }).pipe(Effect.provide(connectorLayer)),
+    );
+    assert.equal(exit._tag, 'Failure');
+    const err = exit.cause.reasons[0];
+    assert.equal(err?._tag, 'Fail');
+    if (err?._tag === 'Fail') {
+      assert.ok(err.error instanceof McpToolError);
+      assert.equal(err.error.code, 'DEVTOOL_CONNECTION_LOST');
+    }
+  });
+
+  it('listParsedScripts fails with DEVTOOL_CONNECTION_LOST when connection fails mid-collection after 1 event', async () => {
+    let enableCount = 0;
+    const connectorLayer = makeProtocolConnectorLayer(
+      defaultResponder,
+      undefined,
+      (msg, frame) =>
+        Effect.gen(function*() {
+          if (msg['event'] === 'Customized') {
+            const data = msg['data'] as Record<string, unknown> | undefined;
+            if (data?.['type'] === 'CDP') {
+              const inner = data['data'] as Record<string, unknown> | undefined;
+              const raw = inner?.['message'];
+              const parsed = (typeof raw === 'string'
+                ? JSON.parse(raw)
+                : raw) as { id?: number; method?: string; } | undefined;
+              if (parsed?.method === 'Debugger.enable') {
+                enableCount += 1;
+                if (enableCount === 1) {
+                  yield* frame.send({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: inner?.['session_id'],
+                        message: JSON.stringify({
+                          method: 'Debugger.scriptParsed',
+                          params: {
+                            scriptId: 's-1',
+                            url: 'app-service.js',
+                          },
+                        }),
+                      },
+                    },
+                  });
+                  return true;
+                }
+                if (enableCount === 2) {
+                  yield* frame.send({
+                    event: 'Customized',
+                    data: {
+                      type: 'CDP',
+                      data: {
+                        session_id: inner?.['session_id'],
+                        message: JSON.stringify({
+                          id: parsed.id,
+                          result: {},
+                        }),
+                      },
+                    },
+                  });
+                  yield* frame.fail(new Error('device disconnected'));
+                  return true;
+                }
+              }
+            }
+          }
+          return false;
+        }),
+    );
+
+    const exit = await Effect.runPromiseExit(
+      Effect.gen(function*() {
+        const svc = yield* McpConnectorService;
+        return yield* svc.listParsedScripts(clientId, 42, {
+          idleMs: 50,
+          maxMs: 200,
+        });
+      }).pipe(Effect.provide(connectorLayer)),
+    );
+    assert.equal(exit._tag, 'Failure');
+    const err = exit.cause.reasons[0];
+    assert.equal(err?._tag, 'Fail');
+    if (err?._tag === 'Fail') {
+      assert.ok(err.error instanceof McpToolError);
+      assert.equal(err.error.code, 'DEVTOOL_CONNECTION_LOST');
+    }
   });
 });
 

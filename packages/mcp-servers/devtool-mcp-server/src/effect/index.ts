@@ -12,6 +12,7 @@ export {
 } from '@lynx-js/devtool-connector/effect';
 export {
   formatErrorMessage,
+  formatJson,
   makeMcpToolError,
   type MakeMcpToolErrorOptions,
   McpToolError,
@@ -27,6 +28,8 @@ export {
 } from './runtime.ts';
 export {
   isReadOnlyCdpMethod,
+  type ListParsedScriptsOptions,
+  type McpCdpSession,
   type McpClientEntry,
   type McpConnector,
   McpConnectorService,

@@ -2,20 +2,37 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import type { Connector, Session } from '@lynx-js/devtool-connector';
+import type {
+  CDPSession,
+  Connector,
+  Session,
+} from '@lynx-js/devtool-connector';
 import {
+  Cdp,
   type CdpRequestOptions,
+  collectParsedScripts,
   type DebugRouter,
   EffectConnector,
   type EffectConnectorService,
+  type ParsedScriptInfo,
+  ProtocolConnection,
   ProtocolTimeoutError,
 } from '@lynx-js/devtool-connector/effect';
-import { Context, Duration, Effect, Layer } from 'effect';
+import {
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Ref,
+  Stream,
+} from 'effect';
 import { GLOBAL_SWITCH_KEYS } from '../tools/App/globalSwitch.ts';
 import type { ImageContentData, Response } from '../tools/defineTool.ts';
 import {
   createCdpCallSignal,
   DEFAULT_CDP_CALL_TIMEOUT_MS,
+  openCallCdpSession,
 } from '../tools/openCallCdpSession.ts';
 import {
   type DiagnosticContext,
@@ -64,6 +81,29 @@ export function isReadOnlyCdpMethod(method: string): boolean {
 export interface McpClientEntry {
   readonly id: string;
   readonly info: Record<string, string>;
+}
+
+export interface McpCdpSession {
+  readonly call: (
+    method: string,
+    params?: Record<string, unknown>,
+    options?: {
+      readonly isMainThread?: boolean;
+      readonly timeout?: Duration.Input;
+    },
+  ) => Effect.Effect<unknown, McpToolError>;
+  readonly send: (
+    method: string,
+    params?: Record<string, unknown>,
+    options?: {
+      readonly isMainThread?: boolean;
+    },
+  ) => Effect.Effect<void, McpToolError>;
+}
+
+export interface ListParsedScriptsOptions {
+  readonly idleMs?: number;
+  readonly maxMs?: number;
 }
 
 function toLegacySession(session: DebugRouter.Session): Session {
@@ -116,6 +156,19 @@ function withDefaultTimeout<A>(
   );
 }
 
+interface CallbackFailure<E> {
+  readonly _tag: 'CallbackFailure';
+  readonly error: E;
+}
+
+function isCallbackFailure<E>(value: unknown): value is CallbackFailure<E> {
+  return (
+    typeof value === 'object'
+    && value !== null
+    && (value as { readonly _tag?: unknown; })._tag === 'CallbackFailure'
+  );
+}
+
 export interface McpConnector {
   readonly listClients: Effect.Effect<
     ReadonlyArray<McpClientEntry>,
@@ -148,6 +201,16 @@ export interface McpConnector {
     params?: Record<string, unknown>,
     isMainThread?: boolean,
   ) => Effect.Effect<unknown, McpToolError>;
+  readonly withCdpSession: <A, E, R>(
+    clientId: string,
+    sessionId: number,
+    f: (session: McpCdpSession) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E | McpToolError, R>;
+  readonly listParsedScripts: (
+    clientId: string,
+    sessionId: number,
+    options?: ListParsedScriptsOptions,
+  ) => Effect.Effect<ReadonlyArray<ParsedScriptInfo>, McpToolError>;
   readonly effectConnector?: EffectConnectorService;
   readonly rawConnector?: Connector;
 }
@@ -262,6 +325,102 @@ export class McpConnectorService extends Context.Service<
               method,
               mutating: !isReadOnlyCdpMethod(method),
             }),
+          }),
+        withCdpSession: (clientId, sessionId, f) =>
+          Effect.scoped(
+            Effect.gen(function*() {
+              let disposed = false;
+              let acquiredSession: CDPSession | undefined;
+              const scopeSignal = yield* Effect.abortSignal;
+
+              yield* Effect.addFinalizer(() =>
+                Effect.promise(async () => {
+                  disposed = true;
+                  const current = acquiredSession;
+                  acquiredSession = undefined;
+                  if (current !== undefined) {
+                    try {
+                      await current[Symbol.asyncDispose]();
+                    } catch {
+                      // Best-effort session disposal must not mask tool outcome.
+                    }
+                  }
+                })
+              );
+
+              const session = yield* Effect.tryPromise({
+                try: async (callSignal) => {
+                  const combinedSignal = AbortSignal.any([
+                    scopeSignal,
+                    callSignal,
+                  ]);
+                  const opened = await openCallCdpSession(
+                    connector,
+                    clientId,
+                    sessionId,
+                    combinedSignal,
+                  );
+                  if (disposed) {
+                    try {
+                      await opened[Symbol.asyncDispose]();
+                    } catch {
+                      // Ignore disposal errors after cancellation.
+                    }
+                    combinedSignal.throwIfAborted();
+                  }
+                  acquiredSession = opened;
+                  return opened;
+                },
+                catch: toConnectorError('openCDPSession'),
+              });
+
+              const mcpSession: McpCdpSession = {
+                call: (method, params, options) => {
+                  const timeoutMs = options?.timeout !== undefined
+                    ? Math.max(
+                      1,
+                      Math.round(
+                        Duration.toMillis(
+                          Duration.fromInputUnsafe(options.timeout),
+                        ),
+                      ),
+                    )
+                    : DEFAULT_CDP_CALL_TIMEOUT_MS;
+                  return Effect.tryPromise({
+                    try: (signal) =>
+                      session.call(method, params, {
+                        ...(options?.isMainThread !== undefined
+                          ? { isMainThread: options.isMainThread }
+                          : {}),
+                        signal: createCdpCallSignal(signal, timeoutMs),
+                      }),
+                    catch: toConnectorError(method),
+                  });
+                },
+                send: (method, params, options) =>
+                  Effect.try({
+                    try: () =>
+                      session.send(method, params, {
+                        ...(options?.isMainThread !== undefined
+                          ? { isMainThread: options.isMainThread }
+                          : {}),
+                      }),
+                    catch: toConnectorError(method),
+                  }),
+              };
+
+              return yield* f(mcpSession);
+            }),
+          ),
+        listParsedScripts: (clientId, sessionId, options) =>
+          Effect.tryPromise({
+            try: (signal) =>
+              collectParsedScripts(connector, clientId, sessionId, {
+                idleMs: options?.idleMs ?? 500,
+                maxMs: options?.maxMs ?? 5_000,
+                signal,
+              }),
+            catch: toConnectorError('Debugger_listScripts'),
           }),
         rawConnector: connector,
       }),
@@ -413,6 +572,162 @@ export class McpConnectorService extends Context.Service<
             ),
             diagnosticContext,
           );
+        },
+        withCdpSession: <A, E, R>(
+          clientId: string,
+          sessionId: number,
+          f: (session: McpCdpSession) => Effect.Effect<A, E, R>,
+        ): Effect.Effect<A, E | McpToolError, R> =>
+          effectConnector
+            .withClient(
+              clientId,
+              Effect.gen(function*() {
+                const conn = yield* ProtocolConnection;
+                const mcpSession: McpCdpSession = {
+                  call: (method, params, options) => {
+                    const cdpOptions: CdpRequestOptions = {
+                      ...(params !== undefined ? { params } : {}),
+                      ...(options?.isMainThread !== undefined
+                        ? { thread: options.isMainThread ? 'main' : 'page' }
+                        : {}),
+                    };
+                    const timeout = options?.timeout
+                      ?? Duration.millis(DEFAULT_CDP_CALL_TIMEOUT_MS);
+                    return Cdp.request(sessionId, method, cdpOptions).pipe(
+                      Effect.provideService(ProtocolConnection, conn),
+                      Effect.mapError(toConnectorError(method)),
+                      Effect.timeoutOrElse({
+                        duration: timeout,
+                        orElse: () =>
+                          Effect.fail(
+                            toConnectorError(method, {
+                              clientId,
+                              sessionId,
+                              mutating: true,
+                            })(
+                              ProtocolTimeoutError.make({
+                                operation: method,
+                                clientId,
+                                timeoutMs: Duration.toMillis(
+                                  Duration.fromInputUnsafe(timeout),
+                                ),
+                                outcome: 'sent_unknown',
+                                message: `CDP request ${method} timed out`,
+                              }),
+                            ),
+                          ),
+                      }),
+                    );
+                  },
+                  send: (method, params, options) => {
+                    const cdpOptions: CdpRequestOptions = {
+                      ...(params !== undefined ? { params } : {}),
+                      ...(options?.isMainThread !== undefined
+                        ? { thread: options.isMainThread ? 'main' : 'page' }
+                        : {}),
+                    };
+                    return Cdp.send(sessionId, method, cdpOptions).pipe(
+                      Effect.provideService(ProtocolConnection, conn),
+                      Effect.mapError(toConnectorError(method)),
+                    );
+                  },
+                };
+                return yield* Effect.scoped(f(mcpSession)).pipe(
+                  Effect.mapError(
+                    (error): CallbackFailure<E> => ({
+                      _tag: 'CallbackFailure',
+                      error,
+                    }),
+                  ),
+                );
+              }),
+            )
+            .pipe(
+              Effect.mapError((err): E | McpToolError =>
+                isCallbackFailure<E>(err)
+                  ? err.error
+                  : toConnectorError('withCdpSession')(err)
+              ),
+            ),
+        listParsedScripts: (clientId, sessionId, options) => {
+          const idleMs = options?.idleMs ?? 500;
+          const maxMs = options?.maxMs ?? 5_000;
+          const isIgnorableDebuggerEnableError = (err: unknown): boolean =>
+            typeof err === 'object'
+            && err !== null
+            && '_tag' in err
+            && err._tag === 'CdpError'
+            && 'reason' in err
+            && (err.reason === 'RemoteError'
+              || err.reason === 'UnsupportedMainThreadMethod');
+          return effectConnector
+            .withClient(
+              clientId,
+              Effect.scoped(
+                Effect.gen(function*() {
+                  const scriptsRef = yield* Ref.make<ParsedScriptInfo[]>([]);
+                  const streamFailed = yield* Deferred.make<never, unknown>();
+                  const eventStream = yield* Cdp.subscribeForSession(
+                    sessionId,
+                    'Debugger.scriptParsed',
+                  );
+
+                  yield* Effect.forkScoped(
+                    Stream.runForEach(eventStream, (params) => {
+                      if (
+                        typeof params === 'object'
+                        && params !== null
+                      ) {
+                        return Ref.update(scriptsRef, (list) => [
+                          ...list,
+                          params as ParsedScriptInfo,
+                        ]);
+                      }
+                      return Effect.void;
+                    }).pipe(
+                      Effect.catch((err) =>
+                        Deferred.fail(streamFailed, err).pipe(Effect.asVoid)
+                      ),
+                    ),
+                  );
+
+                  const collect = Effect.gen(function*() {
+                    yield* Cdp.send(sessionId, 'Debugger.disable');
+                    yield* Cdp.send(sessionId, 'Debugger.enable');
+                    yield* Cdp.request(sessionId, 'Debugger.enable').pipe(
+                      Effect.catchIf(
+                        isIgnorableDebuggerEnableError,
+                        () => Effect.void,
+                      ),
+                    );
+                    for (;;) {
+                      const before = (yield* Ref.get(scriptsRef)).length;
+                      yield* Effect.sleep(Duration.millis(idleMs));
+                      const after = (yield* Ref.get(scriptsRef)).length;
+                      if (after === before) {
+                        break;
+                      }
+                    }
+                  }).pipe(Effect.timeoutOption(Duration.millis(maxMs)));
+
+                  yield* Effect.raceFirst(
+                    collect,
+                    Deferred.await(streamFailed),
+                  );
+
+                  return yield* Ref.get(scriptsRef);
+                }),
+              ),
+            )
+            .pipe(
+              Effect.mapError(
+                toConnectorError('Debugger_listScripts', {
+                  clientId,
+                  sessionId,
+                  mutating: false,
+                }),
+              ),
+            );
         },
         effectConnector,
       });

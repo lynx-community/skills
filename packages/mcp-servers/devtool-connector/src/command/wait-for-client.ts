@@ -1,88 +1,17 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-import { setTimeout as delay } from "node:timers/promises";
+import { Cause, Effect, Exit, Option, Schema, Scope, Stream } from "effect";
+import { waitForClientStreamFromDiscovery } from "../effect/command.ts";
 import type { Connector } from "../index.ts";
-import type { Client } from "../transport/transport.ts";
 import type { StreamCommandEvent, StreamCommandParams } from "./contract.ts";
-import { type CommandResult, fail, ok } from "./result.ts";
+import type { CommandResult } from "./result.ts";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_INTERVAL_MS = 1_000;
-const DISCOVERY_DEADLINE = Symbol("discoveryDeadline");
-
-function finiteNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-function uniqueNonEmptyStrings(values: unknown[]): string[] {
-  return Array.from(
-    new Set(
-      values
-        .filter((value): value is string => typeof value === "string")
-        .map(value => value.trim())
-        .filter(Boolean),
-    ),
-  );
-}
-
-function getClientNames(client: Client): string[] {
-  return uniqueNonEmptyStrings([
-    client.info.AppProcessName,
-    client.info.bundleId,
-    client.info.bundleName,
-    client.info.App,
-  ]);
-}
-
-function formatClientForError(client: Client): string {
-  const names = getClientNames(client);
-  const suffix = names.length > 0 ? ` (${names.join(", ")})` : "";
-  return `  ${client.id}${suffix}`;
-}
-
-function selectClients(clients: Client[], clientName: string | undefined): Client[] {
-  if (clientName === undefined) return clients.slice(0, 1);
-  return clients.filter(client => getClientNames(client).includes(clientName));
-}
-
-function timeoutMessage(clientName: string | undefined, clients: Client[]): string {
-  if (clientName !== undefined) {
-    const availableClients = clients
-      .map(formatClientForError)
-      .join("\n");
-    return `No client found matching --client-name "${clientName}".`
-      + (availableClients ? `\nAvailable clients:\n${availableClients}` : "\nNo clients are available.");
-  }
-  return "No Lynx DevTool clients were found before timeout.";
-}
-
-async function discoverBeforeDeadline(
-  connector: Pick<Connector, "listClients">,
-  deadline: number,
-  signal: AbortSignal,
-): Promise<Client[] | typeof DISCOVERY_DEADLINE> {
-  signal.throwIfAborted();
-  const timerController = new AbortController();
-  const timerSignal = AbortSignal.any([signal, timerController.signal]);
-  const discovery = connector.listClients();
-  const timeout = delay(
-    Math.max(0, deadline - Date.now()),
-    DISCOVERY_DEADLINE,
-    { signal: timerSignal },
-  );
-  try {
-    return await Promise.race([discovery, timeout]);
-  } finally {
-    timerController.abort();
-    await timeout.catch(() => {});
-  }
-}
+class LegacyDiscoveryError
+  extends Schema.TaggedError<LegacyDiscoveryError, { readonly brand: unique symbol }>()("LegacyDiscoveryError", {
+    cause: Schema.Defect(),
+  })
+{}
 
 /** The sole production implementation of the wait-for-client command. */
 export async function* waitForClientStream(
@@ -90,73 +19,56 @@ export async function* waitForClientStream(
   params: StreamCommandParams<"wait-for-client">,
   signal: AbortSignal,
 ): AsyncGenerator<CommandResult<StreamCommandEvent<"wait-for-client">>> {
-  const rawClientName: unknown = params.clientName;
-  if (rawClientName !== undefined && typeof rawClientName !== "string") {
-    yield fail("wait-for-client", "clientName must be a string when provided.", { reason: "bad-params" });
-    return;
-  }
-  const clientName = rawClientName === "" ? undefined : rawClientName;
-  const rawTimeoutMs: unknown = params.timeoutMs;
-  const rawIntervalMs: unknown = params.intervalMs;
-  const timeoutMs = rawTimeoutMs === undefined ? DEFAULT_TIMEOUT_MS : finiteNumber(rawTimeoutMs);
-  const intervalMs = rawIntervalMs === undefined ? DEFAULT_INTERVAL_MS : finiteNumber(rawIntervalMs);
-  if (timeoutMs === undefined || intervalMs === undefined || timeoutMs < 0 || intervalMs < 0) {
-    yield fail(
-      "wait-for-client",
-      "timeoutMs and intervalMs must be non-negative finite numbers when provided.",
-      { reason: "bad-params" },
-    );
-    return;
-  }
-
-  const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
-  let attempts = 0;
-  let lastClients: Client[] = [];
-
-  for (;;) {
-    signal.throwIfAborted();
-    const discovery = await discoverBeforeDeadline(connector, deadline, signal);
-    if (discovery === DISCOVERY_DEADLINE) {
-      yield fail("wait-for-client", timeoutMessage(clientName, lastClients), {
-        reason: "timeout",
-        recoverable: true,
-        nextActions: ["Run `agent-lynx list-clients` to inspect currently available clients."],
-      });
-      return;
+  signal.throwIfAborted();
+  const discover = Effect.tryPromise({
+    try: () => connector.listClients(),
+    catch: cause => LegacyDiscoveryError.make({ cause }),
+  });
+  const stream = waitForClientStreamFromDiscovery(discover, params);
+  const scope = Scope.makeUnsafe();
+  try {
+    let pull: Effect.Effect<
+      ReadonlyArray<CommandResult<StreamCommandEvent<"wait-for-client">>>,
+      LegacyDiscoveryError | Cause.Done
+    >;
+    try {
+      pull = await Effect.runPromise(
+        Stream.toPull(stream).pipe(Effect.provideService(Scope.Scope, scope)),
+        { signal },
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      if (Schema.is(LegacyDiscoveryError)(error)) {
+        throw error.cause;
+      }
+      throw error;
     }
 
-    lastClients = discovery;
-    attempts += 1;
-    const availableClients = lastClients;
-    const clients = selectClients(lastClients, clientName);
-    const elapsedMs = Date.now() - startedAt;
-    if (clients.length > 0) {
-      yield ok("wait-for-client", {
-        matched: true,
-        clients,
-        availableClients,
-        attempts,
-        elapsedMs,
-      });
-      return;
+    for (;;) {
+      signal.throwIfAborted();
+      let chunk: Option.Option<ReadonlyArray<CommandResult<StreamCommandEvent<"wait-for-client">>>>;
+      try {
+        chunk = await Effect.runPromise(
+          pull.pipe(
+            Effect.asSome,
+            Effect.catchIf(Cause.isDone, () => Effect.succeedNone),
+          ),
+          { signal },
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        if (Schema.is(LegacyDiscoveryError)(error)) {
+          throw error.cause;
+        }
+        throw error;
+      }
+      if (Option.isNone(chunk)) return;
+      for (const item of chunk.value) {
+        signal.throwIfAborted();
+        yield item;
+      }
     }
-
-    yield ok("wait-for-client.progress", {
-      matched: false,
-      availableClients,
-      attempts,
-      elapsedMs,
-    });
-    if (Date.now() >= deadline) {
-      yield fail("wait-for-client", timeoutMessage(clientName, lastClients), {
-        reason: "timeout",
-        recoverable: true,
-        nextActions: ["Run `agent-lynx list-clients` to inspect currently available clients."],
-      });
-      return;
-    }
-
-    await delay(Math.min(intervalMs, Math.max(0, deadline - Date.now())), undefined, { signal });
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
   }
 }

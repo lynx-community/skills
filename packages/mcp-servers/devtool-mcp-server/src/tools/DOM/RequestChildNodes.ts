@@ -2,6 +2,13 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+import { Effect } from 'effect';
+import {
+  defineEffectTool,
+  formatJson,
+  McpConnectorService,
+  McpResponseService,
+} from '../../effect/index.ts';
 import {
   clientId,
   depth,
@@ -9,9 +16,8 @@ import {
   pierce,
   sessionId,
 } from '../../schema/index.ts';
-import { defineTool } from '../defineTool.ts';
 
-export const RequestChildNodes = /*#__PURE__*/ defineTool({
+export const RequestChildNodes = /*#__PURE__*/ defineEffectTool({
   name: 'DOM_requestChildNodes',
   description: 'Request child nodes for a given parent node.',
   schema: {
@@ -24,24 +30,16 @@ export const RequestChildNodes = /*#__PURE__*/ defineTool({
   annotations: {
     readOnlyHint: true,
   },
-  async handler(
-    { params: { clientId, sessionId, nodeId, depth, pierce } },
-    response,
-    context,
-  ) {
-    const connector = context.connector();
-
-    const result = await connector.sendCDPMessage(
-      clientId,
-      sessionId,
-      'DOM.requestChildNodes',
-      {
-        nodeId,
-        depth,
-        pierce,
-      },
-    );
-
-    response.appendLines(JSON.stringify(result));
-  },
+  execute: ({ clientId, sessionId, nodeId, depth, pierce }) =>
+    Effect.gen(function*() {
+      const connector = yield* McpConnectorService;
+      const response = yield* McpResponseService;
+      const result = yield* connector.cdpRequest(
+        clientId,
+        sessionId,
+        'DOM.requestChildNodes',
+        { nodeId, depth, pierce },
+      );
+      yield* response.appendLines(formatJson(result));
+    }),
 });
