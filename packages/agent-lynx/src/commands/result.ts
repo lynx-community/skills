@@ -7,11 +7,34 @@ import {
   fail,
   ok,
 } from '@lynx-js/devtool-connector/_internal/command';
+import { toDevtoolDiagnostic } from '@lynx-js/devtool-connector/effect';
 import type { Command } from 'commander';
+import { Schema } from 'effect';
 import {
   DEFAULT_CLI_PLACEHOLDER,
   replaceCliPlaceholder,
 } from '../cli-invocation.ts';
+import { CliCommandError } from '../effect/errors.ts';
+import { CLI_EFFECT_BRIDGE_ERROR } from '../effect/runtime.ts';
+
+const isCliCommandError = Schema.is(CliCommandError);
+
+function formatSafeCause(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'string') return value;
+  if (value instanceof Error) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    const nested = value.cause !== undefined
+      ? formatSafeCause(value.cause, seen)
+      : undefined;
+    return nested ? `${value.message}: ${nested}` : value.message;
+  }
+  return undefined;
+}
 
 export { fail, ok };
 
@@ -105,18 +128,45 @@ export async function runCommand<T>(
   try {
     result = await handler();
   } catch (error) {
-    result = fail(
-      action,
-      error instanceof Error ? error.message : String(error),
-      {
-        cause: error,
-        recoverable: true,
-        nextActions: [
-          `${cliPlaceholder} list-clients`,
-          `${cliPlaceholder} list-sessions`,
-        ],
-      },
-    );
+    const isBridge = error instanceof Error
+      && (CLI_EFFECT_BRIDGE_ERROR in error || isCliCommandError(error.cause));
+    const unwrapped = isBridge && error.cause !== undefined
+      ? error.cause
+      : error;
+    const diag = toDevtoolDiagnostic(unwrapped, { action });
+    if (isCliCommandError(unwrapped)) {
+      const reason = unwrapped.commandReason ?? diag.reason;
+      const remoteCode = unwrapped.remoteCode ?? diag.remoteCode;
+      const safeCause = formatSafeCause(unwrapped.cause);
+      result = fail(action, unwrapped.message || diag.message, {
+        code: unwrapped.code ?? diag.code,
+        ...(reason === undefined ? {} : { reason }),
+        recoverable: unwrapped.recoverable ?? diag.recoverable,
+        retryable: unwrapped.retryable ?? diag.retryable,
+        outcome: unwrapped.outcome ?? diag.outcome,
+        ...(remoteCode === undefined ? {} : { remoteCode }),
+        nextActions: unwrapped.nextActions !== undefined
+          ? [...unwrapped.nextActions]
+          : [...diag.nextActions],
+        ...(safeCause === undefined ? {} : { cause: safeCause }),
+      });
+    } else {
+      const safeCause = error instanceof Error
+        ? formatSafeCause(error.cause, new WeakSet([error]))
+        : undefined;
+      result = fail(action, diag.message, {
+        code: diag.code,
+        ...(diag.reason === undefined ? {} : { reason: diag.reason }),
+        recoverable: diag.recoverable,
+        retryable: diag.retryable,
+        outcome: diag.outcome,
+        ...(diag.remoteCode === undefined
+          ? {}
+          : { remoteCode: diag.remoteCode }),
+        nextActions: [...diag.nextActions],
+        ...(safeCause === undefined ? {} : { cause: safeCause }),
+      });
+    }
   }
 
   result = replaceCommandResultPlaceholders(result, cliPlaceholder);
@@ -134,7 +184,11 @@ export async function runCommand<T>(
   } else if (result.ok) {
     console.log(renderText(result.data));
   } else {
-    console.error(result.error.message);
+    console.error(
+      result.error.code
+        ? `[${result.error.code}] ${result.error.message}`
+        : result.error.message,
+    );
     if (result.error.nextActions.length > 0) {
       console.error('\nNext steps:');
       for (const next of result.error.nextActions) console.error(`  - ${next}`);

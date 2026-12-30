@@ -260,7 +260,7 @@ export interface CommandClient {
   execute<Action extends CommandAction>(
     action: Action,
     params: CommandParams<Action>,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<CommandResult<CommandData<Action>>>;
   stream<Action extends StreamCommandAction>(
     action: Action,

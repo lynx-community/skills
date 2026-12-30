@@ -144,6 +144,10 @@ dist
 # Turborepo
 .turbo
 
+# Rslib / Rstack declaration temp files
+.rstack/
+.rslib/
+
 # End of https://www.toptal.com/developers/gitignore/api/node
 
 # darwin

@@ -29,10 +29,11 @@ export class InProcessCommandClient implements CommandClient {
   execute<Action extends CommandAction>(
     action: Action,
     params: CommandParams<Action>,
-    options: { timeoutMs?: number } = {},
+    options: { timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<CommandResult<CommandData<Action>>> {
     const commandParams = params as CommandObject;
-    const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS);
+    const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
     return this.#core.execute(
       action,
       commandParams,
