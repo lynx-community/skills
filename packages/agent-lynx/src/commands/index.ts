@@ -7,6 +7,7 @@ export * from './cdp.ts';
 export * from './daemon.ts';
 export * from './docs.ts';
 export * from './evaluate.ts';
+export * from './examples.ts';
 export * from './fill.ts';
 export * from './get-console.ts';
 export * from './get-source-info.ts';

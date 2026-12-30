@@ -76,6 +76,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     'daemon',
     'docs',
     'evaluate',
+    'examples',
     'fill',
     'get',
     'get-console',
@@ -179,6 +180,10 @@ test('the built package starts its bin and exposes the typed connector API', asy
   assert.match(
     help.stdout,
     /docs\s+Browse and read official Lynx\s+documentation/,
+  );
+  assert.match(
+    help.stdout,
+    /examples\|example\s+Browse, read, preview, and initialize\s+official Lynx example packages/,
   );
   const tasmHelp = await execFileAsync(process.execPath, [
     fileURLToPath(builtBin),

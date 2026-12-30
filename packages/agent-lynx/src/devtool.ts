@@ -31,6 +31,8 @@ import {
   type RegisterDocsCommandOptions,
   registerEndCommand,
   registerEvaluateCommand,
+  registerExamplesCommand,
+  type RegisterExamplesCommandOptions,
   registerFillCommand,
   registerGetCommand,
   registerGetConsoleCommand,
@@ -74,6 +76,7 @@ export interface CreateProgramOptions {
   docs?: Omit<RegisterDocsCommandOptions, 'env'>;
   /** Product configuration; Android ADB configuration is read from process.env. */
   env?: NodeJS.ProcessEnv;
+  examples?: Omit<RegisterExamplesCommandOptions, 'env'>;
   skills?: RegisterSkillsCommandOptions;
   telemetry?: CliTelemetry;
 }
@@ -140,6 +143,12 @@ Environment variables:
                                   network-permission error.
   LYNX_DOCS_BASE_URL              Lynx documentation mirror base URL used by docs
                                   commands (default: https://lynxjs.org/next).
+  LYNX_EXAMPLES_REGISTRY_URL      npm registry base URL used by examples commands
+                                  (default: https://registry.npmjs.org).
+  LYNX_EXAMPLES_UNPKG_URL         Unpkg CDN base URL used by examples get/preview
+                                  (default: https://unpkg.com).
+  LYNX_EXAMPLES_SCOPE             Default npm scope used by examples commands
+                                  (default: @lynx-example).
 
 Examples:
   $ ${context.cliPlaceholder} list-clients
@@ -165,6 +174,7 @@ Examples:
       if (
         isCommandAction(actionCommand, 'simulator')
         || isCommandAction(actionCommand, 'docs')
+        || isCommandAction(actionCommand, 'examples')
       ) return;
       if (thisCommand.opts<{ daemon?: boolean; }>().daemon !== false) {
         context.commandClient = new HttpCommandClient();
@@ -191,6 +201,7 @@ Examples:
       if (
         isCommandAction(actionCommand, 'simulator')
         || isCommandAction(actionCommand, 'docs')
+        || isCommandAction(actionCommand, 'examples')
         || isCommandAction(actionCommand, 'skills')
         || isCommandAction(actionCommand, 'tasm')
         || isCommandAction(actionCommand, 'daemon')
@@ -239,5 +250,6 @@ Examples:
   registerSimulatorCommand(program);
   program.commandsGroup('Documentation:');
   registerDocsCommand(program, { ...options.docs, env });
+  registerExamplesCommand(program, { ...options.examples, env });
   return program;
 }

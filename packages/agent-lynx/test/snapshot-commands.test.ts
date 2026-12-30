@@ -71,6 +71,8 @@ test('registers snapshot, trace, source-info, daemon, and skill discovery withou
       'trace',
       'get-source-info',
       'daemon',
+      'docs',
+      'examples',
       'skills',
     ]
   ) {
