@@ -44,7 +44,7 @@ test('top-level help presents skill discovery as the agent fallback', () => {
   );
   assert.match(
     output,
-    /Documentation:\s+docs\s+Browse and read official Lynx\s+documentation strictly mirrored from\s+lynxjs\.org/u,
+    /Documentation:\s+docs\s+Browse and read official Lynx\s+documentation strictly mirrored from\s+lynxjs\.org[\s\S]*examples\|example\s+Browse, read, preview, and initialize\s+official Lynx example packages/u,
   );
   assert.doesNotMatch(output, /knowledge-base/u);
 
