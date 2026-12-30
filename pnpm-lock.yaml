@@ -228,8 +228,8 @@ importers:
         specifier: workspace:*
         version: link:../skills/lynx-typescript
       '@lynx-js/skill-lynx-ui':
-        specifier: 3.133.14
-        version: 3.133.14
+        specifier: 3.133.15
+        version: 3.133.15
       '@lynx-js/skill-reactlynx-best-practices':
         specifier: workspace:*
         version: link:../skills/reactlynx-best-practices
@@ -400,8 +400,8 @@ importers:
         specifier: workspace:*
         version: link:../../skills/lynx-typescript
       '@lynx-js/skill-lynx-ui':
-        specifier: 3.133.14
-        version: 3.133.14
+        specifier: 3.133.15
+        version: 3.133.15
       '@lynx-js/skill-reactlynx-best-practices':
         specifier: workspace:*
         version: link:../../skills/reactlynx-best-practices
@@ -925,8 +925,8 @@ packages:
     resolution: {integrity: sha512-pDQS04079cMfTEF04PWChuZ5WXroaEVmyi7l2HpayJ09WnUz0WQNnSyvBCaKbWc+uoruIM2ceDADgRiR9MeUmw==}
     engines: {node: '>=18'}
 
-  '@lynx-js/skill-lynx-ui@3.133.14':
-    resolution: {integrity: sha512-3mXn+UGvaYYx0I8n6s9SCz5KEOXkR1uv9pVV60M6np9MKcF5bTHWiVj8/YUlfzLIqURAvr21P6Oe9ahhRoTjMw==}
+  '@lynx-js/skill-lynx-ui@3.133.15':
+    resolution: {integrity: sha512-Op9odSYR/F+SjmfTl4GnBN/PmPWlJ2mnI1MJWRtT4BK4uYMkmiNOtwZFR3dImjoWwFneA0NDdUt0ryVhFxzYJQ==}
 
   '@lynx-js/skill-vanilla-lynx@0.2.10':
     resolution: {integrity: sha512-VnToomSZjd0a0nSdwRkxL9WZfQjLkjhIf4Z48rsZAQIrqEh6/IvtS+LwdKgpwmdr8QuwHUsRWpJjrlmNKJ36AA==}
@@ -3224,7 +3224,7 @@ snapshots:
 
   '@lynx-js/skill-lynx-trace-analysis@0.0.14': {}
 
-  '@lynx-js/skill-lynx-ui@3.133.14': {}
+  '@lynx-js/skill-lynx-ui@3.133.15': {}
 
   '@lynx-js/skill-vanilla-lynx@0.2.10': {}
 

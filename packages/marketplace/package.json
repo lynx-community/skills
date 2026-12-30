@@ -30,7 +30,7 @@
     "@lynx-js/skill-lynx-trace-analysis": "0.0.14",
     "@lynx-js/skill-lynx-trace-record": "workspace:*",
     "@lynx-js/skill-lynx-typescript": "workspace:*",
-    "@lynx-js/skill-lynx-ui": "3.133.14",
+    "@lynx-js/skill-lynx-ui": "3.133.15",
     "@lynx-js/skill-reactlynx-best-practices": "workspace:*",
     "@lynx-js/skill-rspeedy-bundle-size": "workspace:*",
     "@lynx-js/skill-vanilla-lynx": "0.2.10"
