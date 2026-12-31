@@ -609,11 +609,27 @@ describe("ActionCore", () => {
     }
   });
 
-  test("a failed screenshot invalidates only the affected host's cached coordinates", async () => {
-    const connector = fakeConnector();
+  test("a failed or sibling-session screenshot marks host geometry dirty and lazily refreshes refs", async () => {
+    const before = page();
+    const shifted = page({ buttonNodeId: 40 });
+    before.children![2]!.backendNodeId = 400;
+    shifted.children![2]!.backendNodeId = 400;
+    for (const child of shifted.children ?? []) {
+      const content = child.box_model?.content;
+      if (content) {
+        for (let index = 1; index < content.length; index += 2) content[index]! += 80;
+      }
+    }
+    const calls: CdpCall[] = [];
+    const connector = fakeConnector({
+      roots: [before, before, before, shifted, shifted],
+      calls,
+      hitNodeId: 40,
+    });
     connector.openCDPSession = async () => {
       throw new Error("capture failed after changing mode");
     };
+
     const core = new ActionCore();
     const target = { clientId: "device:8901", sessionId: 3 };
     const sameHost = { ...target, sessionId: 4 };
@@ -625,11 +641,130 @@ describe("ActionCore", () => {
 
     const result = await core.execute("screenshot", { ...target, fullscreen: true }, { connector });
     assert.equal(result.ok, false);
-    assert.equal(core.getSnapshot(target.clientId, target.sessionId), undefined);
-    assert.equal(core.getSnapshot(sameHost.clientId, sameHost.sessionId), undefined);
-    assert.ok(core.getSnapshot(otherHost.clientId, otherHost.sessionId));
+    assert.equal(core.getSnapshot(target.clientId, target.sessionId)?.geometryDirty, true);
+    assert.equal(core.getSnapshot(sameHost.clientId, sameHost.sessionId)?.geometryDirty, true);
+    assert.equal(core.getSnapshot(otherHost.clientId, otherHost.sessionId)?.geometryDirty, undefined);
+
+    calls.length = 0;
     const tap = await core.execute("tap", { ...target, ref: "@e3" }, { connector });
-    assert.equal(tap.error?.reason, "no-snapshot");
+    assert.equal(tap.ok, true, tap.error?.message);
+    assert.equal(core.getSnapshot(target.clientId, target.sessionId)?.geometryDirty, undefined);
+    const press = calls.find(call => call.method === "Input.emulateTouchFromMouseEvent");
+    assert.deepEqual((press?.params as { x: number; y: number }).y, 400);
+
+    const siblingTap = await core.execute("tap", { ...sameHost, ref: "@e3" }, { connector });
+    assert.equal(siblingTap.ok, true, siblingTap.error?.message);
+    assert.equal(core.getSnapshot(sameHost.clientId, sameHost.sessionId)?.geometryDirty, undefined);
+  });
+
+  test("concurrent ref actions during an in-flight screenshot lazily refresh instead of failing with no-snapshot", async () => {
+    const captureStarted = Promise.withResolvers<void>();
+    const releaseCapture = Promise.withResolvers<void>();
+    const base = fakeConnector();
+    base.openCDPSession = async () => {
+      captureStarted.resolve();
+      await releaseCapture.promise;
+      throw new Error("screencast aborted");
+    };
+
+    const core = new ActionCore();
+    const target = { clientId: "device:8901", sessionId: 3 };
+    await core.execute("snapshot", target, { connector: base });
+
+    const pendingShot = core.execute("screenshot", target, { connector: base });
+    await captureStarted.promise;
+
+    const tapDuringShot = await core.execute("tap", { ...target, ref: "@e3" }, { connector: base });
+    assert.equal(tapDuringShot.ok, true, tapDuringShot.error?.message);
+
+    releaseCapture.resolve();
+    const shotResult = await pendingShot;
+    assert.equal(shotResult.ok, false);
+    assert.equal(core.getSnapshot(target.clientId, target.sessionId)?.geometryDirty, true);
+  });
+
+  test("screenshot refreshes a concurrent snapshot instead of overwriting it with pre-capture refs", async () => {
+    const initialTree = page();
+    const expandedTree = page();
+    expandedTree.children!.push({
+      nodeId: 99,
+      localName: "view",
+      attributes: ["bindtap", "tap"],
+      box_model: { content: quad(20, 420, 80, 40) },
+      children: [{ nodeId: 100, localName: "raw-text", attributes: ["text", "New Action"] }],
+    });
+    const shiftedExpandedTree = structuredClone(expandedTree);
+    for (const child of shiftedExpandedTree.children ?? []) {
+      const content = child.box_model?.content;
+      if (content) {
+        for (let index = 1; index < content.length; index += 2) content[index]! += 80;
+      }
+    }
+
+    const captureStarted = Promise.withResolvers<void>();
+    const releaseCapture = Promise.withResolvers<void>();
+    const base = fakeConnector({
+      roots: [initialTree, expandedTree, shiftedExpandedTree],
+      hitNodeId: 99,
+    });
+    const shotConn = screenshotConnector(base, whiteJpeg(300, 500).toString("base64"), []);
+    const rawOpen = shotConn.openCDPSession.bind(shotConn);
+    shotConn.openCDPSession = async (...args) => {
+      const session = await rawOpen(...args);
+      captureStarted.resolve();
+      await releaseCapture.promise;
+      return session;
+    };
+
+    const core = new ActionCore();
+    const target = { clientId: "device:8901", sessionId: 3 };
+
+    // 1. Seed initial 3-ref snapshot (@e1..@e3) before screenshot starts.
+    const firstSnap = await core.execute("snapshot", target, { connector: shotConn });
+    assert.equal(firstSnap.ok, true);
+    assert.equal(core.getSnapshot(target.clientId, target.sessionId)?.refs.length, 3);
+
+    // 2. Start screenshot; while captureScreenshotFrame is in flight, run a fresh snapshot (@e1..@e4).
+    const pendingShot = core.execute("screenshot", { ...target, fullscreen: true }, { connector: shotConn });
+    await captureStarted.promise;
+
+    const concurrentSnap = await core.execute("snapshot", target, { connector: shotConn });
+    assert.equal(concurrentSnap.ok, true);
+    assert.equal((concurrentSnap.data as CommandData<"snapshot">).refs.length, 4);
+
+    releaseCapture.resolve();
+    const shotResult = await pendingShot;
+    assert.equal(shotResult.ok, true, shotResult.error?.message);
+
+    // 3. Screenshot must preserve @e4 from the concurrent snapshot and refresh its shifted geometry (+80 -> y=520).
+    const after = core.getSnapshot(target.clientId, target.sessionId);
+    assert.equal(after?.geometryDirty, undefined);
+    assert.deepEqual(after?.refs.map(ref => ref.ref), ["@e1", "@e2", "@e3", "@e4"]);
+    assert.equal(after?.refs[3]?.center.y, 520);
+
+    // 4. Also verify cold-start screenshot + concurrent snapshot refreshes the newly created snapshot.
+    const coldCore = new ActionCore();
+    const coldStarted = Promise.withResolvers<void>();
+    const coldRelease = Promise.withResolvers<void>();
+    const coldBase = fakeConnector({ roots: [expandedTree, shiftedExpandedTree] });
+    const coldConn = screenshotConnector(coldBase, whiteJpeg(300, 500).toString("base64"), []);
+    const coldRawOpen = coldConn.openCDPSession.bind(coldConn);
+    coldConn.openCDPSession = async (...args) => {
+      const session = await coldRawOpen(...args);
+      coldStarted.resolve();
+      await coldRelease.promise;
+      return session;
+    };
+    const coldShot = coldCore.execute("screenshot", { ...target, fullscreen: true }, { connector: coldConn });
+    await coldStarted.promise;
+    const coldSnap = await coldCore.execute("snapshot", target, { connector: coldConn });
+    assert.equal(coldSnap.ok, true);
+    coldRelease.resolve();
+    const coldShotResult = await coldShot;
+    assert.equal(coldShotResult.ok, true);
+    const coldAfter = coldCore.getSnapshot(target.clientId, target.sessionId);
+    assert.equal(coldAfter?.geometryDirty, undefined);
+    assert.equal(coldAfter?.refs[3]?.center.y, 520);
   });
 
   test("annotated screenshot rejects fullscreen before capturing a frame", async () => {
@@ -1486,10 +1621,13 @@ describe("ActionCore", () => {
       context,
     );
     assert.equal(result.error?.reason, "timeout");
-    assert.equal(core.getSnapshot(target.clientId, target.sessionId), undefined);
+    assert.equal(core.getSnapshot(target.clientId, target.sessionId)?.geometryDirty, true);
 
     const tap = await core.execute("tap", { ...target, ref: "@e3" }, context);
-    assert.equal(tap.error?.reason, "no-snapshot");
+    assert.equal(tap.error?.reason, "stale-ref");
+
+    const survivingTap = await core.execute("tap", { ...target, ref: "@e1" }, context);
+    assert.equal(survivingTap.ok, true, survivingTap.error?.message);
   });
 
   test("wait(ref) does not exceed its deadline after structural identity matches", { timeout: 1_000 }, async () => {
@@ -1537,9 +1675,9 @@ describe("ActionCore", () => {
       const result = await pending;
       assert.equal(result.ok, true, result.error?.message);
       assert.equal(
-        core.getSnapshot(target.clientId, target.sessionId),
-        undefined,
-        "an enrichment that missed the original deadline must not publish a partial snapshot",
+        core.getSnapshot(target.clientId, target.sessionId)?.geometryDirty,
+        true,
+        "an enrichment that missed the original deadline must keep cached geometry marked dirty",
       );
     } finally {
       releaseRefinement.resolve();
