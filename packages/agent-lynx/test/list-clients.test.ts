@@ -209,3 +209,30 @@ test('--no-daemon list-clients invokes ActionCore in-process and never uses HTTP
   assert.equal(httpCalls, 0);
   assert.deepEqual(JSON.parse(lines.at(-1) ?? '[]'), [client]);
 });
+
+test('list-clients forwards --serial to the command client', async (t) => {
+  const client = createClient('android:serial-42:8901');
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: unknown) => lines.push(String(line)));
+  t.mock.method(
+    HttpCommandClient.prototype,
+    'execute',
+    async (action: string, params: unknown) => {
+      assert.deepEqual(
+        { action, params },
+        { action: 'list-clients', params: { serial: 'serial-42' } },
+      );
+      return ok('list-clients', { clients: [client] }) as never;
+    },
+  );
+
+  await createProgram({ env: {} }).parseAsync([
+    'node',
+    'agent-lynx',
+    'list-clients',
+    '--serial',
+    'serial-42',
+  ]);
+
+  assert.deepEqual(JSON.parse(lines.at(-1) ?? '[]'), [client]);
+});

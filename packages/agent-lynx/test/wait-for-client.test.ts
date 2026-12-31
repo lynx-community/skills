@@ -75,7 +75,7 @@ function finalEvent(
   });
 }
 
-test('program registers wait-for-client with optional --client-name only', () => {
+test('program registers wait-for-client with optional --client-name and --serial', () => {
   const program = createProgram({ env: {} });
   const command = program.commands.find(child =>
     child.name() === 'wait-for-client'
@@ -84,6 +84,7 @@ test('program registers wait-for-client with optional --client-name only', () =>
   assert.ok(command);
   assert.ok(!command.options.some(option => option.long === '--client'));
   assert.ok(command.options.some(option => option.long === '--client-name'));
+  assert.ok(command.options.some(option => option.long === '--serial'));
 });
 
 test('wait-for-client consumes progress SSE while preserving stdout and optional telemetry', async () => {
@@ -297,4 +298,47 @@ test('wait-for-client validates CLI seconds before opening an SSE stream', async
     /Invalid --timeout value/u,
   );
   assert.equal(streamCalls, 0);
+});
+
+test('wait-for-client forwards --serial alongside --client-name', async (t) => {
+  const client = createClient('hdc:serial-99:8901');
+  const lines: string[] = [];
+  t.mock.method(console, 'log', (line: unknown) => lines.push(String(line)));
+  t.mock.method(
+    HttpCommandClient.prototype,
+    'stream',
+    function(...[action, params]: Parameters<CommandClient['stream']>) {
+      assert.deepEqual(
+        { action, params },
+        {
+          action: 'wait-for-client',
+          params: {
+            clientName: 'Example',
+            serial: 'serial-99',
+            timeoutMs: 0,
+            intervalMs: 0,
+          },
+        },
+      );
+      return (async function*() {
+        yield finalEvent([client]);
+      })() as never;
+    },
+  );
+
+  await createProgram({ env: {} }).parseAsync([
+    'node',
+    'agent-lynx',
+    'wait-for-client',
+    '--serial',
+    'serial-99',
+    '--client-name',
+    'Example',
+    '--timeout',
+    '0',
+    '--interval',
+    '0',
+  ]);
+
+  assert.deepEqual(JSON.parse(lines.at(-1) ?? '[]'), [client]);
 });

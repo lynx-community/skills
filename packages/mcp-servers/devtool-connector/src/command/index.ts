@@ -31,7 +31,7 @@ export type {
 export { ActionCore } from "./core.ts";
 export type { ActionContext } from "./core.ts";
 export { InProcessCommandClient } from "./in-process-client.ts";
-export { listClientsAction, NO_CLIENTS_FOUND_MESSAGE } from "./list-clients.ts";
+export { getClientDeviceId, listClientsAction, matchesClientSerial, NO_CLIENTS_FOUND_MESSAGE } from "./list-clients.ts";
 export { listSessionsAction } from "./list-sessions.ts";
 export { openAction } from "./open.ts";
 export {

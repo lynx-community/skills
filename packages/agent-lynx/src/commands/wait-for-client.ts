@@ -13,6 +13,7 @@ import { type Context, getCommandClient } from './utils.ts';
 
 interface WaitForClientCommandOptions {
   clientName?: string;
+  serial?: string;
   timeoutMs?: number;
   intervalMs?: number;
   print?: (line: string) => void;
@@ -61,6 +62,7 @@ export async function runWaitForClientCommand(
   commandClient: CommandClient,
   {
     clientName,
+    serial,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     intervalMs = DEFAULT_INTERVAL_MS,
     print = console.log,
@@ -74,6 +76,7 @@ export async function runWaitForClientCommand(
   });
   const params: StreamCommandParams<'wait-for-client'> = {
     ...(clientName === undefined ? {} : { clientName }),
+    ...(serial === undefined ? {} : { serial }),
     timeoutMs,
     intervalMs,
   };
@@ -134,17 +137,29 @@ export function registerWaitForClientCommand(
       '--client-name <name>',
       'Client package/app name to wait for; omit to wait for the first client (e.g. com.lynx.uiapp)',
     )
+    .option(
+      '--serial <serial>',
+      'Device serial or UDID to wait for; combines with --client-name when both are set',
+    )
     .option('--timeout <seconds>', 'Maximum seconds to wait', '30')
     .option(
       '--interval <seconds>',
       'Seconds between client discovery attempts',
       '1',
     )
-    .action(async (options) => {
+    .action(async (options: {
+      clientName?: string;
+      serial?: string;
+      timeout: string;
+      interval: string;
+    }) => {
       const timeoutMs = parseSecondsOption(options.timeout, '--timeout');
       const intervalMs = parseSecondsOption(options.interval, '--interval');
       await runWaitForClientCommand(getCommandClient(context), {
-        clientName: options.clientName,
+        ...(options.clientName === undefined
+          ? {}
+          : { clientName: options.clientName }),
+        ...(options.serial === undefined ? {} : { serial: options.serial }),
         timeoutMs,
         intervalMs,
       });

@@ -8,6 +8,7 @@ import { logMonitor, MonitorCode } from '../telemetry.ts';
 import { type Context, getCommandClient } from './utils.ts';
 
 type ListClientsCommandOptions = {
+  serial?: string;
   logMonitor?: typeof logMonitor;
   print?: (line: string) => void;
 };
@@ -15,12 +16,16 @@ type ListClientsCommandOptions = {
 export async function runListClientsCommand(
   commandClient: CommandClient,
   {
+    serial,
     logMonitor: writeMonitor = logMonitor,
     print = console.log,
   }: ListClientsCommandOptions = {},
 ): Promise<void> {
   writeMonitor(MonitorCode.COMMAND_LIST_CLIENTS, {});
-  const result = await commandClient.execute('list-clients', {});
+  const result = await commandClient.execute(
+    'list-clients',
+    serial === undefined ? {} : { serial },
+  );
   if (!result.ok) {
     if (result.error.reason === 'no-clients') {
       writeMonitor(MonitorCode.COMMAND_LIST_CLIENTS_SUCCESS, {
@@ -54,7 +59,13 @@ export function registerListClientsCommand(
   program
     .command('list-clients')
     .description('List all available clients')
-    .action(async () => {
-      await runListClientsCommand(getCommandClient(context));
+    .option(
+      '--serial <serial>',
+      'Filter clients to one exact device serial or UDID',
+    )
+    .action(async (options: { serial?: string; }) => {
+      await runListClientsCommand(getCommandClient(context), {
+        ...(options.serial === undefined ? {} : { serial: options.serial }),
+      });
     });
 }

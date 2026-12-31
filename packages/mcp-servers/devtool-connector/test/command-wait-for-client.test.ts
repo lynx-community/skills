@@ -225,3 +225,59 @@ test("wait-for-client rejects invalid polling parameters before discovery", asyn
   assert.equal(events.length, 1);
   assert.equal(events[0]?.error?.reason, "bad-params");
 });
+
+test("list-clients and wait-for-client filter by exact --serial across ClientId formats", async () => {
+  const otherHarmony = createClient("hdc%3Ahdc.example%3A27215:8EJ9K26819005891:8902", {
+    App: "抖音极速版",
+    bundleName: "com.ss.hm.ugc.aweme.lite",
+  });
+  const targetHarmony = createClient("hdc%3Ahdc.example%3A20967:8EJ9K26821013696:8902", {
+    App: "抖音极速版",
+    bundleName: "com.ss.hm.ugc.aweme.lite",
+  });
+  const sidecarAndroid = createClient("sandbox:10.0.0.1%3A5555:com.lynx.uiapp", {
+    App: "LynxExample",
+  });
+  const core = new ActionCore();
+
+  const filtered = await core.execute(
+    "list-clients",
+    { serial: "8EJ9K26821013696" },
+    {
+      connector: {
+        async listClients() {
+          return [otherHarmony, targetHarmony, sidecarAndroid];
+        },
+      } as unknown as Connector,
+    },
+  );
+  assert.equal(filtered.ok, true);
+  if (filtered.ok) {
+    assert.deepEqual(filtered.data, { clients: [targetHarmony] });
+  }
+
+  let polls = 0;
+  const events = await collectWaitForClient(
+    {
+      async listClients() {
+        polls += 1;
+        return polls === 1 ? [otherHarmony] : [otherHarmony, targetHarmony];
+      },
+    },
+    { serial: "8EJ9K26821013696", clientName: "com.ss.hm.ugc.aweme.lite", timeoutMs: 1_000, intervalMs: 0 },
+  );
+  assert.equal(polls, 2);
+  assert.equal(events.at(-1)?.ok, true);
+  assert.deepEqual((events.at(-1) as { data?: { clients?: Client[] } })?.data?.clients, [targetHarmony]);
+
+  const sidecarEvents = await collectWaitForClient(
+    {
+      async listClients() {
+        return [sidecarAndroid];
+      },
+    },
+    { serial: "10.0.0.1:5555", clientName: "com.lynx.uiapp", timeoutMs: 1_000, intervalMs: 0 },
+  );
+  assert.equal(sidecarEvents.at(-1)?.ok, true);
+  assert.deepEqual((sidecarEvents.at(-1) as { data?: { clients?: Client[] } })?.data?.clients, [sidecarAndroid]);
+});
