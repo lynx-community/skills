@@ -135,3 +135,14 @@ export {
 export * as Screenshot from "./screenshot.ts";
 export { CapturedScreenshot, type CaptureOptions, ScreencastFrameMetadata } from "./screenshot.ts";
 export { decodeFrame, type FrameConnection, makeFrameConnection } from "./testing.ts";
+export {
+  connectTcpRaw,
+  type ConnectTcpRawOptions,
+  type DesktopEffectTransportOptions,
+  type EffectTargetConnectOptions,
+  type EffectTargetTransport,
+  EffectTransportError,
+  layerConnectorFromEffectTransports,
+  makeDesktopEffectTransport,
+  toLegacyTargetTransport,
+} from "./transport.ts";
