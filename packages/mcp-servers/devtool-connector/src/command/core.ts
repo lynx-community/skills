@@ -48,6 +48,7 @@ interface SnapshotEntry {
   createdAt: number;
   viewport: Box | undefined;
   refs: SnapshotRef[];
+  geometryDirty?: boolean;
 }
 
 export interface ActionContext {
@@ -579,9 +580,12 @@ export class ActionCore {
       });
     }
 
-    const snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
+    let snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
     if (!snapshot) {
       return await this.#noSnapshotFailure("reactlynx-link", clientId, sessionId, ctx.connector, signal);
+    }
+    if (snapshot.geometryDirty) {
+      snapshot = await this.#refreshSnapshotGeometry(ctx.connector, clientId, sessionId, snapshot, signal);
     }
     const componentRef = ref.kind === "component-label" ? `@c${ref.index}` : String(ref.id);
     const mapping = await this.#reactLynx.elementForComponent(
@@ -735,17 +739,15 @@ export class ActionCore {
     }
 
     const snapshotKey = this.#key(clientId, sessionId);
-    const cached = this.#snapshots.get(snapshotKey);
     // Screencast mode affects every session in this host, including failed captures.
-    for (const key of this.#snapshots.keys()) {
-      if (key.startsWith(`${clientId}:`)) this.#snapshots.delete(key);
-    }
+    this.#markHostSnapshotsGeometryDirty(clientId);
     try {
       const capturedFrame = await captureScreenshotFrame(ctx.connector, clientId, sessionId, {
         fullscreen,
         quality: 80,
         signal,
       });
+      this.#markHostSnapshotsGeometryDirty(clientId);
       const jpegBase64 = capturedFrame.data;
       let snapshot: CommandData<"screenshot">["snapshot"];
       let frameBounds: Box | undefined;
@@ -776,32 +778,12 @@ export class ActionCore {
           });
         }
         snapshot = { clientId, sessionId, viewport, refs };
-        this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
-      } else if (cached) {
-        const { viewport, refs } = await buildSnapshotStructure(ctx.connector, clientId, sessionId, signal);
-        const byNode = new Map(refs.values().map(ref => [ref.nodeId, ref] as const));
-        const byBackend = new Map(
-          refs.values()
-            .filter(ref => ref.backendNodeId !== undefined)
-            .map(ref => [ref.backendNodeId, ref] as const),
-        );
-        const updated = cached.refs.flatMap(ref => {
-          const live = (ref.backendNodeId === undefined ? undefined : byBackend.get(ref.backendNodeId))
-            ?? byNode.get(ref.nodeId);
-          if (!live || !sameSnapshotNode(ref, live)) return [];
-          const refreshed = {
-            ...ref,
-            ...live,
-            ref: ref.ref,
-            text: ref.text,
-            attributes: ref.attributes,
-            flags: { ...ref.flags, visible: ref.flags.visible && live.flags.visible, offscreen: live.flags.offscreen },
-          };
-          if (ref.parentRef === undefined) delete refreshed.parentRef;
-          else refreshed.parentRef = ref.parentRef;
-          return [refreshed];
-        });
-        this.#snapshots.set(snapshotKey, { createdAt: Date.now(), viewport, refs: updated });
+        this.#snapshots.set(snapshotKey, { createdAt: Date.now(), viewport, refs });
+      } else {
+        const current = this.#snapshots.get(snapshotKey);
+        if (current) {
+          await this.#refreshSnapshotGeometry(ctx.connector, clientId, sessionId, current, signal);
+        }
       }
       let annotated: AnnotatedScreenshot | undefined;
       if (snapshot?.viewport && frameBounds) {
@@ -830,6 +812,7 @@ export class ActionCore {
         ...(annotated ? { annotations: annotated.annotations } : {}),
       });
     } catch (error) {
+      this.#markHostSnapshotsGeometryDirty(clientId);
       if (!(error instanceof ScreenshotTimeoutError)) throw error;
       return fail("screenshot", error.message, {
         reason: "timeout",
@@ -876,6 +859,50 @@ export class ActionCore {
     }
   }
 
+  #markHostSnapshotsGeometryDirty(clientId: string): void {
+    const prefix = `${clientId}:`;
+    for (const [key, entry] of this.#snapshots.entries()) {
+      if (key.startsWith(prefix)) entry.geometryDirty = true;
+    }
+  }
+
+  async #refreshSnapshotGeometry(
+    connector: Connector,
+    clientId: string,
+    sessionId: number,
+    cached: SnapshotEntry,
+    signal: AbortSignal,
+  ): Promise<SnapshotEntry> {
+    const { viewport, refs } = await buildSnapshotStructure(connector, clientId, sessionId, signal);
+    const byNode = new Map(refs.values().map(ref => [ref.nodeId, ref] as const));
+    const byBackend = new Map(
+      refs.values()
+        .filter(ref => ref.backendNodeId !== undefined)
+        .map(ref => [ref.backendNodeId, ref] as const),
+    );
+    const updated = cached.refs.flatMap(ref => {
+      const live = (ref.backendNodeId === undefined ? undefined : byBackend.get(ref.backendNodeId))
+        ?? byNode.get(ref.nodeId);
+      if (!live || !sameSnapshotNode(ref, live)) return [];
+      const refreshed = {
+        ...ref,
+        ...live,
+        ref: ref.ref,
+        text: ref.text,
+        attributes: ref.attributes,
+        flags: { ...ref.flags, visible: ref.flags.visible && live.flags.visible, offscreen: live.flags.offscreen },
+      };
+      if (ref.parentRef === undefined) delete refreshed.parentRef;
+      else refreshed.parentRef = ref.parentRef;
+      return [refreshed];
+    });
+    const next: SnapshotEntry = { createdAt: Date.now(), viewport, refs: updated };
+    const snapshotKey = this.#key(clientId, sessionId);
+    if (this.#snapshots.get(snapshotKey) === cached) {
+      this.#snapshots.set(snapshotKey, next);
+    }
+    return next;
+  }
   async #resolveRef(
     action: string,
     clientId: string,
@@ -889,15 +916,57 @@ export class ActionCore {
     if (!snapshot) {
       return await this.#noSnapshotFailure(action, clientId, sessionId, connector, signal);
     }
-    const ref = snapshot.refs.find(candidate => candidate.ref === refLabel);
-    if (!ref) {
+    const existing = snapshot.refs.find(candidate => candidate.ref === refLabel);
+    if (!existing) {
       return fail(action, `Ref ${refLabel} was not found in the latest snapshot.`, {
         reason: "ref-not-found",
         recoverable: true,
         nextActions: ["agent-lynx snapshot"],
       });
     }
-    return { ref, snapshot };
+    if (!snapshot.geometryDirty) {
+      return { ref: existing, snapshot };
+    }
+    const refreshed = await this.#refreshSnapshotGeometry(connector, clientId, sessionId, snapshot, signal);
+    const ref = refreshed.refs.find(candidate => candidate.ref === refLabel);
+    if (!ref) {
+      return fail(action, `Ref ${refLabel} no longer resolves to a node.`, {
+        reason: "stale-ref",
+        recoverable: true,
+        nextActions: ["agent-lynx snapshot"],
+      });
+    }
+    return { ref, snapshot: refreshed };
+  }
+
+  async #withResolvedRef<Action extends CommandAction>(
+    action: Action,
+    clientId: string,
+    sessionId: number,
+    rawRef: string,
+    ctx: ActionContext,
+    signal: AbortSignal,
+    run: (connector: Connector, resolved: { ref: SnapshotRef; snapshot: SnapshotEntry }) => Promise<
+      ActionHandlerResult<Action>
+    >,
+  ): Promise<ActionHandlerResult<Action>> {
+    const snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
+    if (!snapshot?.geometryDirty) {
+      const resolved = await this.#resolveRef(action, clientId, sessionId, rawRef, ctx.connector, signal);
+      if ("ok" in resolved) return resolved;
+      return await withSessionConnector(
+        ctx.connector,
+        clientId,
+        sessionId,
+        signal,
+        connector => run(connector, resolved),
+      );
+    }
+    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+      const resolved = await this.#resolveRef(action, clientId, sessionId, rawRef, connector, signal);
+      if ("ok" in resolved) return resolved;
+      return await run(connector, resolved);
+    });
   }
 
   async #tap(
@@ -912,9 +981,7 @@ export class ActionCore {
       return fail("tap", "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = await this.#resolveRef("tap", clientId, sessionId, rawRef, ctx.connector, signal);
-    if ("ok" in resolved) return resolved;
-    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
+    return await this.#withResolvedRef("tap", clientId, sessionId, rawRef, ctx, signal, async (connector, resolved) => {
       const validation = await validateRef("tap", connector, clientId, sessionId, resolved.ref, {}, signal);
       if (!validation.ok) return validation;
 
@@ -945,21 +1012,27 @@ export class ActionCore {
     }
     if (duration < 0) return fail("long-press", "duration must be non-negative.", { reason: "bad-params" });
 
-    const resolved = await this.#resolveRef("long-press", clientId, sessionId, rawRef, ctx.connector, signal);
-    if ("ok" in resolved) return resolved;
-    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
-      const validation = await validateRef("long-press", connector, clientId, sessionId, resolved.ref, {}, signal);
-      if (!validation.ok) return validation;
+    return await this.#withResolvedRef(
+      "long-press",
+      clientId,
+      sessionId,
+      rawRef,
+      ctx,
+      signal,
+      async (connector, resolved) => {
+        const validation = await validateRef("long-press", connector, clientId, sessionId, resolved.ref, {}, signal);
+        if (!validation.ok) return validation;
 
-      await touchLongPress(connector, clientId, sessionId, resolved.ref.center, duration, signal);
-      return await this.#withSnapshotAfter("long-press", params, { ...ctx, connector }, clientId, sessionId, {
-        clientId,
-        sessionId,
-        ref: resolved.ref.ref,
-        point: resolved.ref.center,
-        longPress: true,
-      }, signal);
-    });
+        await touchLongPress(connector, clientId, sessionId, resolved.ref.center, duration, signal);
+        return await this.#withSnapshotAfter("long-press", params, { ...ctx, connector }, clientId, sessionId, {
+          clientId,
+          sessionId,
+          ref: resolved.ref.ref,
+          point: resolved.ref.center,
+          longPress: true,
+        }, signal);
+      },
+    );
   }
 
   async #fillOrClear<Action extends "fill" | "clear">(
@@ -976,31 +1049,37 @@ export class ActionCore {
       return fail(action, "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = await this.#resolveRef(action, clientId, sessionId, rawRef, ctx.connector, signal);
-    if ("ok" in resolved) return resolved;
-    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
-      const validation = await validateRef(action, connector, clientId, sessionId, resolved.ref, {
-        requireEditable: true,
-      }, signal);
-      if (!validation.ok) return validation;
+    return await this.#withResolvedRef(
+      action,
+      clientId,
+      sessionId,
+      rawRef,
+      ctx,
+      signal,
+      async (connector, resolved) => {
+        const validation = await validateRef(action, connector, clientId, sessionId, resolved.ref, {
+          requireEditable: true,
+        }, signal);
+        if (!validation.ok) return validation;
 
-      await touchTap(connector, clientId, sessionId, resolved.ref.center, signal);
-      await setValue(
-        connector,
-        clientId,
-        sessionId,
-        validation.nodeId,
-        value,
-        signal,
-        resolved.ref.attributes["value"],
-      );
-      return await this.#withSnapshotAfter(action, params, { ...ctx, connector }, clientId, sessionId, {
-        clientId,
-        sessionId,
-        ref: resolved.ref.ref,
-        value,
-      }, signal);
-    });
+        await touchTap(connector, clientId, sessionId, resolved.ref.center, signal);
+        await setValue(
+          connector,
+          clientId,
+          sessionId,
+          validation.nodeId,
+          value,
+          signal,
+          resolved.ref.attributes["value"],
+        );
+        return await this.#withSnapshotAfter(action, params, { ...ctx, connector }, clientId, sessionId, {
+          clientId,
+          sessionId,
+          ref: resolved.ref.ref,
+          value,
+        }, signal);
+      },
+    );
   }
 
   async #fill(
@@ -1039,23 +1118,29 @@ export class ActionCore {
       });
     }
 
-    const resolved = await this.#resolveRef("scroll", clientId, sessionId, rawRef, ctx.connector, signal);
-    if ("ok" in resolved) return resolved;
-    return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
-      const validation = await validateRef("scroll", connector, clientId, sessionId, resolved.ref, {}, signal);
-      if (!validation.ok) return validation;
+    return await this.#withResolvedRef(
+      "scroll",
+      clientId,
+      sessionId,
+      rawRef,
+      ctx,
+      signal,
+      async (connector, resolved) => {
+        const validation = await validateRef("scroll", connector, clientId, sessionId, resolved.ref, {}, signal);
+        if (!validation.ok) return validation;
 
-      const { from, to } = swipeForDirection(resolved.ref.box, direction, resolved.snapshot.viewport);
-      await touchSwipe(connector, clientId, sessionId, from, to, signal, 30);
-      return await this.#withSnapshotAfter("scroll", params, { ...ctx, connector }, clientId, sessionId, {
-        clientId,
-        sessionId,
-        ref: resolved.ref.ref,
-        direction,
-        from,
-        to,
-      }, signal);
-    });
+        const { from, to } = swipeForDirection(resolved.ref.box, direction, resolved.snapshot.viewport);
+        await touchSwipe(connector, clientId, sessionId, from, to, signal, 30);
+        return await this.#withSnapshotAfter("scroll", params, { ...ctx, connector }, clientId, sessionId, {
+          clientId,
+          sessionId,
+          ref: resolved.ref.ref,
+          direction,
+          from,
+          to,
+        }, signal);
+      },
+    );
   }
 
   async #getText(
@@ -1192,13 +1277,21 @@ export class ActionCore {
     const deadline = startedAt + timeout;
     let expectedRef: SnapshotRef | undefined;
     if (by === "ref") {
-      const resolved = await this.#resolveRef("wait", clientId, sessionId, query, ctx.connector, signal);
-      if ("ok" in resolved) {
-        yield resolved;
+      const snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
+      if (!snapshot) {
+        yield await this.#noSnapshotFailure("wait", clientId, sessionId, ctx.connector, signal);
         return;
       }
-      expectedRef = resolved.ref;
-      this.#snapshots.delete(this.#key(clientId, sessionId));
+      expectedRef = snapshot.refs.find(candidate => candidate.ref === query);
+      if (!expectedRef) {
+        yield fail("wait", `Ref ${query} was not found in the latest snapshot.`, {
+          reason: "ref-not-found",
+          recoverable: true,
+          nextActions: ["agent-lynx snapshot"],
+        });
+        return;
+      }
+      snapshot.geometryDirty = true;
     }
 
     const timeoutResult = () =>
