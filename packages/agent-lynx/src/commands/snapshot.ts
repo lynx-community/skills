@@ -2,12 +2,9 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-import type {
-  CommandData,
-  SnapshotRef,
-} from '@lynx-js/devtool-connector/_internal/command';
+import type { CommandData } from '@lynx-js/devtool-connector/_internal/command';
 import { Command } from 'commander';
-import { runSnapshotCommand } from './result.ts';
+import { renderSnapshotTree, runSnapshotCommand } from './result.ts';
 import {
   CLIENT_OPTION,
   COMPACT_JSON_OPTION,
@@ -17,75 +14,9 @@ import {
   SESSION_OPTION,
 } from './utils.ts';
 
+export { renderSnapshotTree };
+
 type SnapshotResult = CommandData<'snapshot'>;
-
-function refFlagsBadge(ref: SnapshotRef): string {
-  const badges: string[] = [];
-  if (!ref.flags.visible) {
-    badges.push(ref.flags.offscreen ? 'offscreen' : 'hidden');
-  }
-  if (ref.flags.scrollable) badges.push('scrollable');
-  if (ref.flags.editable) badges.push('editable');
-  if (ref.flags.disabled) badges.push('disabled');
-  return badges.length > 0 ? ` {${badges.join(',')}}` : '';
-}
-
-function formatRef(ref: SnapshotRef): string {
-  const text = ref.text ? ` "${ref.text}"` : '';
-  return `${ref.ref} [${ref.tag}]${text} @(${ref.center.x},${ref.center.y})${
-    refFlagsBadge(ref)
-  }`;
-}
-
-export function renderSnapshotTree(refs: readonly SnapshotRef[]): string {
-  if (refs.length === 0) {
-    return 'No interactive elements found in the current snapshot.';
-  }
-
-  const refsByLabel = new Map(refs.map(ref => [ref.ref, ref]));
-  const childrenByParent = new Map<string, SnapshotRef[]>();
-  const roots: SnapshotRef[] = [];
-  for (const ref of refs) {
-    if (
-      ref.parentRef !== undefined && ref.parentRef !== ref.ref
-      && refsByLabel.has(ref.parentRef)
-    ) {
-      const children = childrenByParent.get(ref.parentRef) ?? [];
-      children.push(ref);
-      childrenByParent.set(ref.parentRef, children);
-    } else {
-      roots.push(ref);
-    }
-  }
-
-  const lines: string[] = [];
-  const rendered = new Set<string>();
-  const walk = (
-    ref: SnapshotRef,
-    prefix: string,
-    isLast: boolean,
-    isRoot: boolean,
-  ): void => {
-    if (rendered.has(ref.ref)) return;
-    rendered.add(ref.ref);
-    const connector = isRoot ? '' : isLast ? '└─ ' : '├─ ';
-    lines.push(`${prefix}${connector}${formatRef(ref)}`);
-
-    const children = childrenByParent.get(ref.ref) ?? [];
-    const childPrefix = isRoot ? '' : prefix + (isLast ? '   ' : '│  ');
-    children.forEach((child, index) => {
-      walk(child, childPrefix, index === children.length - 1, false);
-    });
-  };
-
-  roots.forEach((root, index) =>
-    walk(root, '', index === roots.length - 1, true)
-  );
-  for (const ref of refs) {
-    if (!rendered.has(ref.ref)) walk(ref, '', true, true);
-  }
-  return lines.join('\n');
-}
 
 export function registerSnapshotCommand(
   program: Command,

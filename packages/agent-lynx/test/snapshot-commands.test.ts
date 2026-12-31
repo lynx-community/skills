@@ -278,3 +278,70 @@ test('wait consumes SSE progress and renders only the final ActionCore result', 
     'Matched text "Ready" after 2ms. A fresh snapshot was cached.',
   ]);
 });
+
+test('renders attached snapshot tree to stderr when a cold-start ref command fails with no-snapshot', async (t) => {
+  const client = {
+    async execute() {
+      return {
+        ok: false,
+        action: 'tap',
+        error: {
+          message:
+            'No snapshot found for device:8901 session 3. Refused blind tap; captured the latest snapshot below.',
+          reason: 'no-snapshot',
+          recoverable: true,
+          nextActions: [
+            'Inspect the attached snapshot and retry with the intended @eN ref.',
+          ],
+          snapshot: {
+            clientId: 'device:8901',
+            sessionId: 3,
+            viewport: { x: 0, y: 0, width: 300, height: 500 },
+            refs: [
+              {
+                ref: '@e1',
+                tag: 'view',
+                text: 'Submit',
+                nodeId: 2,
+                center: { x: 60, y: 30 },
+                box: { x: 20, y: 10, width: 80, height: 40 },
+                flags: {
+                  interactive: true,
+                  visible: true,
+                  offscreen: false,
+                  scrollable: false,
+                  disabled: false,
+                  editable: false,
+                },
+                attributes: {},
+              },
+            ],
+          },
+        },
+      } as CommandResult<never>;
+    },
+    async *stream() {},
+  } as CommandClient;
+  const errors: string[] = [];
+  t.mock.method(
+    console,
+    'error',
+    (value: unknown) => errors.push(String(value)),
+  );
+  const prevExitCode = process.exitCode;
+  t.after(() => {
+    process.exitCode = prevExitCode;
+  });
+
+  const program = new Command().option('--no-daemon').exitOverride();
+  registerTapCommand(program, { transports: [], commandClient: client });
+  await program.parseAsync(['node', 'agent-lynx', 'tap', '@e1']);
+
+  assert.equal(process.exitCode, 1);
+  assert.ok(
+    errors.some(line => line.includes('@e1 [view] "Submit" @(60,30)')),
+    `expected stderr to include rendered snapshot tree, got:\n${
+      errors.join('\n')
+    }`,
+  );
+});
