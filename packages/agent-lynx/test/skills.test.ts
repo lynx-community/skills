@@ -121,15 +121,25 @@ test('list is generated from SKILL.md metadata without XML escaping', async t =>
   );
 });
 
-test('get strips frontmatter and lists only sorted files from skill resource roots', async t => {
+test('get strips frontmatter and lists sorted skill resources while excluding package metadata', async t => {
   const skillRoot = await createFixture(t);
   await writeSkill(skillRoot, { body: '# Fixture\n\nKeep <raw> & Markdown.' });
   await Promise.all([
+    writeFile(skillRoot, 'best-practices.md'),
+    writeFile(skillRoot, 'rules/detect-background-only.md'),
+    writeFile(skillRoot, 'elements/scroll-view.md'),
     writeFile(skillRoot, 'scripts/run.mjs'),
+    writeFile(skillRoot, 'scripts/css-defines/package.json'),
     writeFile(skillRoot, 'references/nested/guide.md'),
     writeFile(skillRoot, 'assets/icon.svg'),
     writeFile(skillRoot, 'examples/a&b.md'),
     writeFile(skillRoot, 'dist/index.mjs'),
+    writeFile(skillRoot, 'evals/evals.json'),
+    writeFile(skillRoot, 'agents/openai.yaml'),
+    writeFile(skillRoot, 'package.json'),
+    writeFile(skillRoot, 'bin.mjs'),
+    writeFile(skillRoot, 'CHANGELOG.md'),
+    writeFile(skillRoot, 'LICENSE'),
     writeFile(skillRoot, 'README.md'),
   ]);
 
@@ -137,8 +147,12 @@ test('get strips frontmatter and lists only sorted files from skill resource roo
   const resources = await scanSkillResources(skillRoot);
   assert.deepEqual(resources, [
     'assets/icon.svg',
+    'best-practices.md',
+    'elements/scroll-view.md',
     'examples/a&b.md',
     'references/nested/guide.md',
+    'rules/detect-background-only.md',
+    'scripts/css-defines/package.json',
     'scripts/run.mjs',
   ]);
   assert.equal(
@@ -154,8 +168,12 @@ Read bundled resources with: agent-lynx skills get fixture-skill <path>
 
 <skill_resources>
   <file>assets/icon.svg</file>
+  <file>best-practices.md</file>
+  <file>elements/scroll-view.md</file>
   <file>examples/a&b.md</file>
   <file>references/nested/guide.md</file>
+  <file>rules/detect-background-only.md</file>
+  <file>scripts/css-defines/package.json</file>
   <file>scripts/run.mjs</file>
 </skill_resources>
 </skill_content>`,
@@ -192,13 +210,38 @@ test('get reads bundled resource files via <name> <path>', async t => {
       '\uFEFF  # Guide\n\nKeep <raw> & Markdown.\n\n',
     ),
     writeFile(skillRoot, 'references/empty.md', ''),
+    writeFile(skillRoot, 'best-practices.md', '# Best Practices\n'),
+    writeFile(skillRoot, 'rules/detect-background-only.md', '# Rule\n'),
     writeFile(skillRoot, 'examples/a&b.md', '# Example A&B\n'),
     writeFile(skillRoot, 'examples/c#.md', '# C Sharp Example\n'),
     writeFile(skillRoot, 'scripts/run.mjs', 'console.log("hi");\n'),
+    writeFile(
+      skillRoot,
+      'scripts/css-defines/package.json',
+      '{"name":"css-defines"}\n',
+    ),
     writeFile(skillRoot, 'assets/icon.svg', '<svg></svg>\n'),
   ]);
 
   const skill = await readSkillDocument(skillRoot);
+
+  const topLevel = await readSkillResource(skill, 'best-practices.md');
+  assert.equal(topLevel.path, 'best-practices.md');
+  assert.equal(topLevel.content, '# Best Practices');
+
+  const customDir = await readSkillResource(
+    skill,
+    'rules/detect-background-only.md',
+  );
+  assert.equal(customDir.path, 'rules/detect-background-only.md');
+  assert.equal(customDir.content, '# Rule');
+
+  const nestedPkg = await readSkillResource(
+    skill,
+    'scripts/css-defines/package.json',
+  );
+  assert.equal(nestedPkg.path, 'scripts/css-defines/package.json');
+  assert.equal(nestedPkg.content, '{"name":"css-defines"}');
 
   const guide = await readSkillResource(skill, 'references/nested/guide.md');
   assert.equal(guide.path, 'references/nested/guide.md');
@@ -342,11 +385,17 @@ test('resource scanning and reading ignore symlinks and reject traversal, non-re
       ['C:\\Windows\\win.ini', /must be relative/u],
       ['', /must not be empty/u],
       ['   ', /must not be empty/u],
-      ['.', /Specify a file under/u],
+      ['.', /Specify a bundled resource file/u],
       ['#anchor', /Invalid skill resource path/u],
       ['references/real.md\0', /Invalid skill resource path/u],
-      ['README.md', /resource paths must be under/u],
-      ['dist/index.mjs', /resource paths must be under/u],
+      ['README.md', /only bundled skill resource files/u],
+      ['package.json', /only bundled skill resource files/u],
+      ['AGENTS.md', /only bundled skill resource files/u],
+      ['dist/index.mjs', /only bundled skill resource files/u],
+      ['evals/evals.json', /only bundled skill resource files/u],
+      ['agents/openai.yaml', /only bundled skill resource files/u],
+      ['.hidden.md', /only bundled skill resource files/u],
+      ['references/.hidden.md', /only bundled skill resource files/u],
       ['references', /is a directory, not a file/u],
       ['references/', /is a directory, not a file/u],
       ['references#section', /is a directory, not a file/u],
@@ -620,6 +669,9 @@ test('default public Agent skill discovery resolves the shipped public skills', 
   }
 
   const expectedSkills = [
+    'lynx-api-docs',
+    'lynx-check-css-support',
+    'lynx-debug-info-remapping',
     'lynx-devtool',
     'lynx-recorder',
     'lynx-recorder-fixture',
@@ -627,6 +679,11 @@ test('default public Agent skill discovery resolves the shipped public skills', 
     'lynx-tasm-codec',
     'lynx-trace-analysis',
     'lynx-trace-record',
+    'lynx-typescript',
+    'lynx-ui',
+    'reactlynx-best-practices',
+    'rspeedy-bundle-size',
+    'vanilla-lynx',
   ];
   const skills = await readSkillDocuments(
     resolveSkillRootsFromPackageRoot(packageRoot),
