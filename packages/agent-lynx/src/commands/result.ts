@@ -6,6 +6,7 @@ import {
   type CommandResult,
   fail,
   ok,
+  type SnapshotRef,
 } from '@lynx-js/devtool-connector/_internal/command';
 import type { Command } from 'commander';
 import {
@@ -14,6 +15,74 @@ import {
 } from '../cli-invocation.ts';
 
 export { fail, ok };
+
+function refFlagsBadge(ref: SnapshotRef): string {
+  const badges: string[] = [];
+  if (!ref.flags.visible) {
+    badges.push(ref.flags.offscreen ? 'offscreen' : 'hidden');
+  }
+  if (ref.flags.scrollable) badges.push('scrollable');
+  if (ref.flags.editable) badges.push('editable');
+  if (ref.flags.disabled) badges.push('disabled');
+  return badges.length > 0 ? ` {${badges.join(',')}}` : '';
+}
+
+function formatRef(ref: SnapshotRef): string {
+  const text = ref.text ? ` "${ref.text}"` : '';
+  return `${ref.ref} [${ref.tag}]${text} @(${ref.center.x},${ref.center.y})${
+    refFlagsBadge(ref)
+  }`;
+}
+
+export function renderSnapshotTree(refs: readonly SnapshotRef[]): string {
+  if (refs.length === 0) {
+    return 'No interactive elements found in the current snapshot.';
+  }
+
+  const refsByLabel = new Map(refs.map(ref => [ref.ref, ref]));
+  const childrenByParent = new Map<string, SnapshotRef[]>();
+  const roots: SnapshotRef[] = [];
+  for (const ref of refs) {
+    if (
+      ref.parentRef !== undefined && ref.parentRef !== ref.ref
+      && refsByLabel.has(ref.parentRef)
+    ) {
+      const children = childrenByParent.get(ref.parentRef) ?? [];
+      children.push(ref);
+      childrenByParent.set(ref.parentRef, children);
+    } else {
+      roots.push(ref);
+    }
+  }
+
+  const lines: string[] = [];
+  const rendered = new Set<string>();
+  const walk = (
+    ref: SnapshotRef,
+    prefix: string,
+    isLast: boolean,
+    isRoot: boolean,
+  ): void => {
+    if (rendered.has(ref.ref)) return;
+    rendered.add(ref.ref);
+    const connector = isRoot ? '' : isLast ? '└─ ' : '├─ ';
+    lines.push(`${prefix}${connector}${formatRef(ref)}`);
+
+    const children = childrenByParent.get(ref.ref) ?? [];
+    const childPrefix = isRoot ? '' : prefix + (isLast ? '   ' : '│  ');
+    children.forEach((child, index) => {
+      walk(child, childPrefix, index === children.length - 1, false);
+    });
+  };
+
+  roots.forEach((root, index) =>
+    walk(root, '', index === roots.length - 1, true)
+  );
+  for (const ref of refs) {
+    if (!rendered.has(ref.ref)) walk(ref, '', true, true);
+  }
+  return lines.join('\n');
+}
 
 type JsonFormatting = 'pretty' | 'compact';
 
@@ -70,6 +139,14 @@ function replaceCommandResultPlaceholders<T>(
         nextActions: result.error.nextActions.map(action =>
           replaceCliPlaceholder(action, cliPlaceholder)
         ),
+        ...(result.error.snapshotError === undefined
+          ? {}
+          : {
+            snapshotError: replaceSnapshotError(
+              result.error.snapshotError,
+              cliPlaceholder,
+            ) as NonNullable<typeof result.error.snapshotError>,
+          }),
       },
     };
   }
@@ -135,6 +212,9 @@ export async function runCommand<T>(
     console.log(renderText(result.data));
   } else {
     console.error(result.error.message);
+    if (result.error.snapshot) {
+      console.error(`\n${renderSnapshotTree(result.error.snapshot.refs)}`);
+    }
     if (result.error.nextActions.length > 0) {
       console.error('\nNext steps:');
       for (const next of result.error.nextActions) console.error(`  - ${next}`);

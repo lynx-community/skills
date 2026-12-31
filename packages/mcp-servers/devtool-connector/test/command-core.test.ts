@@ -1953,4 +1953,44 @@ describe("ActionCore", () => {
       assert.equal(input?.text, "Live native value");
     }
   });
+
+  test("cold-start no-snapshot refuses blind action while attaching and caching a fresh snapshot", async () => {
+    const calls: CdpCall[] = [];
+    const core = new ActionCore();
+    const context = { connector: fakeConnector({ calls }) };
+    const target = { clientId: "device:8901", sessionId: 3 };
+
+    const coldTap = await core.execute("tap", { ...target, ref: "@e3" }, context);
+    assert.equal(coldTap.ok, false);
+    assert.equal(coldTap.error?.reason, "no-snapshot");
+    assert.equal(
+      calls.some(call => call.method === "Input.emulateTouchFromMouseEvent"),
+      false,
+      "blind tap must not dispatch touch events",
+    );
+    assert.equal(coldTap.error?.snapshot?.clientId, target.clientId);
+    assert.equal(coldTap.error?.snapshot?.sessionId, target.sessionId);
+    assert.equal(coldTap.error?.snapshot?.refs.length, 3);
+
+    calls.length = 0;
+    const retryTap = await core.execute("tap", { ...target, ref: "@e3" }, context);
+    assert.equal(retryTap.ok, true, retryTap.error?.message);
+    assert.ok(calls.some(call => call.method === "Input.emulateTouchFromMouseEvent"));
+  });
+
+  test("cold-start no-snapshot degrades cleanly when automatic snapshot capture fails", async () => {
+    const connector = fakeConnector();
+    connector.sendCDPMessage = async () => {
+      throw new Error("DOM unavailable");
+    };
+    const result = await new ActionCore().execute(
+      "tap",
+      { clientId: "device:8901", sessionId: 3, ref: "@e1" },
+      { connector },
+    );
+    assert.equal(result.ok, false);
+    assert.equal(result.error?.reason, "no-snapshot");
+    assert.equal(result.error?.snapshot, undefined);
+    assert.match(result.error?.snapshotError?.message ?? "", /DOM unavailable/);
+  });
 });

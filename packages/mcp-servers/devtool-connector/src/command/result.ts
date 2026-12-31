@@ -1,12 +1,30 @@
 // Copyright 2026 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
+import type { Box, SnapshotRef } from "./snapshot.ts";
+
+export interface SnapshotData {
+  clientId: string;
+  sessionId: number;
+  viewport: Box | undefined;
+  refs: SnapshotRef[];
+}
+
+export interface SnapshotRefreshError {
+  message: string;
+  cause?: string;
+  recoverable: boolean;
+  nextActions: string[];
+}
+
 export interface CommandError {
   message: string;
   cause?: string;
   reason?: string;
   recoverable: boolean;
   nextActions: string[];
+  snapshot?: SnapshotData;
+  snapshotError?: SnapshotRefreshError;
 }
 
 export interface CommandSuccess<T> {
@@ -34,6 +52,8 @@ export interface FailOptions {
   reason?: string;
   recoverable?: boolean;
   nextActions?: string[];
+  snapshot?: SnapshotData;
+  snapshotError?: SnapshotRefreshError;
 }
 
 function stringifyCause(cause: unknown): string {
@@ -61,6 +81,12 @@ export function fail(action: string, message: string, options: FailOptions = {})
   }
   if (options.reason !== undefined) {
     error.reason = options.reason;
+  }
+  if (options.snapshot !== undefined) {
+    error.snapshot = options.snapshot;
+  }
+  if (options.snapshotError !== undefined) {
+    error.snapshotError = options.snapshotError;
   }
   return { ok: false, action, error };
 }

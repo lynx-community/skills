@@ -21,7 +21,7 @@ import { ReactLynxActionError, type ReactLynxCacheSnapshot, ReactLynxController 
 import { parseReactLynxLinkRef } from "./reactlynx/model.ts";
 import type { ReactLynxUpdateKind } from "./reactlynx/types.ts";
 import { normalizeRef, setValue, touchLongPress, touchSwipe, touchTap, validateRef } from "./ref-actions.ts";
-import { type CommandResult, fail, ok } from "./result.ts";
+import { type CommandFailure, type CommandResult, fail, ok } from "./result.ts";
 import {
   type AnnotatedScreenshot,
   annotateScreenshot,
@@ -549,7 +549,7 @@ export class ActionCore {
     const refresh = bool(params, "refresh") === true;
 
     if (ref.kind === "element") {
-      const resolved = this.#resolveRef("reactlynx-link", clientId, sessionId, ref.ref);
+      const resolved = await this.#resolveRef("reactlynx-link", clientId, sessionId, ref.ref, ctx.connector, signal);
       if ("ok" in resolved) return resolved;
       const refsByName = new Map(resolved.snapshot.refs.map(candidate => [candidate.ref, candidate]));
       const uniqueIds = new Set<number>();
@@ -581,11 +581,7 @@ export class ActionCore {
 
     const snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
     if (!snapshot) {
-      return fail("reactlynx-link", `No snapshot found for ${clientId} session ${sessionId}.`, {
-        reason: "no-snapshot",
-        recoverable: true,
-        nextActions: ["agent-lynx snapshot"],
-      });
+      return await this.#noSnapshotFailure("reactlynx-link", clientId, sessionId, ctx.connector, signal);
     }
     const componentRef = ref.kind === "component-label" ? `@c${ref.index}` : String(ref.id);
     const mapping = await this.#reactLynx.elementForComponent(
@@ -846,20 +842,52 @@ export class ActionCore {
     }
   }
 
-  #resolveRef(
+  async #noSnapshotFailure(
+    action: string,
+    clientId: string,
+    sessionId: number,
+    connector: Connector,
+    signal: AbortSignal,
+  ): Promise<CommandFailure> {
+    const baseMessage = `No snapshot found for ${clientId} session ${sessionId}.`;
+    try {
+      const { viewport, refs } = await buildSnapshot(connector, clientId, sessionId, signal);
+      this.#snapshots.set(this.#key(clientId, sessionId), { createdAt: Date.now(), viewport, refs });
+      return fail(action, `${baseMessage} Refused blind ${action}; captured the latest snapshot below.`, {
+        reason: "no-snapshot",
+        recoverable: true,
+        snapshot: { clientId, sessionId, viewport, refs },
+        nextActions: ["Inspect the attached snapshot and retry with the intended @eN ref."],
+      });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      const snapshotError: SnapshotRefreshError = {
+        message: error instanceof Error ? error.message : String(error),
+        recoverable: true,
+        nextActions: ["agent-lynx snapshot"],
+      };
+      if (error instanceof Error && error.cause !== undefined) snapshotError.cause = String(error.cause);
+      return fail(action, baseMessage, {
+        reason: "no-snapshot",
+        recoverable: true,
+        nextActions: ["agent-lynx snapshot"],
+        snapshotError,
+      });
+    }
+  }
+
+  async #resolveRef(
     action: string,
     clientId: string,
     sessionId: number,
     rawRef: string,
-  ): { ref: SnapshotRef; snapshot: SnapshotEntry } | CommandResult<never> {
+    connector: Connector,
+    signal: AbortSignal,
+  ): Promise<{ ref: SnapshotRef; snapshot: SnapshotEntry } | CommandResult<never>> {
     const refLabel = normalizeRef(rawRef);
     const snapshot = this.#snapshots.get(this.#key(clientId, sessionId));
     if (!snapshot) {
-      return fail(action, `No snapshot found for ${clientId} session ${sessionId}.`, {
-        reason: "no-snapshot",
-        recoverable: true,
-        nextActions: ["agent-lynx snapshot"],
-      });
+      return await this.#noSnapshotFailure(action, clientId, sessionId, connector, signal);
     }
     const ref = snapshot.refs.find(candidate => candidate.ref === refLabel);
     if (!ref) {
@@ -884,7 +912,7 @@ export class ActionCore {
       return fail("tap", "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = this.#resolveRef("tap", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("tap", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
     return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
       const validation = await validateRef("tap", connector, clientId, sessionId, resolved.ref, {}, signal);
@@ -917,7 +945,7 @@ export class ActionCore {
     }
     if (duration < 0) return fail("long-press", "duration must be non-negative.", { reason: "bad-params" });
 
-    const resolved = this.#resolveRef("long-press", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("long-press", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
     return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
       const validation = await validateRef("long-press", connector, clientId, sessionId, resolved.ref, {}, signal);
@@ -948,7 +976,7 @@ export class ActionCore {
       return fail(action, "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = this.#resolveRef(action, clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef(action, clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
     return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
       const validation = await validateRef(action, connector, clientId, sessionId, resolved.ref, {
@@ -1011,7 +1039,7 @@ export class ActionCore {
       });
     }
 
-    const resolved = this.#resolveRef("scroll", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("scroll", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
     return await withSessionConnector(ctx.connector, clientId, sessionId, signal, async connector => {
       const validation = await validateRef("scroll", connector, clientId, sessionId, resolved.ref, {}, signal);
@@ -1042,7 +1070,7 @@ export class ActionCore {
       return fail("get-text", "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = this.#resolveRef("get-text", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("get-text", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
 
     let text = resolved.ref.text;
@@ -1073,7 +1101,7 @@ export class ActionCore {
       return fail("get-style", "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
     const wanted = strList(params, "property");
-    const resolved = this.#resolveRef("get-style", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("get-style", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
 
     const result = await ctx.connector.sendCDPMessage<
@@ -1100,7 +1128,7 @@ export class ActionCore {
       return fail("get-source-info", "clientId, sessionId and ref are required.", { reason: "bad-params" });
     }
 
-    const resolved = this.#resolveRef("get-source-info", clientId, sessionId, rawRef);
+    const resolved = await this.#resolveRef("get-source-info", clientId, sessionId, rawRef, ctx.connector, signal);
     if ("ok" in resolved) return resolved;
 
     const sourceInfo = await getOriginalNodeSourceInfo(
@@ -1164,7 +1192,7 @@ export class ActionCore {
     const deadline = startedAt + timeout;
     let expectedRef: SnapshotRef | undefined;
     if (by === "ref") {
-      const resolved = this.#resolveRef("wait", clientId, sessionId, query);
+      const resolved = await this.#resolveRef("wait", clientId, sessionId, query, ctx.connector, signal);
       if ("ok" in resolved) {
         yield resolved;
         return;

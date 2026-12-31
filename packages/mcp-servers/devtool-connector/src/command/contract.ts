@@ -9,9 +9,11 @@ import type {
   ReactLynxLinkData,
   ReactLynxTreeData,
 } from "./reactlynx/types.ts";
-import type { CommandResult } from "./result.ts";
-import type { Box, Point, SnapshotRef } from "./snapshot.ts";
+import type { CommandResult, SnapshotData, SnapshotRefreshError } from "./result.ts";
+import type { Box, Point } from "./snapshot.ts";
 import type { OriginalNodeSourceInfo } from "./source-info.ts";
+
+export type { SnapshotData, SnapshotRefreshError };
 
 export type CommandObject = Record<string, unknown>;
 
@@ -54,20 +56,6 @@ export interface WaitForClientProgressData {
   availableClients: Client[];
   attempts: number;
   elapsedMs: number;
-}
-
-export interface SnapshotData {
-  clientId: string;
-  sessionId: number;
-  viewport: Box | undefined;
-  refs: SnapshotRef[];
-}
-
-export interface SnapshotRefreshError {
-  message: string;
-  cause?: string;
-  recoverable: boolean;
-  nextActions: string[];
 }
 
 export interface SnapshotAfterResult {
