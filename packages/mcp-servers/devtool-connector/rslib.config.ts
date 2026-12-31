@@ -12,6 +12,7 @@ export default defineConfig({
     entry: {
       "daemon/entry": "./src/daemon/entry.ts",
       "daemon/index": "./src/daemon/index.ts",
+      "effect/index": "./src/effect/index.ts",
       index: "./src/index.ts",
       main: "./src/main.ts",
       "transport/index": "./src/transport/index.ts",
