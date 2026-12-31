@@ -215,29 +215,31 @@ test('the built package starts its bin and exposes the typed connector API', asy
     },
   );
   assert.match(list.stdout, /<available_skills>/);
+  const expectedPublicSkills = [
+    'lynx-api-docs',
+    'lynx-check-css-support',
+    'lynx-debug-info-remapping',
+    'lynx-devtool',
+    'lynx-recorder',
+    'lynx-recorder-fixture',
+    'lynx-simulator',
+    'lynx-tasm-codec',
+    'lynx-trace-analysis',
+    'lynx-trace-record',
+    'lynx-typescript',
+    'lynx-ui',
+    'reactlynx-best-practices',
+    'rspeedy-bundle-size',
+    'vanilla-lynx',
+  ] as const;
   assert.deepEqual(
     [...list.stdout.matchAll(/<name>([^<]+)<\/name>/gu)].map(match => match[1]),
-    [
-      'lynx-devtool',
-      'lynx-recorder',
-      'lynx-recorder-fixture',
-      'lynx-simulator',
-      'lynx-tasm-codec',
-      'lynx-trace-analysis',
-      'lynx-trace-record',
-    ],
+    [...expectedPublicSkills],
   );
   assert.match(list.stdout, /\/SKILL\.md<\/location>/);
 
   for (
-    const skill of [
-      'lynx-recorder',
-      'lynx-recorder-fixture',
-      'lynx-simulator',
-      'lynx-tasm-codec',
-      'lynx-trace-analysis',
-      'lynx-trace-record',
-    ]
+    const skill of expectedPublicSkills.filter(name => name !== 'lynx-devtool')
   ) {
     const result = await execFileAsync(
       process.execPath,
@@ -246,6 +248,34 @@ test('the built package starts its bin and exposes the typed connector API', asy
     );
     assert.ok(result.stdout.startsWith(`<skill_content name="${skill}">`));
     assert.match(result.stdout, /Skill directory:/u);
+    assert.doesNotMatch(result.stdout, /<file>(?:dist|evals|agents)\//u);
+    assert.doesNotMatch(
+      result.stdout,
+      /<file>(?:package\.json|CHANGELOG\.md|LICENSE|README\.md|bin\.mjs)<\/file>/u,
+    );
+    if (skill === 'lynx-api-docs') {
+      assert.match(result.stdout, /<file>best-practices\.md<\/file>/u);
+      assert.match(result.stdout, /<file>elements\/scroll-view\.md<\/file>/u);
+      assert.match(
+        result.stdout,
+        /<file>lynx-vs-web\/css-differences\.md<\/file>/u,
+      );
+      assert.match(result.stdout, /<file>quick-reference\.md<\/file>/u);
+    }
+    if (skill === 'lynx-check-css-support') {
+      assert.match(
+        result.stdout,
+        /<file>scripts\/query-css-compat\.mjs<\/file>/u,
+      );
+      assert.match(
+        result.stdout,
+        /<file>scripts\/css-defines\/package\.json<\/file>/u,
+      );
+    }
+    if (skill === 'reactlynx-best-practices') {
+      assert.match(result.stdout, /<file>rules\//u);
+      assert.match(result.stdout, /<file>scripts\/index\.mjs<\/file>/u);
+    }
     if (skill === 'lynx-recorder-fixture') {
       assert.match(result.stdout, /<file>scripts\/fixture_tool\.mjs<\/file>/u);
       assert.doesNotMatch(result.stdout, /fixture_tool\.py/u);
@@ -323,17 +353,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
   const archiveEntries = new Set(
     archiveEntriesText.trim().split('\n').map(entry => entry.trim()),
   );
-  for (
-    const skill of [
-      'lynx-devtool',
-      'lynx-recorder',
-      'lynx-recorder-fixture',
-      'lynx-simulator',
-      'lynx-tasm-codec',
-      'lynx-trace-analysis',
-      'lynx-trace-record',
-    ]
-  ) {
+  for (const skill of expectedPublicSkills) {
     assert.ok(
       archiveEntries.has(`package/skills/${skill}/SKILL.md`),
       `packed archive must ship skills/${skill}/SKILL.md`,

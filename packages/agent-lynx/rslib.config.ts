@@ -3,11 +3,23 @@
 // LICENSE file in the root directory of this source tree.
 
 import { defineConfig } from '@rslib/core';
+import { readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import packageJson from './package.json' with { type: 'json' };
 
 const SKILL_PACKAGE_PATTERN = /^@[^/]+\/skill-([^/]+)$/u;
+const NON_SKILL_ENTRIES = new Set([
+  'agents',
+  'agents.md',
+  'bin.mjs',
+  'changelog.md',
+  'evals',
+  'license',
+  'notice',
+  'package.json',
+  'readme.md',
+]);
 // eslint-disable-next-line n/no-unsupported-features/node-builtins
 const packageRequire = createRequire(import.meta.url);
 // eslint-disable-next-line n/no-unsupported-features/node-builtins
@@ -18,11 +30,30 @@ const skillCopies = Object.keys(packageJson.devDependencies)
   .sort()
   .map((packageName) => {
     const skillName = SKILL_PACKAGE_PATTERN.exec(packageName)![1]!;
+    const manifestPath = packageRequire.resolve(`${packageName}/package.json`);
+    const packageRoot = path.dirname(manifestPath);
+    const { files = [] } = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+      files?: string[];
+    };
+    const patterns = ['SKILL.md'];
+    for (const rawEntry of files) {
+      const entry = rawEntry.replace(/^\.\//u, '').replace(/\/+$/u, '');
+      if (
+        !entry
+        || entry === 'SKILL.md'
+        || NON_SKILL_ENTRIES.has(entry.toLowerCase())
+      ) {
+        continue;
+      }
+      const stat = statSync(path.join(packageRoot, entry), {
+        throwIfNoEntry: false,
+      });
+      if (!stat) continue;
+      patterns.push(stat.isDirectory() ? `${entry}/**/*` : entry);
+    }
     return {
-      context: path.dirname(
-        packageRequire.resolve(`${packageName}/package.json`),
-      ),
-      from: '{SKILL.md,{scripts,references,assets,examples}/**/*}',
+      context: packageRoot,
+      from: patterns.length === 1 ? patterns[0]! : `{${patterns.join(',')}}`,
       to: path.join(skillsOutputRoot, skillName),
       info: { minimized: true },
     };

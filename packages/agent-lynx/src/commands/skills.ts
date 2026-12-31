@@ -18,8 +18,23 @@ import {
   replaceCliPlaceholder,
 } from '../cli-invocation.ts';
 
-const RESOURCE_ROOTS = ['scripts', 'references', 'assets', 'examples'] as const;
-type ResourceRoot = (typeof RESOURCE_ROOTS)[number];
+const IGNORED_ROOT_DIRECTORIES = new Set([
+  'agents',
+  'dist',
+  'evals',
+  'node_modules',
+  'src',
+  'test',
+  'tests',
+]);
+
+const IGNORED_ROOT_FILES = new Set([
+  'agents.md',
+  'bin.mjs',
+  'package.json',
+  'skill.md',
+  'tsconfig.json',
+]);
 
 const SKILLS_GET_AFTER_HELP = [
   '',
@@ -81,12 +96,31 @@ function isUnresolvableResourceError(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP';
 }
 
-function isResourceRoot(segment: string): segment is ResourceRoot {
-  return (RESOURCE_ROOTS as readonly string[]).includes(segment);
+function isIgnoredRootEntry(name: string, isDirectory: boolean): boolean {
+  if (name.startsWith('.')) return true;
+  const lower = name.toLowerCase();
+  if (isDirectory) {
+    return IGNORED_ROOT_DIRECTORIES.has(lower);
+  }
+  if (IGNORED_ROOT_FILES.has(lower)) return true;
+  return (
+    lower.startsWith('readme')
+    || lower.startsWith('changelog')
+    || lower.startsWith('license')
+    || lower.startsWith('notice')
+    || /\.config\.[cm]?[jt]s$/u.test(lower)
+  );
 }
 
-function formatResourceRoots(): string {
-  return RESOURCE_ROOTS.map(root => `${root}/`).join(', ');
+function isAllowedResourceSubpath(segments: readonly string[]): boolean {
+  if (segments.length === 0) return false;
+  if (segments.some(segment => segment.startsWith('.'))) return false;
+  const rootSegment = segments[0]!;
+  if (isIgnoredRootEntry(rootSegment, true)) return false;
+  if (segments.length === 1 && isIgnoredRootEntry(rootSegment, false)) {
+    return false;
+  }
+  return true;
 }
 
 function parseFrontmatter(
@@ -205,13 +239,17 @@ async function collectResourceFiles(
   skillRoot: string,
   directory: string,
   resources: Set<string>,
+  isRoot = false,
 ): Promise<void> {
   const entries = await fs.readdir(directory, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
+    if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+
+    const isDirectory = entry.isDirectory();
+    if (isRoot && isIgnoredRootEntry(entry.name, isDirectory)) continue;
 
     const entryPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
+    if (isDirectory) {
       await collectResourceFiles(skillRoot, entryPath, resources);
     } else if (entry.isFile()) {
       resources.add(
@@ -225,15 +263,12 @@ export async function scanSkillResources(skillRoot: string): Promise<string[]> {
   const directory = path.resolve(skillRoot);
   const resources = new Set<string>();
 
-  for (const root of RESOURCE_ROOTS) {
-    const resourceRoot = path.join(directory, root);
-    try {
-      const stat = await fs.lstat(resourceRoot);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
-      await collectResourceFiles(directory, resourceRoot, resources);
-    } catch (error) {
-      if (!isMissingPath(error)) throw error;
-    }
+  try {
+    const stat = await fs.lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return [];
+    await collectResourceFiles(directory, directory, resources, true);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
   }
 
   return [...resources].sort();
@@ -245,7 +280,7 @@ function normalizeSubpath(
 ): NormalizedSubpath {
   if (rawPath.trim().length === 0) {
     throw new Error(
-      `Skill resource path must not be empty. Omit the path to read SKILL.md, or specify a file under ${formatResourceRoots()}.`,
+      'Skill resource path must not be empty. Omit the path to read SKILL.md, or specify a bundled resource file.',
     );
   }
   if (rawPath.includes('\0')) {
@@ -276,7 +311,7 @@ function normalizeSubpath(
 
   if (segments.length === 0) {
     throw new Error(
-      `Invalid skill resource path "${displayPath}". Specify a file under ${formatResourceRoots()}.`,
+      `Invalid skill resource path "${displayPath}". Specify a bundled resource file.`,
     );
   }
 
@@ -316,6 +351,15 @@ function matchSkillEntrypoint(rawPath: string, skillName: string): boolean {
     return true;
   }
   return false;
+}
+
+function disallowedResourceError(
+  skillName: string,
+  resourcePath: string,
+): Error {
+  return new Error(
+    `Invalid skill resource path "${resourcePath}": only bundled skill resource files may be read. Run "${DEFAULT_CLI_PLACEHOLDER} skills get ${skillName}" to list available resources.`,
+  );
 }
 
 function missingResourceError(
@@ -431,7 +475,7 @@ export async function readSkillResource(
   const hashIndex = resourcePath.indexOf('#');
   if (hashIndex === 0) {
     throw new Error(
-      `Invalid skill resource path "${resourcePath}". Specify a file under ${formatResourceRoots()}.`,
+      `Invalid skill resource path "${resourcePath}". Specify a bundled resource file.`,
     );
   }
 
@@ -444,7 +488,7 @@ export async function readSkillResource(
     }
     if (
       literalSubpath !== undefined
-      && isResourceRoot(literalSubpath.segments[0]!)
+      && isAllowedResourceSubpath(literalSubpath.segments)
     ) {
       const literalResource = await tryReadNormalizedResource(
         skill,
@@ -457,10 +501,8 @@ export async function readSkillResource(
       resourcePath.slice(0, hashIndex),
       resourcePath,
     );
-    if (!isResourceRoot(baseSubpath.segments[0]!)) {
-      throw new Error(
-        `Invalid skill resource path "${resourcePath}": resource paths must be under ${formatResourceRoots()}.`,
-      );
+    if (!isAllowedResourceSubpath(baseSubpath.segments)) {
+      throw disallowedResourceError(skill.name, resourcePath);
     }
     const baseResource = await tryReadNormalizedResource(skill, baseSubpath);
     if (baseResource !== undefined) return baseResource;
@@ -468,10 +510,8 @@ export async function readSkillResource(
   }
 
   const subpath = normalizeSubpath(resourcePath, resourcePath);
-  if (!isResourceRoot(subpath.segments[0]!)) {
-    throw new Error(
-      `Invalid skill resource path "${resourcePath}": resource paths must be under ${formatResourceRoots()}.`,
-    );
+  if (!isAllowedResourceSubpath(subpath.segments)) {
+    throw disallowedResourceError(skill.name, resourcePath);
   }
   const resource = await tryReadNormalizedResource(skill, subpath);
   if (resource !== undefined) return resource;
@@ -581,7 +621,7 @@ export function registerSkillsCommand(
     )
     .argument(
       '[path]',
-      'Relative resource file path under scripts/, references/, assets/, or examples/',
+      'Relative bundled resource file path within the skill directory',
     )
     .addHelpText(
       'after',
