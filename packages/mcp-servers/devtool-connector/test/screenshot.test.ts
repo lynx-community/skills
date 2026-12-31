@@ -203,6 +203,115 @@ test("screenshot returns a normal frame after its CDP acknowledgement response",
   ]);
 });
 
+test("screenshot returns the confirmed frame when Page.stopScreencast or session disposal fails", async () => {
+  const methods: string[] = [];
+  let pushFrame: ((params: unknown) => void) | undefined;
+  const connector = {
+    async sendCDPMessage() {
+      assert.fail("post-capture stopScreencast failure must not open a second connection");
+    },
+    async openCDPSession(): Promise<CDPSession> {
+      const peerClosed = new Promise<void>(() => {});
+      const close = async () => {
+        throw new Error("Transport DaemonTransport closed during session disposal");
+      };
+      return {
+        closed: peerClosed,
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        async waitForEvent() {
+          return undefined as never;
+        },
+        events() {
+          return makeFrameEvents(peerClosed, undefined, push => {
+            pushFrame = push;
+          }) as never;
+        },
+        send(method: string) {
+          methods.push(method);
+          if (method === "Page.startScreencast") {
+            queueMicrotask(() =>
+              pushFrame?.({ data: "confirmed-frame", metadata: { deviceWidth: 390, deviceHeight: 844 } })
+            );
+          }
+        },
+        async call(method: string) {
+          methods.push(method);
+          if (method === "Page.stopScreencast") {
+            throw new Error(
+              "Transport DaemonTransport ended cleanly (EOF) while waiting for a response to method Page.stopScreencast on clientId: device:8901.",
+            );
+          }
+          return {} as never;
+        },
+        close,
+        [Symbol.asyncDispose]: close,
+      };
+    },
+  } as unknown as Connector;
+
+  const capturedFrame = await captureScreenshotFrame(connector, "device:8901", 5, { timeoutMs: 200 });
+  assert.equal(capturedFrame.data, "confirmed-frame");
+  assert.deepEqual(capturedFrame.metadata, { deviceWidth: 390, deviceHeight: 844 });
+  assert.deepEqual(methods, [
+    "Page.startScreencast",
+    "Page.screencastFrameAck",
+    "Page.stopScreencast",
+  ]);
+});
+
+test("screenshot still rejects when caller aborts during Page.stopScreencast", async () => {
+  const controller = new AbortController();
+  const reason = new Error("caller aborted during stopScreencast");
+  let pushFrame: ((params: unknown) => void) | undefined;
+  const connector = {
+    async sendCDPMessage() {},
+    async openCDPSession(): Promise<CDPSession> {
+      const peerClosed = new Promise<void>(() => {});
+      return {
+        closed: peerClosed,
+        on() {
+          return () => {};
+        },
+        onAny() {
+          return () => {};
+        },
+        async waitForEvent() {
+          return undefined as never;
+        },
+        events() {
+          return makeFrameEvents(peerClosed, undefined, push => {
+            pushFrame = push;
+          }) as never;
+        },
+        send(method: string) {
+          if (method === "Page.startScreencast") {
+            queueMicrotask(() => pushFrame?.({ data: "confirmed-frame" }));
+          }
+        },
+        async call(method: string) {
+          if (method === "Page.stopScreencast") {
+            controller.abort(reason);
+            throw reason;
+          }
+          return {} as never;
+        },
+        async close() {},
+        async [Symbol.asyncDispose]() {},
+      };
+    },
+  } as unknown as Connector;
+
+  await assert.rejects(
+    captureScreenshotFrame(connector, "device:8901", 5, { signal: controller.signal, timeoutMs: 200 }),
+    error => error === reason,
+  );
+});
+
 test("screenshot times out while an open session produces no frame", async () => {
   const harness = createScreenshotSessionHarness();
   const capture = captureScreenshotFrame(harness.connector, "device:8901", 5, { timeoutMs: 20 });
