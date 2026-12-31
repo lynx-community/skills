@@ -242,7 +242,7 @@ export class ActionCore {
 
   constructor(loadDebugMetadata: DebugMetadataLoader = fetchDebugMetadata) {
     this.#loadDebugMetadata = loadDebugMetadata;
-    this.#register("list-clients", "none", (_params, ctx) => listClientsAction(ctx.connector));
+    this.#register("list-clients", "none", (params, ctx) => listClientsAction(ctx.connector, params));
     this.#register(
       "list-sessions",
       "client",

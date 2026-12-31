@@ -86,7 +86,7 @@ export interface ScreenshotAnnotation {
 
 export interface CommandMap {
   "list-clients": {
-    params: EmptyCommandParams;
+    params: { serial?: string };
     data: ListClientsData;
   };
   "list-sessions": {
@@ -243,7 +243,7 @@ export interface WaitProgressData {
 
 export interface StreamCommandMap {
   "wait-for-client": {
-    params: { clientName?: string; timeoutMs?: number; intervalMs?: number };
+    params: { clientName?: string; serial?: string; timeoutMs?: number; intervalMs?: number };
     event: WaitForClientProgressData | WaitForClientData;
   };
   wait: {

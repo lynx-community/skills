@@ -2,9 +2,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { setTimeout as delay } from "node:timers/promises";
+import { ClientId } from "../client-id.ts";
 import type { Connector } from "../index.ts";
 import type { Client } from "../transport/transport.ts";
 import type { StreamCommandEvent, StreamCommandParams } from "./contract.ts";
+import { matchesClientSerial } from "./list-clients.ts";
 import { type CommandResult, fail, ok } from "./result.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -32,11 +34,13 @@ function uniqueNonEmptyStrings(values: unknown[]): string[] {
 }
 
 function getClientNames(client: Client): string[] {
+  const target = ClientId.deserialize(client.id)?.port;
   return uniqueNonEmptyStrings([
     client.info.AppProcessName,
     client.info.bundleId,
     client.info.bundleName,
     client.info.App,
+    typeof target === "string" ? target : undefined,
   ]);
 }
 
@@ -46,17 +50,31 @@ function formatClientForError(client: Client): string {
   return `  ${client.id}${suffix}`;
 }
 
-function selectClients(clients: Client[], clientName: string | undefined): Client[] {
-  if (clientName === undefined) return clients.slice(0, 1);
-  return clients.filter(client => getClientNames(client).includes(clientName));
+function selectClients(
+  clients: Client[],
+  clientName: string | undefined,
+  serial: string | undefined,
+): Client[] {
+  const scoped = serial === undefined
+    ? clients
+    : clients.filter(client => matchesClientSerial(client, serial));
+  if (clientName !== undefined) {
+    return scoped.filter(client => getClientNames(client).includes(clientName));
+  }
+  return serial !== undefined ? scoped : scoped.slice(0, 1);
 }
 
-function timeoutMessage(clientName: string | undefined, clients: Client[]): string {
-  if (clientName !== undefined) {
-    const availableClients = clients
-      .map(formatClientForError)
-      .join("\n");
-    return `No client found matching --client-name "${clientName}".`
+function timeoutMessage(
+  clientName: string | undefined,
+  serial: string | undefined,
+  clients: Client[],
+): string {
+  if (clientName !== undefined || serial !== undefined) {
+    const filterParts: string[] = [];
+    if (serial !== undefined) filterParts.push(`--serial "${serial}"`);
+    if (clientName !== undefined) filterParts.push(`--client-name "${clientName}"`);
+    const availableClients = clients.map(formatClientForError).join("\n");
+    return `No client found matching ${filterParts.join(" and ")}.`
       + (availableClients ? `\nAvailable clients:\n${availableClients}` : "\nNo clients are available.");
   }
   return "No Lynx DevTool clients were found before timeout.";
@@ -95,7 +113,13 @@ export async function* waitForClientStream(
     yield fail("wait-for-client", "clientName must be a string when provided.", { reason: "bad-params" });
     return;
   }
+  const rawSerial: unknown = params.serial;
+  if (rawSerial !== undefined && typeof rawSerial !== "string") {
+    yield fail("wait-for-client", "serial must be a string when provided.", { reason: "bad-params" });
+    return;
+  }
   const clientName = rawClientName === "" ? undefined : rawClientName;
+  const serial = rawSerial?.trim() ? rawSerial.trim() : undefined;
   const rawTimeoutMs: unknown = params.timeoutMs;
   const rawIntervalMs: unknown = params.intervalMs;
   const timeoutMs = rawTimeoutMs === undefined ? DEFAULT_TIMEOUT_MS : finiteNumber(rawTimeoutMs);
@@ -118,7 +142,7 @@ export async function* waitForClientStream(
     signal.throwIfAborted();
     const discovery = await discoverBeforeDeadline(connector, deadline, signal);
     if (discovery === DISCOVERY_DEADLINE) {
-      yield fail("wait-for-client", timeoutMessage(clientName, lastClients), {
+      yield fail("wait-for-client", timeoutMessage(clientName, serial, lastClients), {
         reason: "timeout",
         recoverable: true,
         nextActions: ["Run `agent-lynx list-clients` to inspect currently available clients."],
@@ -129,7 +153,7 @@ export async function* waitForClientStream(
     lastClients = discovery;
     attempts += 1;
     const availableClients = lastClients;
-    const clients = selectClients(lastClients, clientName);
+    const clients = selectClients(lastClients, clientName, serial);
     const elapsedMs = Date.now() - startedAt;
     if (clients.length > 0) {
       yield ok("wait-for-client", {
@@ -149,7 +173,7 @@ export async function* waitForClientStream(
       elapsedMs,
     });
     if (Date.now() >= deadline) {
-      yield fail("wait-for-client", timeoutMessage(clientName, lastClients), {
+      yield fail("wait-for-client", timeoutMessage(clientName, serial, lastClients), {
         reason: "timeout",
         recoverable: true,
         nextActions: ["Run `agent-lynx list-clients` to inspect currently available clients."],
