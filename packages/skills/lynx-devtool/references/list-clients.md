@@ -1,10 +1,14 @@
 # List Clients
 
-List all reachable Lynx DevTool clients (connected apps with DevTool enabled).
+List reachable Lynx DevTool clients (connected apps with DevTool enabled).
 
 ```bash
-agent-lynx list-clients
+agent-lynx list-clients [--serial <serial>]
 ```
+
+## Options
+
+- `--serial <serial>`: Restrict discovery output to clients on the exact device serial or UDID (for example a leased Sandbox `serial`).
 
 ## Behavior and Output
 
