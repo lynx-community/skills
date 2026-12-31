@@ -2,8 +2,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 import { setTimeout } from "node:timers";
+import { createDebug } from "obug";
 import type { Connector } from "../index.ts";
 import { withAbortSignal } from "../with-abort-signal.ts";
+
+const debug = createDebug("devtool-mcp-server:connector:screenshot");
 
 export interface CaptureScreenshotOptions {
   fullscreen?: boolean;
@@ -70,11 +73,9 @@ export async function captureScreenshotFrame(
 
   let result: CapturedScreenshot | undefined;
   let screencastStarted = false;
-  let screencastStopped = false;
+  let stopAttempted = false;
   let primaryFailed = false;
   let primaryError: unknown;
-  let cleanupFailed = false;
-  let cleanupError: unknown;
   let wakeupTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
@@ -132,16 +133,16 @@ export async function captureScreenshotFrame(
       }
 
       // Disarm the capture timeout once the frame and its acknowledgement are
-      // confirmed, then stop screencasting over the already-open session.
+      // confirmed, then best-effort stop screencasting over the open session.
       clearTimeout(timeout);
+      stopAttempted = true;
       try {
         await session.call("Page.stopScreencast", undefined, {
           signal: AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
         });
-        screencastStopped = true;
       } catch (error) {
-        cleanupFailed = true;
-        cleanupError = error;
+        options.signal?.throwIfAborted();
+        debug("ignoring post-capture Page.stopScreencast failure on %s session %d: %O", clientId, sessionId, error);
       }
     } catch (error) {
       if (!timeoutController.signal.aborted) timeoutController.abort(error);
@@ -150,17 +151,21 @@ export async function captureScreenshotFrame(
       if (wakeupTimer !== undefined) clearTimeout(wakeupTimer);
     }
   } catch (error) {
-    primaryFailed = true;
-    if (timeoutController.signal.aborted && options.signal?.aborted !== true) {
-      const reason = timeoutController.signal.reason;
-      primaryError = reason instanceof ScreenshotTimeoutError ? reason : error;
+    if (result === undefined || options.signal?.aborted) {
+      primaryFailed = true;
+      if (timeoutController.signal.aborted && options.signal?.aborted !== true) {
+        const reason = timeoutController.signal.reason;
+        primaryError = reason instanceof ScreenshotTimeoutError ? reason : error;
+      } else {
+        primaryError = error;
+      }
     } else {
-      primaryError = error;
+      debug("ignoring post-capture session disposal failure on %s session %d: %O", clientId, sessionId, error);
     }
   }
 
-  try {
-    if (screencastStarted && !screencastStopped && !cleanupFailed) {
+  if (screencastStarted && !stopAttempted) {
+    try {
       await connector.sendCDPMessage(
         clientId,
         sessionId,
@@ -169,14 +174,12 @@ export async function captureScreenshotFrame(
         false,
         AbortSignal.timeout(STOP_SCREENCAST_CLEANUP_TIMEOUT_MS),
       );
+    } catch (error) {
+      debug("ignoring fallback Page.stopScreencast failure on %s session %d: %O", clientId, sessionId, error);
     }
-  } catch (error) {
-    cleanupFailed = true;
-    cleanupError = error;
   }
 
   if (primaryFailed) throw primaryError;
-  if (cleanupFailed) throw cleanupError;
   if (result === undefined) throw new Error("Screenshot capture ended without a result.");
   return result;
 }
