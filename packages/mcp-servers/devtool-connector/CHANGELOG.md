@@ -1,5 +1,16 @@
 # @lynx-js/devtool-connector
 
+## 0.21.8
+
+### Patch Changes
+
+- Updated dependency `@rslib/core` to `^1.1.5`.
+- Refuse blind ref actions on cold-start `no-snapshot` errors while automatically capturing, caching, and attaching a fresh snapshot in the error response.
+- Preserve confirmed screenshot frames when post-capture `Page.stopScreencast` cleanup or session disposal fails.
+- Keep direct client discovery within its handshake deadline so an unresponsive port no longer hides healthy clients.
+- Add `--serial <serial>` filtering to `list-clients` and `wait-for-client`.
+- Mark cached snapshot geometry dirty during screenshots and ref waits instead of deleting snapshot entries, and lazily refresh element coordinates on the next ref command.
+
 ## 0.21.7
 
 No changes in this release.

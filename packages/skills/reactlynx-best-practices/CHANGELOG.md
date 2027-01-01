@@ -1,5 +1,11 @@
 # @lynx-js/skill-reactlynx-best-practices
 
+## 0.1.5
+
+### Patch Changes
+
+- Align bundled workspace build configuration and CLI dependencies.
+
 ## 0.1.4
 
 ### Patch Changes

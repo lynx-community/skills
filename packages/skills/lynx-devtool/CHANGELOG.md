@@ -1,5 +1,11 @@
 # @lynx-js/skill-lynx-devtool
 
+## 0.16.13
+
+### Patch Changes
+
+- Document `--serial` device filtering in `list-clients` and `wait-for-client` skill references.
+
 ## 0.16.12
 
 No changes in this release.
