@@ -13,14 +13,18 @@
     "./package.json": "./package.json"
   },
   "files": [
+    ".antigravity-plugin",
     ".claude-plugin",
     "skills",
     "scripts",
     "hooks",
-    ".mcp.json"
+    "rules",
+    ".mcp.json",
+    "mcp_config.json"
   ],
   "scripts": {
-    "build": "rslib build && build-plugin"
+    "build": "rslib build && build-plugin && node ./scripts/hooks.mjs --write-antigravity-rules ./rules/AGENTS.md",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@lynx-js/skill-agent-lynx": "workspace:*",

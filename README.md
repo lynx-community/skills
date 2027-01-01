@@ -29,6 +29,14 @@ claude plugin marketplace add 'lynx-community/skills#release'
 claude plugin install lynx@lynx-agent-skills
 ```
 
+### Antigravity
+
+Install the `lynx` plugin directly with the `agy` CLI, or add `https://github.com/lynx-community/skills` (ref `release`) as a Custom Git Marketplace in Antigravity IDE:
+
+```bash
+agy plugin install https://github.com/lynx-community/skills/tree/release/plugins/lynx
+```
+
 ### Agent Skills CLI
 
 ```bash
