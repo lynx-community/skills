@@ -3,7 +3,14 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "outputs": ["scripts/**", "skills/**", ".claude-plugin/**"]
+      "outputs": [
+        "scripts/**",
+        "skills/**",
+        "rules/**",
+        "mcp_config.json",
+        ".claude-plugin/**",
+        ".antigravity-plugin/**"
+      ]
     }
   }
 }

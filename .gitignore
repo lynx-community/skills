@@ -161,6 +161,9 @@ packages/agent-lynx/skills
 packages/plugins/*/skills
 packages/plugins/*/scripts
 packages/plugins/*/.claude-plugin
+packages/plugins/*/.antigravity-plugin
+packages/plugins/*/mcp_config.json
+packages/plugins/*/rules
 
 /.claude-plugin
 

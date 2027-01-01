@@ -47,15 +47,19 @@ async function readPackageJson(pkgDir: string): Promise<PackageJson> {
   ) as PackageJson;
 }
 
-function packageFilesIncludesPackageJSON(pkg: PackageJson) {
+function packageFilesIncludes(pkg: PackageJson, target: string) {
   return (
     Array.isArray(pkg.files)
     && pkg.files.some(
       (file) =>
         typeof file === 'string'
-        && normalizePackageFilePath(file) === 'package.json',
+        && normalizePackageFilePath(file) === normalizePackageFilePath(target),
     )
   );
+}
+
+function packageFilesIncludesPackageJSON(pkg: PackageJson) {
+  return packageFilesIncludes(pkg, 'package.json');
 }
 
 /**
@@ -144,6 +148,38 @@ export async function buildPlugin(pkgDir: string) {
   const claudePluginDir = resolve(pkgDir, '.claude-plugin');
   await mkdir(claudePluginDir, { recursive: true });
   await writeFile(resolve(claudePluginDir, 'plugin.json'), metadataContent);
+
+  if (packageFilesIncludes(pkg, '.antigravity-plugin')) {
+    const agyPluginDir = resolve(pkgDir, '.antigravity-plugin');
+    await mkdir(agyPluginDir, { recursive: true });
+    await writeFile(resolve(agyPluginDir, 'plugin.json'), metadataContent);
+  }
+
+  const sourceMcpPath = resolve(pkgDir, '.mcp.json');
+  if (packageFilesIncludes(pkg, 'mcp_config.json')) {
+    try {
+      const mcpContent = await readFile(sourceMcpPath, 'utf-8');
+      const raw = mcpContent
+        .replaceAll('${CLAUDE_PLUGIN_ROOT}', '${PLUGIN_ROOT}')
+        .replaceAll('${CLAUDE_PLUGIN_DATA}', '${PLUGIN_DATA}');
+      const parsed = JSON.parse(raw) as {
+        mcpServers?: Record<string, Record<string, unknown>>;
+      };
+      const mcpServers = Object.fromEntries(
+        Object.entries(parsed.mcpServers ?? {}).map(
+          ([key, { transport: _, ...server }]) => [key, server],
+        ),
+      );
+      await writeFile(
+        resolve(pkgDir, 'mcp_config.json'),
+        `${JSON.stringify({ mcpServers }, null, 2)}\n`,
+      );
+    } catch (error) {
+      if ((error as { code?: string; }).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
 }
 
 /**

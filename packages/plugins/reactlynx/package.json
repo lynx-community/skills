@@ -5,6 +5,7 @@
   "description": "ReactLynx Development Assistant Agent",
   "type": "module",
   "files": [
+    ".antigravity-plugin",
     ".claude-plugin",
     "commands",
     "agents",

@@ -4,12 +4,12 @@
 
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 
-import { copyPackageFiles, exportPlugin } from '../src/lib.ts';
+import { buildPlugin, copyPackageFiles, exportPlugin } from '../src/lib.ts';
 
 const tempDirs = [];
 
@@ -91,4 +91,42 @@ test('excludes evals and stale files when exporting a skill package', async () =
   assert.equal(existsSync(join(target, 'references', 'guide.md')), true);
   assert.equal(existsSync(join(target, 'CHANGELOG.md')), false);
   assert.equal(existsSync(join(target, 'evals')), false);
+});
+
+test('generates Antigravity manifest and mcp_config.json when opted in', async () => {
+  const { source } = await makePackage(
+    ['.antigravity-plugin', '.claude-plugin', 'mcp_config.json'],
+    '@lynx-js/ai-plugin-reactlynx',
+  );
+  await writeFile(
+    join(source, '.mcp.json'),
+    JSON.stringify({
+      mcpServers: {
+        'lynx-docs': {
+          transport: 'stdio',
+          command: 'npx',
+          args: ['-y', '${CLAUDE_PLUGIN_ROOT}/mcp.mjs'],
+        },
+      },
+    }),
+  );
+
+  await buildPlugin(source);
+
+  const manifest = JSON.parse(
+    await readFile(join(source, '.antigravity-plugin', 'plugin.json'), 'utf8'),
+  );
+  assert.equal(manifest.name, 'reactlynx');
+  assert.equal(manifest.version, '1.0.0');
+  assert.deepEqual(
+    JSON.parse(await readFile(join(source, 'mcp_config.json'), 'utf8')),
+    {
+      mcpServers: {
+        'lynx-docs': {
+          command: 'npx',
+          args: ['-y', '${PLUGIN_ROOT}/mcp.mjs'],
+        },
+      },
+    },
+  );
 });

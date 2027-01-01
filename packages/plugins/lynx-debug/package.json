@@ -5,6 +5,7 @@
   "description": "Debug Agent For Lynx",
   "type": "module",
   "files": [
+    ".antigravity-plugin",
     ".claude-plugin",
     "commands",
     "agents",
