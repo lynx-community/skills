@@ -1,5 +1,14 @@
 # @lynx-js/devtool-mcp-server
 
+## 0.19.8
+
+### Patch Changes
+
+- Update `ajv` from 8.20.0 to 8.21.0 (and transitive `fast-deep-equal` from 3.1.3 to 3.1.5) in bundled MCP server dists and embedded TTML dev-tools.
+- Updated dependency `@rslib/core` to `^1.1.5`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.8
+
 ## 0.19.7
 
 ### Patch Changes

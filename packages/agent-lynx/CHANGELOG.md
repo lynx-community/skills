@@ -1,5 +1,18 @@
 # agent-lynx
 
+## 0.16.13
+
+### Patch Changes
+
+- Add stateless `agent-lynx examples` (alias `example`) subcommands (`list`, `get`, `preview`, `init`) to browse `@lynx-example/*` packages, read files or bundle preview URLs from unpkg, and extract standalone starter projects without cloning git repositories.
+- Updated dependency `@rslib/core` to `^1.1.5`.
+- Refuse blind ref actions on cold-start `no-snapshot` errors while automatically capturing, caching, and attaching a fresh snapshot in the error response.
+- Support reading bundled skill resource files via `agent-lynx skills get <name> <path>`.
+- Expand bundled `agent-lynx skills` discovery with `lynx-api-docs`, `lynx-check-css-support`, `lynx-debug-info-remapping`, `lynx-typescript`, `lynx-ui`, `reactlynx-best-practices`, `rspeedy-bundle-size`, and `vanilla-lynx`, and include top-level and custom-directory skill resources in `skills get`.
+- Add `--serial <serial>` filtering to `list-clients` and `wait-for-client`.
+- Updated dependencies
+  - @lynx-js/devtool-connector@0.21.8
+
 ## 0.16.12
 
 ### Patch Changes
