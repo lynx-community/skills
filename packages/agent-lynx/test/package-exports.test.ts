@@ -83,6 +83,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     'get-source-info',
     'get-sources',
     'global-switch',
+    'hsr',
     'index',
     'inspect',
     'list-clients',
@@ -91,6 +92,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     'recorder-analysis',
     'recorder-end',
     'recorder-start',
+    'resource',
     'result',
     'screenshot',
     'scroll',
@@ -105,6 +107,7 @@ test('the built package starts its bin and exposes the typed connector API', asy
     'trace',
     'trace-query',
     'utils',
+    'view',
     'wait',
     'wait-for-client',
   ]);

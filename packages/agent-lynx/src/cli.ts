@@ -6,6 +6,7 @@ export * from './cli-invocation.ts';
 export * from './commands/index.ts';
 export { createProgram, type CreateProgramOptions } from './devtool.ts';
 export type { EvaluateOptions } from './evaluate-expression.ts';
+export * from './hsr/index.ts';
 export * from './program.ts';
 export * from './telemetry.ts';
 export * from './update-notice.ts';
